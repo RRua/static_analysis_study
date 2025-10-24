@@ -1,0 +1,277 @@
+
+    Given the following performance issue:
+    OptimizableToArrayCall
+    Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[foos.size()]);
+
+
+
+Expected fix:
+
+
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[0]);
+
+
+    And the following code to be analyzed:
+    
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.asynchronous.asynctasks;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.application.AppConfig;
+import com.amaze.filemanager.asynchronous.management.ServiceWatcherUtil;
+import com.amaze.filemanager.asynchronous.services.CopyService;
+import com.amaze.filemanager.database.CryptHandler;
+import com.amaze.filemanager.database.models.explorer.EncryptedEntry;
+import com.amaze.filemanager.file_operations.exceptions.ShellNotRunningException;
+import com.amaze.filemanager.file_operations.filesystem.OpenMode;
+import com.amaze.filemanager.filesystem.HybridFile;
+import com.amaze.filemanager.filesystem.HybridFileParcelable;
+import com.amaze.filemanager.filesystem.Operations;
+import com.amaze.filemanager.filesystem.cloud.CloudUtil;
+import com.amaze.filemanager.filesystem.files.CryptUtil;
+import com.amaze.filemanager.filesystem.files.FileUtils;
+import com.amaze.filemanager.filesystem.root.RenameFileCommand;
+import com.amaze.filemanager.ui.activities.MainActivity;
+import com.amaze.filemanager.utils.DataUtils;
+import com.cloudrail.si.interfaces.CloudStorage;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.AsyncTask;
+import android.util.Log;
+import android.widget.Toast;
+
+/**
+ * AsyncTask that moves files from source to destination by trying to rename files first, if they're
+ * in the same filesystem, else starting the copy service. Be advised - do not start this AsyncTask
+ * directly but use {@link PrepareCopyTask} instead
+ */
+public class MoveFiles extends AsyncTask<ArrayList<String>, String, Boolean> {
+
+  private ArrayList<ArrayList<HybridFileParcelable>> files;
+  private ArrayList<String> paths;
+  private Context context;
+  private OpenMode mode;
+  private long totalBytes = 0l;
+  private long destinationSize = 0l;
+  private boolean invalidOperation = false;
+  private boolean isRootExplorer;
+  private String currentPath;
+
+  public MoveFiles(
+      ArrayList<ArrayList<HybridFileParcelable>> files,
+      boolean isRootExplorer,
+      String currentPath,
+      Context context,
+      OpenMode mode) {
+    this.context = context;
+    this.files = files;
+    this.mode = mode;
+    this.isRootExplorer = isRootExplorer;
+    this.currentPath = currentPath;
+  }
+
+  @Override
+  protected Boolean doInBackground(ArrayList<String>... strings) {
+    paths = strings[0];
+
+    if (files.size() == 0) return true;
+
+    for (ArrayList<HybridFileParcelable> filesCurrent : files) {
+      totalBytes += FileUtils.getTotalBytes(filesCurrent, context);
+    }
+    HybridFile destination = new HybridFile(mode, paths.get(0));
+    destinationSize = destination.getUsableSpace();
+
+    for (int i = 0; i < paths.size(); i++) {
+      for (HybridFileParcelable baseFile : files.get(i)) {
+        String destPath = paths.get(i) + "/" + baseFile.getName(context);
+        if (baseFile.getPath().indexOf('?') > 0)
+          destPath += baseFile.getPath().substring(baseFile.getPath().indexOf('?'));
+        if (!isMoveOperationValid(baseFile, new HybridFile(mode, paths.get(i)))) {
+          // TODO: 30/06/20 Replace runtime exception with generic exception
+          Log.w(
+              getClass().getSimpleName(), "Some files failed to be moved", new RuntimeException());
+          invalidOperation = true;
+          continue;
+        }
+        switch (mode) {
+          case FILE:
+            File dest = new File(destPath);
+            File source = new File(baseFile.getPath());
+            if (!source.renameTo(dest)) {
+
+              // check if we have root
+              if (isRootExplorer) {
+                try {
+                  if (!RenameFileCommand.INSTANCE.renameFile(baseFile.getPath(), destPath))
+                    return false;
+                } catch (ShellNotRunningException e) {
+                  e.printStackTrace();
+                  return false;
+                }
+              } else return false;
+            }
+            break;
+          case DROPBOX:
+          case BOX:
+          case ONEDRIVE:
+          case GDRIVE:
+            DataUtils dataUtils = DataUtils.getInstance();
+
+            CloudStorage cloudStorage = dataUtils.getAccount(mode);
+            if (baseFile.getMode() == mode) {
+              // source and target both in same filesystem, use API method
+              try {
+
+                cloudStorage.move(
+                    CloudUtil.stripPath(mode, baseFile.getPath()),
+                    CloudUtil.stripPath(mode, destPath));
+              } catch (Exception e) {
+                e.printStackTrace();
+                return false;
+              }
+            } else {
+              // not in same filesystem, execute service
+              return false;
+            }
+          default:
+            return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  @Override
+  public void onPostExecute(Boolean movedCorrectly) {
+    if (movedCorrectly) {
+      if (currentPath.equals(paths.get(0))) {
+        // mainFrag.updateList();
+        Intent intent = new Intent(MainActivity.KEY_INTENT_LOAD_LIST);
+
+        intent.putExtra(MainActivity.KEY_INTENT_LOAD_LIST_FILE, paths.get(0));
+        context.sendBroadcast(intent);
+      }
+
+      if (invalidOperation) {
+        Toast.makeText(context, R.string.some_files_failed_invalid_operation, Toast.LENGTH_LONG)
+            .show();
+      }
+
+      for (int i = 0; i < paths.size(); i++) {
+        List<HybridFile> targetFiles = new ArrayList<>();
+        List<HybridFileParcelable> sourcesFiles = new ArrayList<>();
+        for (HybridFileParcelable f : files.get(i)) {
+          targetFiles.add(new HybridFile(OpenMode.FILE, paths.get(i) + "/" + f.getName(context)));
+        }
+        for (List<HybridFileParcelable> hybridFileParcelables : files) {
+          sourcesFiles.addAll(hybridFileParcelables);
+        }
+        FileUtils.scanFile(
+            context, sourcesFiles.toArray(new HybridFileParcelable[sourcesFiles.size()]));
+        FileUtils.scanFile(context, targetFiles.toArray(new HybridFile[targetFiles.size()]));
+      }
+
+      // updating encrypted db entry if any encrypted file was moved
+      AppConfig.getInstance()
+          .runInBackground(
+              () -> {
+                for (int i = 0; i < paths.size(); i++) {
+                  for (HybridFileParcelable file : files.get(i)) {
+                    if (file.getName(context).endsWith(CryptUtil.CRYPT_EXTENSION)) {
+                      try {
+                        CryptHandler cryptHandler = CryptHandler.getInstance();
+                        EncryptedEntry oldEntry = cryptHandler.findEntry(file.getPath());
+                        EncryptedEntry newEntry = new EncryptedEntry();
+                        newEntry.setId(oldEntry.getId());
+                        newEntry.setPassword(oldEntry.getPassword());
+                        newEntry.setPath(paths.get(i) + "/" + file.getName(context));
+                        cryptHandler.updateEntry(oldEntry, newEntry);
+                      } catch (Exception e) {
+                        e.printStackTrace();
+                        // couldn't change the entry, leave it alone
+                      }
+                    }
+                  }
+                }
+              });
+
+    } else {
+
+      if (destinationSize < totalBytes) {
+        // destination don't have enough space; return
+        Toast.makeText(
+                context, context.getResources().getString(R.string.in_safe), Toast.LENGTH_LONG)
+            .show();
+        return;
+      }
+
+      for (int i = 0; i < paths.size(); i++) {
+        Intent intent = new Intent(context, CopyService.class);
+        intent.putExtra(CopyService.TAG_COPY_SOURCES, files.get(i));
+        intent.putExtra(CopyService.TAG_COPY_TARGET, paths.get(i));
+        intent.putExtra(CopyService.TAG_COPY_MOVE, true);
+        intent.putExtra(CopyService.TAG_COPY_OPEN_MODE, mode.ordinal());
+        intent.putExtra(CopyService.TAG_IS_ROOT_EXPLORER, isRootExplorer);
+
+        ServiceWatcherUtil.runService(context, intent);
+      }
+    }
+  }
+
+  private boolean isMoveOperationValid(HybridFileParcelable sourceFile, HybridFile targetFile) {
+    return !Operations.isCopyLoopPossible(sourceFile, targetFile) && sourceFile.exists(context);
+  }
+
+  /**
+   * Maintains a list of filesystems supporting the move/rename implementation. Please update to
+   * return your {@link OpenMode} type if it is supported here
+   *
+   * @return
+   */
+  public static HashSet<OpenMode> getOperationSupportedFileSystem() {
+    HashSet<OpenMode> hashSet = new HashSet<>();
+    hashSet.add(OpenMode.SMB);
+    hashSet.add(OpenMode.FILE);
+    hashSet.add(OpenMode.DROPBOX);
+    hashSet.add(OpenMode.BOX);
+    hashSet.add(OpenMode.GDRIVE);
+    hashSet.add(OpenMode.ONEDRIVE);
+    return hashSet;
+  }
+}
+
+    
+    Analyze the code above and evaluate if the OptimizableToArrayCall issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the provided Android code has the OptimizableToArrayCall issue. From what I understand, this issue is about using the toArray method with a collection, specifically when you pass an array of a specific size. The recommendation is to use an array of zero size to let the JVM optimize memory allocation and copying.  Looking at the code, I see a few places where toArray is called. Let me go through them one by one.  First, in the onPostExecute method, there's this line: FileUtils.scanFile(context, sourcesFiles.toArray(new HybridFileParcelable[sourcesFiles.size()]));  Here, sourcesFiles is a List of HybridFileParcelable objects. The toArray method is being called with a new array of the size of sourcesFiles. According to the issue, this isn't optimal because it's better to pass an array of zero size. So this line might be problematic.  Next, there's another line in the same method: FileUtils.scanFile(context, targetFiles.toArray(new HybridFile[targetFiles.size()]));  Similarly, targetFiles is a List of HybridFile objects, and again, toArray is called with an array of the list's size. This also seems to be an instance of the issue.  I don't see any other toArray calls in the code. So, there are at least two places where the toArray method is used with a non-zero size array. According to the guidelines, these should be changed to use new HybridFileParcelable[0] and new HybridFile[0] respectively to allow JVM optimizations.  Therefore, the code does contain the OptimizableToArrayCall issue in these two instances.   The code contains instances where the `toArray` method is called with a non-zero size array. Specifically, in the `onPostExecute` method, `sourcesFiles.toArray(new HybridFileParcelable[sourcesFiles.size()])` and `targetFiles.toArray(new HybridFile[targetFiles.size()])` should be optimized by using zero-size arrays instead.  **Step-by-Step Explanation:**  1. **Identify the Issue:** The issue is about optimizing the `toArray` method call by using a zero-size array to allow the JVM to handle memory allocation more efficiently.  2. **Locate the Problematic Code:**    - In `onPostExecute`, the lines:      ```java      FileUtils.scanFile(context, sourcesFiles.toArray(new HybridFileParcelable[sourcesFiles.size()]));      FileUtils.scanFile(context, targetFiles.toArray(new HybridFile[targetFiles.size()]));      ```      Both use `toArray` with a non-zero size array.  3. **Apply the Fix:**    - Change the array size from `sourcesFiles.size()` to `0` and `targetFiles.size()` to `0`.  4. **Corrected Code:**    ```java    FileUtils.scanFile(context, sourcesFiles.toArray(new HybridFileParcelable[0]));    FileUtils.scanFile(context, targetFiles.toArray(new HybridFile[0]));    ```  **Answer:** Exists

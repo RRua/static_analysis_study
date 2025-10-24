@@ -1,0 +1,571 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.adonai.manman.parser;
+
+import androidx.annotation.NonNull;
+import androidx.core.text.TextUtilsCompat;
+
+import android.util.Log;
+
+import com.adonai.manman.Utils;
+
+import org.jsoup.Jsoup;
+import org.jsoup.helper.StringUtil;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.parser.Tag;
+import org.jsoup.select.Elements;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Simple (quick & draft) TROFF to HTML parser
+ * <br/>
+ * <br/>
+ * Contains almost all code required for man page parsing. While TROFF represents highly complicated format,
+ * the amount of specific code in man is limited to titles, names, descriptions, character specials, font style.
+ * Thus this converter focuses on man contents and does not implement such things as registers/evaluations/tables etc.
+ *
+ * @author Oleg Chernovskiy
+ */
+public class Man2Html {
+
+    private static final String OPTION_PATTERN = "^--?[a-zA-Z-=]+$";
+
+    private enum FontState {
+        NORMAL,
+        BOLD,
+        ITALIC,
+    }
+
+    private enum Command {
+        th(true),                               // Set the title of the man page to `title` and the section to `section`
+        dt(true),                               // Set tabs every 0.5 inches
+        fl,                                     // Command-line options, prepend every word with dash
+        ar,                                     // Command-line argument
+        op,                                     // Optional argument (often paired with fl)
+        it,                                     // call macros on next line
+        bl,                                     // start of options indent
+        el,                                     // end of options indent
+        sh(true),
+        pp(true), lp(true), p(true),            // Paragraph
+        nm, nd,                                 // old name descriptors
+        rs,                                     // Relative margin indent start
+        re,                                     // Relative margin indent end
+        tp(true),                               // Paragraph with hanging tag
+        ip(true),                               // Indented paragraph with optional hanging tag
+        b, i, br, bi, ri, rb, ir, ib,           // font directives
+        ie, nh, ad, sp(true),                   // conditionals and stuff...
+        nf, fi;                                 // stop/start output filling (works like <pre> tag)
+
+        private boolean stopsIndentation;
+
+        Command() {
+        }
+
+        Command(boolean stopsIndentation) {
+            this.stopsIndentation = stopsIndentation;
+        }
+    }
+
+    private BufferedReader source;
+    private StringBuilder result = new StringBuilder();
+
+    // state variables
+    private FontState fontState = FontState.NORMAL;
+
+    private Command previousCommand;
+    private String previousLine;
+
+    private String manpageName;
+    private boolean insideParagraph;
+    private boolean insideSection;
+    private boolean insidePreformatted;
+    private int linesBeforeIndent = -1; // 0 == we're indenting right now
+
+    public Man2Html(BufferedReader source) {
+        this.source = source;
+    }
+
+    /**
+     * Retrieve HTML from buffer. This method does actual line-by-line parsing of TROFF format
+     * @return String containing HTML-formatted man page
+     * @throws IOException on reading error
+     */
+    @NonNull
+    public String getHtml() throws IOException {
+        doParse();
+        return postprocessInDocLinks(result).html();
+    }
+
+    /**
+     * @see #getHtml()
+     */
+    @NonNull
+    public Document getDoc() throws IOException {
+        doParse();
+        return postprocessInDocLinks(result);
+    }
+
+    private void doParse() throws IOException {
+        result.append("<html><body>");
+        String line;
+        while((line = source.readLine()) != null) {
+            while (line.endsWith("\\")) { // take next line too
+                String nextLine;
+                if((nextLine = source.readLine()) != null) {
+                    line = line.substring(0, line.length() - 2) + nextLine;
+                }
+            }
+
+            if(line.startsWith("'") || line.startsWith(".\\") || line.startsWith("\\\\"))
+                continue; // beginning of message or comment, skip...
+
+            if(isControl(line)) {
+                evaluateCommand(line);
+            } else {
+                result.append(" ").append(parseTextField(line, false));
+            }
+            handleSpecialConditions();
+            previousLine = line;
+        }
+        if(insideParagraph)
+            result.append("</p>");
+        result.append("</body></html>");
+    }
+
+    /**
+     * Handle some special conditions while line-parsing.
+     * For example, .TP directive causes the line <b>after</b> next line to be indented
+     *
+     */
+    private void handleSpecialConditions() {
+        if(linesBeforeIndent > 0) {
+            switch (--linesBeforeIndent) {
+                case 1:
+                    result.append("<dl><dt>");
+                    break;
+                case 0:
+                    result.append("</dt><dd>");
+                    break;
+            }
+        }
+    }
+
+    /**
+     * Does what encountered command requires. Output is written to {@link #result}
+     * @param line whole line containing command + arguments
+     */
+    private void evaluateCommand(String line) {
+        if(line.length() < 2)
+            return; // less than dot + 1 chars - it can't be command
+
+        // let's try to extract command from the line
+        String firstWord;
+        String lineAfterCommand;
+
+        int firstSpace = line.indexOf(" ");
+        if(firstSpace != -1) {
+            firstWord = line.substring(1, firstSpace); // word before first space
+            lineAfterCommand = line.substring(firstSpace + 1);
+        } else {
+            firstWord = line.substring(1); // till the end of line
+            lineAfterCommand = "";
+        }
+
+        try {
+            Command command = Command.valueOf(firstWord.toLowerCase());
+            if(command.stopsIndentation) {
+                if(linesBeforeIndent == 0) { // we were indenting right now, reset
+                    result.append("</dd></dl>");
+                    linesBeforeIndent = -1;
+                }
+            }
+            executeCommand(command, lineAfterCommand);
+            previousCommand = command;
+        } catch (IllegalArgumentException iae) {
+            Log.w(Utils.MM_TAG, "Man2Html - unimplemented control", iae);
+            // skip...
+        }
+    }
+
+    private void executeCommand(Command command, String lineAfterCommand) {
+        switch (command) {
+            case th: // table header
+            case dt:
+                List<String> titleArgs = parseQuotedCommandArguments(lineAfterCommand);
+                if(!titleArgs.isEmpty()) {  // take only name of command
+                    result.append("<div class='man-page'>"); // it'd be better to close it somehow...
+                    result.append("<h1>").append(parseTextField(titleArgs.get(0), false)).append("</h1>");
+                }
+
+                break;
+            case pp: // paragraph
+            case lp:
+            case p:
+            case sp: // line break
+                if(insideParagraph) {
+                    result.append("</p>");
+                }
+
+                insideParagraph = true;
+                result.append("<p>");
+                break;
+            case sh: // sub header
+                if(insideSection) {
+                    result.append("</div>");
+                }
+                List<String> subHeaderArgs = parseQuotedCommandArguments(lineAfterCommand);
+                if(!subHeaderArgs.isEmpty()) {
+                    String shName = parseTextField(subHeaderArgs.get(0), true);
+                    result.append("<div id='").append(shName).append("' class='section'>")
+                            .append("<h2>")
+                              .append("<a href='#").append(shName).append("'>").append(shName).append("</a>")
+                            .append("</h2>");
+                }
+                insideSection = true;
+                break;
+            case fl: {
+                String options = parseTextField(lineAfterCommand, true);
+                Pattern wordMatcher = Pattern.compile("\\w+");
+                Matcher wMatcher = wordMatcher.matcher(options);
+                String optionsDashed = wMatcher.replaceAll("-$0");
+                result.append(" ").append(optionsDashed);
+                break;
+            }
+            case op: {
+                result.append(" [");
+                String options = parseTextField(lineAfterCommand, true);
+                boolean dashedOption = false, argument = false;
+                for (String option : options.split(" ")) {
+                    if (option.equalsIgnoreCase(Command.fl.name())) {
+                        dashedOption = true;
+                        continue;
+                    }
+
+                    if (option.equalsIgnoreCase(Command.ar.name())) {
+                        argument = true;
+                        continue;
+                    }
+
+                    result.append(argument ? "<i>" : "")
+                            .append(dashedOption ? "-" : "")
+                            .append(option)
+                            .append(argument ? "</i>" : "");
+
+                    dashedOption = argument = false;
+                }
+                result.append("]");
+                break;
+            }
+            case it:
+                result.append("<dl><dd>");
+                evaluateCommand("." + lineAfterCommand);
+                result.append("</dd></dl>");
+                break;
+            case bl:
+            case rs: // indent start
+                result.append("<dl><dd>");
+                break;
+            case el:
+            case re: // indent end
+                result.append("</dd></dl>");
+                break;
+            case bi:
+                result.append(" ").append("<b><i>");
+                if(insidePreformatted && lineAfterCommand.contains("\"")) { // function specification?
+                    List<String> args = parseQuotedCommandArguments(lineAfterCommand);
+                    for(String arg : args) {
+                        result.append(arg);
+                    }
+                    result.append("</i></b>").append("\n");
+                } else {
+                    result.append(parseTextField(lineAfterCommand, true));
+                    result.append("</i></b>").append(" ");
+                }
+                break;
+            case nm: {
+                Pattern wordMatcher = Pattern.compile("\\w+");
+                Matcher wMatcher = wordMatcher.matcher(lineAfterCommand);
+                boolean commandNameFound = wMatcher.find();
+                if (commandNameFound && StringUtil.isBlank(manpageName)) {
+                    manpageName = wMatcher.group();
+                }
+
+                if (isControl(previousLine)) {
+                    result.append("<br/>");
+                }
+
+                if (!commandNameFound && !StringUtil.isBlank(manpageName)) {
+                    lineAfterCommand = manpageName;
+                }
+            }
+            // fall-through
+            case b: // bold
+                result.append(" ").append("<b>").append(parseTextField(lineAfterCommand, true)).append("</b>").append(" ");
+                break;
+            case ar:
+            case i: // italic
+                result.append(" ").append("<i>").append(parseTextField(lineAfterCommand, true)).append("</i>").append(" ");
+                break;
+            case ri:
+            case rb: // not sure what this means, just append text
+            case ir:
+            case ib:
+                result.append(" ").append(parseTextField(lineAfterCommand, true)).append(" ");
+                break;
+            case br:
+                if (lineAfterCommand.length() == 0) {
+                    // line break
+                    result.append("<br/>");
+                    break;
+                }
+
+                String[] words = parseTextField(lineAfterCommand, true).split(" ");
+
+                // first word is bold...
+                result.append(" ").append("<b>").append(words[0]).append("</b>");
+
+                // others are regular
+                for(int i = 1; i < words.length; ++i) {
+                    result.append(" ").append(words[i]);
+                }
+                break;
+            case tp: // indent after next line
+                linesBeforeIndent = 2;
+                break;
+            case ip: // notation
+                if(lineAfterCommand.startsWith("\"")) { // quoted arg
+                    if(!lineAfterCommand.startsWith("\"\"")) { // not empty (hack?)
+                        List<String> notationArgs = parseQuotedCommandArguments(lineAfterCommand);
+                        if (!notationArgs.isEmpty()) {
+                            result.append("<dl><dt>").append(parseTextField(notationArgs.get(0), true)).append("</dt><dd>");
+                        }
+                    } else {
+                        result.append("<dl><dd>");
+                    }
+                } else {
+                    result.append("<dl><dt>").append(parseTextField(lineAfterCommand, true)).append("</dt><dd>");
+                }
+                linesBeforeIndent = 0;
+                break;
+            case nf:
+                result.append("<pre>");
+                insidePreformatted = true;
+                break;
+            case fi:
+                insidePreformatted = false;
+                result.append("</pre>");
+                result.append(" ").append(parseTextField(lineAfterCommand, true));
+                break;
+            case nd:
+                result.append(" - ").append(parseTextField(lineAfterCommand, true));
+                break;
+        }
+    }
+
+    /**
+     * Parses quoted command arguments, such as
+     * <br/>
+     * <br/>
+     * {@code "YAOURT" "8" "2014\-06\-06" → [YAOURT, 8, 2014\-06\-06] }
+     * @param line string after command name and space
+     * @return list of arguments without quote symbols
+     */
+    @NonNull
+    private List<String> parseQuotedCommandArguments(String line) {
+        String[] splitStrings = line.split("\"");
+        List<String> results = new ArrayList<>(splitStrings.length);
+        for(String str : splitStrings) {
+            if(str.isEmpty() || StringUtil.isBlank(str))
+                continue;
+            results.add(str);
+        }
+        return results;
+    }
+
+    /**
+     * Post-process already ready output. Adds mankier.com-like links for page, cleans html output
+     * like closing tags, pretty-print etc. This is the only function dependant on Jsoup, get rid
+     * of it if you want clean experience without mankier.com-related changes.
+     * @param sb string builde containing ready for post-processing page.
+     * @return String representing ready page.
+     */
+    private Document postprocessInDocLinks(StringBuilder sb) {
+        // process OPTIONS section
+        Document doc = Jsoup.parse(sb.toString());
+        Elements options = doc.select(String.format(
+                "div#OPTIONS > p > b:matches(%1$s)," +
+                "div#OPTIONS > dl > dt b:matches(%1$s)",
+                OPTION_PATTERN));
+        Set<String> availableOptions = new HashSet<>(options.size());
+        for(Element option : options) {
+            Element anchor = new Element(Tag.valueOf("a"), doc.baseUri());
+            anchor.attr("href", "#" + option.ownText());
+            anchor.attr("id", option.ownText());
+            anchor.addClass("in-doc");
+            anchor.appendChild(option.clone());
+
+            availableOptions.add(option.ownText());
+        }
+
+        // process other references (don't put id on them)
+        Elements optionMentions = doc.select(String.format("b:matches(%s)", OPTION_PATTERN));
+        for(Element option : optionMentions) {
+            if(availableOptions.contains(option.ownText())) {
+                Element anchor = new Element(Tag.valueOf("a"), doc.baseUri());
+                anchor.attr("href", "#" + option.ownText());
+                anchor.addClass("in-doc");
+                anchor.appendChild(option.clone());
+
+                option.replaceWith(anchor);
+            }
+        }
+        return doc;
+    }
+
+    /**
+     * Parses text line and replaces all the GROFF escape symbols with appropriate UTF-8 characters.
+     * Also handles font change.
+     * @param text escaped line
+     * @return GROFF-unescaped string convenient for html inserting
+     */
+    @NonNull
+    private String parseTextField(String text, boolean withinCommand) {
+        int length = text.length();
+        StringBuilder output = new StringBuilder(length);      // real html result
+        StringBuilder tempTextBuffer = new StringBuilder(100); // temporary holder for html-escaping
+        boolean insideQuote = false;
+        char previousChar = 0;
+        for(int i = 0; i < length; ++i) {
+            char c = text.charAt(i);
+
+            if (c == '"') {
+                insideQuote = !insideQuote;
+                continue;
+            }
+
+            if (!insideQuote && withinCommand && previousChar == ' ' && c == ' ') {
+                continue;
+            }
+
+            if(c == '\\' && length > i + 1) { // escape directive/character and not last in line
+                output.append(HtmlEscaper.escapeHtml(tempTextBuffer));
+                tempTextBuffer.setLength(0);  // append temporary text
+
+                char firstEscapeChar = text.charAt(++i);
+                switch (firstEscapeChar) {
+                    case 'f':    // change font
+                        if(length > i + 1) {
+                            // get rid of the old one...
+                            switch (fontState) {
+                                case BOLD:
+                                    output.append("</b>");
+                                    break;
+                                case ITALIC:
+                                    output.append("</i>");
+                                    break;
+                            }
+                            // apply new one...
+                            switch (text.charAt(++i)) {
+                                case 'B':
+                                    fontState = FontState.BOLD;
+                                    output.append("<b>");
+                                    break;
+                                case 'I':
+                                    fontState = FontState.ITALIC;
+                                    output.append("<i>");
+                                    break;
+                                case 'R':
+                                case 'P':
+                                    fontState = FontState.NORMAL;
+                                    break;
+                                case '1': // nothing to do for now...
+                                case '2':
+                                case '3':
+                                    break;
+                            }
+                        }
+                        break;
+                    case '(': // we're in trouble, it's special...
+                        if(length > i + 2) {
+                            String code = text.substring(i + 1, i + 3);
+                            tempTextBuffer.append(SpecialsHandler.parseSpecial(code));
+                            i += 2;
+                        }
+                        break;
+                    case '[': // variable-length special
+                        int closingBracketIndex = text.indexOf(']', i);
+                        if(closingBracketIndex != -1) {
+                            String code = text.substring(i + 1, closingBracketIndex);
+                            tempTextBuffer.append(SpecialsHandler.parseSpecial(code));
+                            i = closingBracketIndex;
+                        }
+                        break;
+                    case '&': // non-printable zero-width, skip
+                    case '^':
+                        break;
+                    case '*': // dunno what it is, found in grep manpage
+                        i += 3;
+                        break;
+                    default:
+                        tempTextBuffer.append(firstEscapeChar);
+                }
+            } else {
+                tempTextBuffer.append(c);
+            }
+            previousChar = c;
+        }
+        output.append(HtmlEscaper.escapeHtml(tempTextBuffer)); // add all from temp buffer if remaining
+        if(insidePreformatted) { // newlines should be preserved
+            output.append("\n");
+        }
+        return output.toString();
+    }
+
+    /**
+     * GROFF control statements start with dot or asterisk
+     * @param line line to check
+     * @return true if this line is control statement, false if it's just a text
+     */
+    private boolean isControl(String line) {
+        return line.startsWith(".") || line.startsWith("'");
+    }
+}
+
+
+    Identify any of these issues:
+    UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseStringBufferForStringAppends, UseIndexOfChar, UseArrayListInsteadOfVector, UseStringBufferLength, AddEmptyString, UseValueOf, LogConditional

@@ -1,0 +1,149 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.commit451.gitlab.fragments;
+
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.UserAdapter;
+import com.commit451.gitlab.model.User;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class UsersFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+	
+	@Bind(R.id.add_user_button) View addUserButton;
+	@Bind(R.id.fragmentList) ListView listView;
+	@Bind(R.id.error_text) TextView errorText;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public UsersFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_users, container, false);
+        ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+		ButterKnife.unbind(this);
+	}
+	
+	@Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		if(Repository.selectedProject.getGroup() == null) {
+			errorText.setVisibility(View.VISIBLE);
+			errorText.setText(R.string.not_in_group);
+			listView.setVisibility(View.GONE);
+			addUserButton.setVisibility(View.GONE);
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+				swipeLayout.setRefreshing(false);
+			return;
+		}
+		
+		Repository.getService().getGroupMembers(Repository.selectedProject.getGroup().getId(), usersCallback);
+	}
+	
+	public Callback<List<User>> usersCallback = new Callback<List<User>>() {
+		
+		@Override
+		public void success(List<User> users, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			errorText.setVisibility(View.GONE);
+			listView.setVisibility(View.VISIBLE);
+			addUserButton.setVisibility(View.VISIBLE);
+			
+			Repository.userAdapter = new UserAdapter(getActivity(), users);
+			listView.setAdapter(Repository.userAdapter);
+			
+			addUserButton.setEnabled(true);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			if(e.getResponse() != null && e.getResponse().getStatus() == 404) {
+				errorText.setVisibility(View.VISIBLE);
+				errorText.setText(R.string.groups_not_supported);
+				listView.setVisibility(View.GONE);
+				addUserButton.setVisibility(View.GONE);
+			}
+			else {
+				errorText.setVisibility(View.GONE);
+				listView.setVisibility(View.VISIBLE);
+				addUserButton.setVisibility(View.VISIBLE);
+
+                RetrofitHelper.printDebugInfo(getActivity(), e);
+				Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_users), Snackbar.LENGTH_SHORT)
+						.show();
+				listView.setAdapter(null);
+			}
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+	
+	@OnClick(R.id.add_user_button)
+	public void onAddUserClick() {
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = AddUserDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedUser = Repository.userAdapter.getItem(position);
+		
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = RemoveUserDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `usersCallback` is an instance variable and holds a reference to the fragment. If the fragment is destroyed and recreated (e.g., due to a configuration change), the old fragment instance will not be garbage collected because the `usersCallback` still holds a reference to it. This can cause a memory leak.  2. **Potential NullPointerException**: In the `onDestroyView` method, `ButterKnife.unbind(this)` is called. However, in the `onCreateView` method, `ButterKnife.bind(this, view)` is called without checking if `view` is null. If `view` is null, a `NullPointerException` will be thrown.  3. **UI Updates on Non-UI Thread**: In the `usersCallback` methods, UI updates are performed directly. However, Retrofit callbacks are executed on a background thread. UI updates should be performed on the main thread to avoid potential issues.  4. **SwipeRefreshLayout Not Properly Handled**: In the `loadData` method, `swipeLayout.setRefreshing(true)` is called. However, if `swipeLayout` is null, a `NullPointerException` will be thrown. Additionally, if `swipeLayout` is not properly initialized, `swipeLayout.isRefreshing()` may return incorrect results.  5. **Error Handling**: In the `failure` method of `usersCallback`, if the error response status is not 404, the error text is set to invisible, and the list view is set to visible. However, the list view adapter is set to null, which may cause issues if the list view is scrolled or interacted with.  6. **Repository.selectedProject Not Checked for Null**: In the `onCreateView` method, `Repository.selectedProject` is not checked for null before calling `loadData`. If `Repository.selectedProject` is null, a `NullPointerException` will be thrown.  7. **Repository.userAdapter Not Checked for Null**: In the `usersCallback` methods, `Repository.userAdapter` is not checked for null before using it. If `Repository.userAdapter` is null, a `NullPointerException` will be thrown.

@@ -1,0 +1,295 @@
+
+    Given the following performance issue:
+    CollectionOfBitmaps
+    The collection of bitmaps is a resource intensive process and should be avoided
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+
+Expected fix:
+
+
+
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+Example 2:
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+
+Expected fix:
+
+
+
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bfh.anuto.game;
+
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+
+import ch.bfh.anuto.game.objects.DrawObject;
+import ch.bfh.anuto.game.objects.GameObject;
+import ch.bfh.anuto.util.math.Vector2;
+
+public class Sprite extends DrawObject {
+
+    /*
+    ------ Static ------
+     */
+
+    private static HashMap<Integer, Sprite> spriteCache = new HashMap<>();
+
+    public static Sprite fromResources(Resources res, int id) {
+        return fromResources(res, id, 1);
+    }
+
+    public static Sprite fromResources(Resources res, int id, int count) {
+        if (spriteCache.containsKey(id)) {
+            return new Sprite(spriteCache.get(id));
+        }
+
+        Bitmap[] bmps;
+
+        if (count > 1) {
+            Bitmap sheet = BitmapFactory.decodeResource(res, id);
+            bmps = new Bitmap[count];
+            int spriteWidth = sheet.getWidth() / count;
+            int spriteHeight = sheet.getHeight();
+
+            for (int i = 0; i < count; i++) {
+                bmps[i] = Bitmap.createBitmap(sheet, spriteWidth * i, 0, spriteWidth, spriteHeight);
+            }
+        }
+        else {
+            bmps = new Bitmap[1];
+            bmps[0] = BitmapFactory.decodeResource(res, id);
+        }
+
+        Sprite sprite = new Sprite(bmps);
+        spriteCache.put(id, sprite);
+
+        return fromResources(res, id, count);
+    }
+
+    /*
+    ------ Listener Interface ------
+     */
+
+    public interface Listener {
+        void onDraw(Sprite sprite, Canvas canvas);
+    }
+
+    /*
+    ------ Animator Class ------
+     */
+
+    public static class Animator {
+        private int mSeqIndex;
+        private int[] mSequence;
+        private TickTimer mTimer = new TickTimer();
+
+        public void setSequence(int[] sequence) {
+            mSequence = sequence;
+            mSeqIndex = 0;
+        }
+
+        public void setSpeed(float speed) {
+            mTimer.setFrequency(speed * mSequence.length);
+        }
+
+        private void tick() {
+            if (mTimer.tick()) {
+                mSeqIndex++;
+
+                if (mSeqIndex >= mSequence.length) {
+                    mSeqIndex = 0;
+                }
+            }
+        }
+
+        private int getIndex() {
+            return mSequence[mSeqIndex];
+        }
+    }
+
+    /*
+    ------ Members ------
+     */
+
+    private int mIndex = 0;
+    private int mLayer = 0;
+
+    private Animator mAnimator;
+    private Listener mListener;
+
+    private final List<Bitmap> mBitmaps;
+    private final Matrix mMatrix = new Matrix();
+
+    /*
+    ------ Constructors ------
+     */
+
+    private Sprite(Bitmap... bitmaps) {
+        mBitmaps = new ArrayList<Bitmap>(Arrays.asList(bitmaps));
+        setMatrix(1f);
+    }
+
+    private Sprite(Sprite src) {
+        mBitmaps = src.mBitmaps;
+        mMatrix.set(src.mMatrix);
+    }
+
+    /*
+    ------ Methods ------
+     */
+
+    @Override
+    public int getLayer() {
+        return mLayer;
+    }
+
+    public void setLayer(int layer) {
+        mLayer = layer;
+    }
+
+
+    public int getIndex() {
+        return mIndex;
+    }
+
+    public void setIndex(int index) {
+        mIndex = index;
+    }
+
+    public int count() {
+        return mBitmaps.size();
+    }
+
+
+    public Matrix getMatrix() {
+        return mMatrix;
+    }
+
+    public void setMatrix(Matrix src) {
+        mMatrix.set(src);
+    }
+
+    public void setMatrix(float length) {
+        setMatrix(length, length, null);
+    }
+
+    public void setMatrix(Float width, Float height) {
+        setMatrix(width, height, null);
+    }
+
+    public void setMatrix(Float width, Float height, Vector2 center) {
+        float aspect = (float)mBitmaps.get(0).getWidth() / mBitmaps.get(0).getHeight();
+
+        if (width == null && height == null) {
+            height = 1f;
+        }
+
+        if (width == null) {
+            width = height * aspect;
+        }
+
+        if (height == null) {
+            height = width / aspect;
+        }
+
+        if (center == null) {
+            center = new Vector2(width / 2, height / 2);
+        }
+
+        float scaleX = width / mBitmaps.get(0).getWidth();
+        float scaleY = height / mBitmaps.get(0).getHeight();
+
+        mMatrix.reset();
+
+        mMatrix.postScale(1f, -1f);
+        mMatrix.postTranslate(0f, mBitmaps.get(0).getHeight());
+
+        mMatrix.postScale(scaleX, scaleY);
+        mMatrix.postTranslate(-center.x, -center.y);
+    }
+
+
+    public Listener getListener() {
+        return mListener;
+    }
+
+    public void setListener(Listener listener) {
+        mListener = listener;
+    }
+
+
+    public Animator getAnimator() {
+        if (mAnimator == null) {
+            mAnimator = new Animator();
+        }
+
+        return mAnimator;
+    }
+
+    public void setAnimator(Animator animator) {
+        mAnimator = animator;
+    }
+
+    public int[] sequenceForward() {
+        int ret[] = new int[count()];
+
+        for (int i = 0; i < count(); i++) {
+            ret[i] = i;
+        }
+
+        return ret;
+    }
+
+    public int[] sequenceForwardBackward() {
+        int ret[] = new int[count() * 2 - 2];
+
+        for (int i = 0; i < count(); i++) {
+            if (i < count()) {
+                ret[i] = i;
+            } else {
+                ret[i] = count() * 2 - 1 - i;
+            }
+        }
+
+        return ret;
+    }
+
+    public void animate() {
+        mAnimator.tick();
+        mIndex = mAnimator.getIndex();
+    }
+
+
+    @Override
+    public void onDraw(Canvas canvas) {
+        mListener.onDraw(this, canvas);
+        canvas.drawBitmap(mBitmaps.get(mIndex), mMatrix, null);
+    }
+}
+
+Alright, I'm trying to figure out if the provided Android code has a performance issue related to a collection of bitmaps. From the examples given, the issue is that using a List of Bitmaps can be resource-intensive and should be avoided. Instead, using an LruCache is recommended to manage bitmap resources more efficiently.  Looking at the code, I see that the Sprite class has a private final List<Bitmap> mBitmaps. This list is initialized in the constructor and populated with bitmaps either from resources or by splitting a bitmap sheet into multiple sprites. The fromResources method also uses a static HashMap called spriteCache to store Sprite objects, which in turn contain these lists of bitmaps.  The concern here is that storing multiple bitmaps in a list can consume a lot of memory, especially if the bitmaps are large or numerous. This could lead to memory leaks or performance issues, especially on devices with limited resources.  In the examples provided, the fix involves using an LruCache to store bitmaps instead of a List. LruCache automatically manages the memory, discarding the least recently used items when memory is low, which helps prevent memory-related performance issues.  In the given code, the mBitmaps list is used to store all the bitmaps for a sprite. Each Sprite instance holds onto its own list, and these are cached in the spriteCache HashMap. This means that multiple Sprite instances could be holding onto large bitmap data in memory, which isn't ideal.  To fix this, instead of storing all bitmaps in a list within each Sprite, we should use an LruCache to manage the bitmaps. This way, only the necessary bitmaps are kept in memory, and others are discarded when memory is tight. Additionally, the spriteCache should probably store references to the bitmaps in the LruCache rather than keeping full Sprite objects with their own bitmap lists.  So, the performance issue does exist because the code is using a List to store multiple bitmaps, which can be resource-intensive. Implementing an LruCache would help mitigate this issue by more efficiently managing bitmap resources.   The code provided does use a List to store multiple bitmaps, which can lead to resource-intensive memory usage. This is a performance issue that should be addressed by implementing an LruCache to manage bitmap resources more efficiently.  Exists

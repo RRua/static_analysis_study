@@ -1,0 +1,350 @@
+
+    Given the following performance issue:
+    CollectionOfViews
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Expected fix:
+
+
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    And the following code to be analyzed:
+    
+    package com.innodroid.mongobrowser.ui;
+
+
+import java.util.ArrayList;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.ListFragment;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.util.MongoHelper;
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.util.SafeAsyncTask;
+import com.innodroid.mongobrowser.util.UiUtils;
+
+import butterknife.Bind;
+import butterknife.OnItemClick;
+
+public class CollectionListFragment extends BaseFragment {
+	@Bind(android.R.id.list) ListView mList;
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private long mConnectionId;
+	private boolean mActivateOnClick;
+    private MongoCollectionAdapter mAdapter;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+
+    public CollectionListFragment() {
+    }
+
+	@NonNull
+	public static CollectionListFragment newInstance(long connectionId, boolean activateOnClick) {
+		Bundle arguments = new Bundle();
+		CollectionListFragment fragment = new CollectionListFragment();
+		arguments.putBoolean(Constants.ARG_ACTIVATE_ON_CLICK, activateOnClick);
+		arguments.putLong(Constants.ARG_CONNECTION_ID, connectionId);
+		fragment.setArguments(arguments);
+		return fragment;
+	}
+
+	@Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		mActivateOnClick = getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK);
+        mConnectionId = getArguments().getLong(Constants.ARG_CONNECTION_ID);
+		setHasOptionsMenu(true);
+
+		if (savedInstanceState != null) {
+			mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+		}
+	}
+
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = super.onCreateView(R.layout.fragment_generic_list, inflater, container, savedInstanceState);
+
+		if (mAdapter == null) {
+			mAdapter = new MongoCollectionAdapter(getActivity());
+			reloadList();
+		}
+
+		mList.setAdapter(mAdapter);
+
+		mList.setChoiceMode(mActivateOnClick
+				? ListView.CHOICE_MODE_SINGLE
+				: ListView.CHOICE_MODE_NONE);
+
+		if (mActivatedPosition != ListView.INVALID_POSITION) {
+			setActivatedPosition(mActivatedPosition);
+		}
+
+		return view;
+	}
+
+	public void onEvent(Events.DocumentCreated e) {
+		reloadList();
+	}
+
+	public void onEvent(Events.DocumentDeleted e) {
+		reloadList();
+	}
+
+	public void reloadList() {
+    	new LoadNamesTask().execute();
+	}
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.collection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_collection_list_add:
+            	addCollection();
+                return true;
+            case R.id.menu_collection_list_change_db:
+            	changeDatabase();
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+    
+    private void addCollection() {
+        DialogFragment fragment = CollectionEditDialogFragment.newInstance("", true);
+        fragment.setTargetFragment(this, 0);
+        fragment.show(getFragmentManager(), null);
+	}
+
+	private void insertCollection(String name) {
+		mAdapter.add(0, name);
+
+		if (mActivateOnClick) {
+			setActivatedPosition(0);
+			Events.postCollectionSelected(mConnectionId, name);
+		}
+	}
+
+    private void changeDatabase() {
+    	new GetDatabasesTask().execute();
+    }
+
+	@OnItemClick(android.R.id.list)
+    public void onItemClick(int position) {
+        setActivatedPosition(position);
+
+		Events.postCollectionSelected(mConnectionId, mAdapter.getCollectionName(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+    
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            mList.setItemChecked(mActivatedPosition, false);
+        } else {
+			mList.setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+
+	public void onEvent(Events.CreateCollection e) {
+		new AddCollectionTask().execute(e.Name);
+	}
+
+	public void onEvent(Events.CollectionRenamed e) {
+		mAdapter.setItemName(mActivatedPosition, e.Name);
+	}
+	
+	public void onEvent(Events.ChangeDatabase e) {
+		new ChangeDatabaseTask().execute(e.Name);
+	}
+
+	public void onEvent(Events.CollectionDropped e) {
+		mAdapter.delete(mActivatedPosition);
+
+		if (mActivateOnClick && mActivatedPosition < mAdapter.getCount())
+			Events.postCollectionSelected(mConnectionId, mAdapter.getItem(mActivatedPosition).Name);
+		else {
+			Events.postCollectionSelected(mConnectionId, null);
+			mActivatedPosition = ListView.INVALID_POSITION;
+		}
+	}
+
+    private class AddCollectionTask extends SafeAsyncTask<String, Void, String> {
+    	public AddCollectionTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+			MongoHelper.createCollection(args[0]);
+			return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			insertCollection(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Add";
+		}		
+    }
+	
+    private class LoadNamesTask extends SafeAsyncTask<Void, Void, String[]> {
+    	public LoadNamesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String[] safeDoInBackground(Void... arg0) {
+			boolean includeSystem = PreferenceManager.getDefaultSharedPreferences(getActivity()).getBoolean(Constants.PrefShowSystemCollections, false);
+			return MongoHelper.getCollectionNames(includeSystem);
+		}
+
+		@Override
+		protected void safeOnPostExecute(String[] result) {
+			mAdapter.loadItems(result);
+			new LoadCountsTask().execute(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Names";
+		}		
+    }
+
+    private class LoadCountsTask extends SafeAsyncTask<String, Long, Void> {
+    	public LoadCountsTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected Void safeDoInBackground(String... names) {    		
+			for (int i = 0; i<names.length; i++) {
+				publishProgress(new Long[] { (long)i, MongoHelper.getCollectionCount(names[i])});
+			}
+			
+			return null;
+		}
+		
+		@Override
+		protected void onProgressUpdate(Long... values) {
+			super.onProgressUpdate(values);
+			
+			int index = (int)(long)values[0];
+			mAdapter.setItemCount(index, values[1]);
+		}
+		
+		@Override
+		protected void safeOnPostExecute(Void result) {
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Counts";
+		}
+    }
+    
+    private class GetDatabasesTask extends SafeAsyncTask<String, Void, ArrayList<String>> {
+    	public GetDatabasesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected ArrayList<String> safeDoInBackground(String... args) throws Exception {
+			return MongoHelper.getDatabaseNames();
+		}
+
+		@Override
+		protected void safeOnPostExecute(ArrayList<String> result) {
+			if (result == null || result.size() == 0) {
+				UiUtils.message(getActivity(), R.string.title_no_databases, R.string.message_no_databases);
+				return;
+			}
+
+	        DialogFragment fragment = ChangeDatabaseDialogFragment.newInstance(result);
+	        fragment.setTargetFragment(CollectionListFragment.this, 0);
+	        fragment.show(getFragmentManager(), null);    	
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to get database list";
+		}		
+    }
+    
+    private class ChangeDatabaseTask extends SafeAsyncTask<String, Void, String> {
+    	public ChangeDatabaseTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+    		MongoHelper.changeDatabase(args[0]);
+    		return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			reloadList();
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Change DB";
+		}		
+    }
+}
+
+    
+    Analyze the code above and evaluate if the CollectionOfViews issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a "CollectionOfViews" issue. From the examples given, it seems that this issue is related to inefficiently managing collections of views, which can be resource-intensive and should be avoided.  First, I'll look at the code to see if there are any instances where collections of views are being created or managed in a way that could be problematic. In the first example, the issue was with creating a list of Views explicitly, like `List<View> recycledViews = new ArrayList<>(100);`, and the fix was to use a RecyclerView with an adapter instead. In the second example, the issue was with a static list of TextViews, and the fix was to use WeakReferences to prevent memory leaks.  Now, looking at the provided code, I see that it's a `CollectionListFragment` that extends `BaseFragment`. It uses a `ListView` with the id `android.R.id.list`, and it's using ButterKnife for binding. The fragment seems to be managing a list of collections, possibly from a MongoDB database, given the class names like `MongoCollectionAdapter` and methods like `MongoHelper.getCollectionNames`.  I'll start by checking if there are any explicit collections of views being created or held onto. In the code, I see that there's a `MongoCollectionAdapter` being used, which is likely a custom adapter extending something like `BaseAdapter` or `RecyclerView.Adapter`. The adapter is set on the `ListView` in the `onCreateView` method.  One potential area of concern is the use of `ListView` instead of `RecyclerView`. `ListView` is older and less efficient compared to `RecyclerView`, which is designed to work with view holders and recycle views more effectively. However, the presence of `ListView` alone doesn't necessarily indicate a "CollectionOfViews" issue unless it's being misused.  Next, I'll look for any static lists of views. In the code, I see that `textViews` is a static list of `TextView`s in Example 2, which was fixed by using `WeakReference`. In the provided code, I don't immediately see any static lists of views. The `MongoCollectionAdapter` is likely managing the views dynamically as the list items are created and recycled.  Another thing to consider is how the adapter is handling view recycling. If the adapter is not properly recycling views or if it's holding onto references to old views, that could lead to memory leaks or performance issues. However, without seeing the implementation of `MongoCollectionAdapter`, it's hard to say for sure. But given that it's named similarly to adapters used with `RecyclerView`, it might be handling view recycling correctly.  I also notice that there are several asynchronous tasks, like `LoadNamesTask`, `LoadCountsTask`, `GetDatabasesTask`, and `ChangeDatabaseTask`. These tasks are fetching data in the background and updating the UI accordingly. If these tasks are holding onto references to views or the adapter, it could potentially lead to memory leaks, especially if the fragment is destroyed but the tasks are still holding references.  Additionally, the use of `WeakReference` in the second example suggests that the fix involves preventing the application from holding onto strong references to views, which can prevent garbage collection and lead to memory leaks. In the provided code, I don't see any use of `WeakReference`, but that doesn't necessarily mean there's an issue unless there are static or long-lived references to views.  Another point to consider is the `onSaveInstanceState` method, which saves the activated position. This is good practice and doesn't directly relate to the "CollectionOfViews" issue, but it's worth noting that the fragment is properly handling its state.  In summary, while the code uses a `ListView` and an adapter, which could potentially be optimized by switching to `RecyclerView`, there isn't an explicit collection of views being managed in a way that matches the examples provided. The absence of static lists of views and the use of asynchronous tasks that update the adapter suggest that the code might not have the specific "CollectionOfViews" issue described. However, without seeing the full implementation of `MongoCollectionAdapter` and how it manages its views, there's some uncertainty.  Given the information provided, I would lean towards saying that the "CollectionOfViews" issue does not exist in this code because there are no explicit collections of views being mismanaged. The use of an adapter with a `ListView` is a common pattern, and while it could be optimized, it doesn't necessarily indicate the specific issue described.   Does not exist

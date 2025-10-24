@@ -1,0 +1,163 @@
+
+    Given the following performance issue:
+    DataTransmissionWithoutCompression
+    The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+FileInputStream fis = new FileInputStream(file);
+copyStream(fis, conn.getOutputStream());
+
+
+
+Expected fix:
+
+
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+conn.setRequestProperty("Content-Encoding", "gzip");
+GZIPOutputStream gzipOS = new GZIPOutputStream(conn.getOutputStream());
+copyStream(new FileInputStream(file), gzipOS);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ *   Graph89 - Emulator for Android
+ *  
+ *	 Copyright (C) 2012-2013  Dritan Hashorva
+ *
+ *   This program is free software: you can redistribute it and/or modify
+ *   it under the terms of the GNU General Public License as published by
+ *   the Free Software Foundation, either version 3 of the License, or
+ *   (at your option) any later version.
+ *
+ *   This program is distributed in the hope that it will be useful,
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *   GNU General Public License for more details.
+
+ *   You should have received a copy of the GNU General Public License
+ *   along with this program.  If not, see <http://www.gnu.org/licenses/>
+ */
+
+package com.graph89.controls;
+
+import java.io.File;
+import java.io.FileOutputStream;
+
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Bitmap;
+import android.media.MediaScannerConnection;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.Bisha.TI89EmuDonation.R;
+import com.graph89.common.Util;
+import com.graph89.emulationcore.EmulatorActivity;
+
+public class ScreenshotTaker
+{
+	private Context		mContext			= null;
+	private String		mScreenshotFolder	= null;
+
+	public ScreenshotTaker(Context context, String screenshotFolder)
+	{
+		mContext = context;
+		mScreenshotFolder = screenshotFolder;
+	}
+
+	public void ShowDialog()
+	{
+		final EmulatorActivity activity = (EmulatorActivity) mContext;
+
+		if (!Util.IsStorageAvailable(activity))
+		{
+			return;
+		}
+
+		final View view = LayoutInflater.from(mContext).inflate(R.layout.take_screenshot, (ViewGroup) activity.findViewById(R.id.take_screenshot_layout));
+		final TextView constantpath = (TextView) view.findViewById(R.id.take_screenshot_readonly_path);
+		final EditText filenameEdit = (EditText) view.findViewById(R.id.take_screenshot_path);
+
+		constantpath.setText(mScreenshotFolder);
+
+		String dateNow = Util.getTimestamp();
+		filenameEdit.setText(dateNow + ".png");
+		filenameEdit.setSelection(dateNow.length());
+
+		final AlertDialog d = new AlertDialog.Builder(mContext).setView(view).setTitle("Take Screenshot").setPositiveButton(android.R.string.ok, new Dialog.OnClickListener()
+		{
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+			}
+		}).setNegativeButton(android.R.string.cancel, new Dialog.OnClickListener()
+		{
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+				activity.HideKeyboard();
+			}
+		}).create();
+
+		d.setOnShowListener(new DialogInterface.OnShowListener()
+		{
+			@Override
+			public void onShow(DialogInterface dialog)
+			{
+				Button b = d.getButton(AlertDialog.BUTTON_POSITIVE);
+				b.setOnClickListener(new View.OnClickListener()
+				{
+					@Override
+					public void onClick(View view)
+					{
+						String filename = filenameEdit.getText().toString().trim();
+						filename = filename.replace("/", "");
+
+						if (filename.length() > 0)
+						{
+							if (!filename.endsWith(".png")) filename += ".png";
+
+							filename = mScreenshotFolder + filename;
+
+							final File f = new File(filename);
+							f.getParentFile().mkdirs();
+
+							Bitmap image = EmulatorActivity.CurrentSkin.Screen.getScreenShot();
+							if (image != null)
+							{
+								try
+								{
+									FileOutputStream out = new FileOutputStream(filename);
+									image.compress(Bitmap.CompressFormat.PNG, 90, out);
+									out.close();
+
+									MediaScannerConnection.scanFile(mContext, new String[] { f.getAbsolutePath() }, null, null);
+									Util.ShowAlert((EmulatorActivity) mContext, "Screenshot", "Successfully saved emulated screen to " + filename);
+								}
+								catch (Exception e)
+								{
+									Util.ShowAlert((EmulatorActivity) mContext, "Error taking screenshot", e);
+								}
+							}
+
+							activity.HideKeyboard();
+							d.dismiss();
+						}
+					}
+				});
+			}
+		});
+		d.setCanceledOnTouchOutside(false);
+		activity.ShowKeyboard();
+		d.show();
+	}
+}
+
+Alright, I'm trying to figure out whether the provided Android code has the DataTransmissionWithoutCompression performance issue. Let me start by understanding what this issue is about. From the description, it occurs when a method sends a file over the network without compressing it, leading to increased communication overhead. ADOCTOR detects this if an HTTP request is made using a File instance without employing a compression library like ZLIB or Apache HTTP Client.  Looking at the code, the class ScreenshotTaker is responsible for taking screenshots and saving them. The main functionality is in the ShowDialog() method. It inflates a view, sets up an AlertDialog, and handles the screenshot saving process when the user clicks OK.  I see that when the positive button is clicked, it constructs a filename, ensures the directory exists, captures the screenshot as a Bitmap, and then compresses it to a PNG file using FileOutputStream. The key part here is the image compression. The code uses image.compress(Bitmap.CompressFormat.PNG, 90, out); which suggests that the image is being compressed, but this is for saving the image to local storage, not for transmitting it over a network.  I don't see any HTTP requests in this code. The code is handling local file operations—saving the screenshot to the device's storage. There's no indication of sending the file over the network, so there's no use of HttpURLConnection, HttpPost, or any similar network transmission methods.  Since the issue is about transmitting files over the network without compression, and this code doesn't perform any network transmission, the DataTransmissionWithoutCompression issue doesn't apply here. The compression being done is for local storage, which is a good practice but unrelated to the specific performance smell described.  Therefore, the performance issue does not exist in this code.   Does not exist

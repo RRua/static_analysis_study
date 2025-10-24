@@ -1,0 +1,545 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.sanad.gemini_2_dot_5_pro_preview.game2048;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.util.AttributeSet;
+import android.util.Log;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
+import android.view.View;
+import androidx.core.content.ContextCompat;
+import androidx.core.view.GestureDetectorCompat;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+public class GameView extends View {
+
+    private static final int GRID_SIZE = 4;
+    private int[][] grid = new int[GRID_SIZE][GRID_SIZE];
+    private int score = 0;
+    private boolean isGameOver = false;
+    private boolean isMoving = false; // To prevent multiple moves at once
+
+    private Paint gridBackgroundPaint;
+    private Paint cellEmptyPaint;
+    private Paint tilePaint;
+    private Paint textPaint;
+    private Map<Integer, Integer> tileColorMap = new HashMap<>();
+    private Map<Integer, Integer> textColorMap = new HashMap<>();
+
+    private float cellSize;
+    private float cellPadding;
+    private float cornerRadius;
+
+    private GestureDetectorCompat gestureDetector;
+    private GameListener gameListener; // Interface for callbacks
+
+    // Interface to communicate score changes and game over state
+    public interface GameListener {
+        void onScoreChanged(int score);
+        void onGameOver();
+        void onGameWon(); // Optional: If you want to detect winning
+    }
+
+    public void setGameListener(GameListener listener) {
+        this.gameListener = listener;
+    }
+
+    // --- Constructors ---
+    public GameView(Context context) {
+        super(context);
+        init(context);
+    }
+
+    public GameView(Context context, AttributeSet attrs) {
+        super(context, attrs);
+        init(context);
+    }
+
+    public GameView(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+        init(context);
+    }
+
+    // --- Initialization ---
+    private void init(Context context) {
+        gridBackgroundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        gridBackgroundPaint.setColor(ContextCompat.getColor(context, R.color.grid_background));
+        gridBackgroundPaint.setStyle(Paint.Style.FILL);
+
+        cellEmptyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        cellEmptyPaint.setColor(ContextCompat.getColor(context, R.color.cell_empty_background));
+        cellEmptyPaint.setStyle(Paint.Style.FILL);
+
+        tilePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tilePaint.setStyle(Paint.Style.FILL);
+
+        textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setTextSize(48f); // Start with a base size, adjust in onDraw
+
+        loadColors(context);
+
+        gestureDetector = new GestureDetectorCompat(context, new GestureListener());
+
+        restartGame(); // Start the game when view is created
+    }
+
+    private void loadColors(Context context) {
+        // Tile Background Colors
+        tileColorMap.put(0, ContextCompat.getColor(context, R.color.cell_empty_background)); // Should not be drawn
+        tileColorMap.put(2, ContextCompat.getColor(context, R.color.tile_2));
+        tileColorMap.put(4, ContextCompat.getColor(context, R.color.tile_4));
+        tileColorMap.put(8, ContextCompat.getColor(context, R.color.tile_8));
+        tileColorMap.put(16, ContextCompat.getColor(context, R.color.tile_16));
+        tileColorMap.put(32, ContextCompat.getColor(context, R.color.tile_32));
+        tileColorMap.put(64, ContextCompat.getColor(context, R.color.tile_64));
+        tileColorMap.put(128, ContextCompat.getColor(context, R.color.tile_128));
+        tileColorMap.put(256, ContextCompat.getColor(context, R.color.tile_256));
+        tileColorMap.put(512, ContextCompat.getColor(context, R.color.tile_512));
+        tileColorMap.put(1024, ContextCompat.getColor(context, R.color.tile_1024));
+        tileColorMap.put(2048, ContextCompat.getColor(context, R.color.tile_2048));
+        // Add more if needed
+
+        // Text Colors (Light for darker tiles, Dark for lighter tiles)
+        int lightText = ContextCompat.getColor(context, R.color.text_light);
+        int darkText = ContextCompat.getColor(context, R.color.text_dark);
+        textColorMap.put(2, darkText);
+        textColorMap.put(4, darkText);
+        textColorMap.put(8, lightText);
+        textColorMap.put(16, lightText);
+        textColorMap.put(32, lightText);
+        textColorMap.put(64, lightText);
+        textColorMap.put(128, lightText);
+        textColorMap.put(256, lightText);
+        textColorMap.put(512, lightText);
+        textColorMap.put(1024, lightText);
+        textColorMap.put(2048, lightText);
+    }
+
+    // --- Game State Management ---
+    public void restartGame() {
+        grid = new int[GRID_SIZE][GRID_SIZE]; // Reset grid
+        score = 0;
+        isGameOver = false;
+        isMoving = false;
+        addNewTile();
+        addNewTile(); // Start with two tiles
+        if (gameListener != null) {
+            gameListener.onScoreChanged(score);
+        }
+        invalidate(); // Request redraw
+    }
+
+    private void addNewTile() {
+        List<int[]> emptyCells = new ArrayList<>();
+        for (int r = 0; r < GRID_SIZE; r++) {
+            for (int c = 0; c < GRID_SIZE; c++) {
+                if (grid[r][c] == 0) {
+                    emptyCells.add(new int[]{r, c});
+                }
+            }
+        }
+
+        if (!emptyCells.isEmpty()) {
+            Random random = new Random();
+            int[] cell = emptyCells.get(random.nextInt(emptyCells.size()));
+            grid[cell[0]][cell[1]] = random.nextInt(10) < 9 ? 2 : 4; // 90% chance of 2
+        }
+    }
+
+    // --- Drawing ---
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        // Ensure square grid based on smaller dimension
+        int size = Math.min(w, h);
+        cellPadding = size * 0.02f; // Padding between cells
+        cellSize = (size - (cellPadding * (GRID_SIZE + 1))) / GRID_SIZE;
+        cornerRadius = cellSize * 0.1f; // Rounded corners for tiles
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+
+        // Draw grid background
+        float totalGridWidth = (cellSize * GRID_SIZE) + (cellPadding * (GRID_SIZE + 1));
+        float startX = (getWidth() - totalGridWidth) / 2f;
+        float startY = (getHeight() - totalGridWidth) / 2f; // Use totalGridWidth for Y too for square aspect
+        RectF gridRect = new RectF(startX, startY, startX + totalGridWidth, startY + totalGridWidth);
+        canvas.drawRoundRect(gridRect, cornerRadius, cornerRadius, gridBackgroundPaint);
+
+
+        // Draw cells (empty background and tiles)
+        for (int r = 0; r < GRID_SIZE; r++) {
+            for (int c = 0; c < GRID_SIZE; c++) {
+                float cellX = startX + cellPadding + c * (cellSize + cellPadding);
+                float cellY = startY + cellPadding + r * (cellSize + cellPadding);
+                RectF cellRect = new RectF(cellX, cellY, cellX + cellSize, cellY + cellSize);
+
+                // Draw empty cell background first
+                canvas.drawRoundRect(cellRect, cornerRadius, cornerRadius, cellEmptyPaint);
+
+                int value = grid[r][c];
+                if (value != 0) {
+                    drawTile(canvas, cellRect, value);
+                }
+            }
+        }
+
+        // Optional: Draw Game Over overlay
+        if (isGameOver) {
+            drawGameOverOverlay(canvas);
+        }
+    }
+
+    private void drawTile(Canvas canvas, RectF rect, int value) {
+        // Set tile background color
+        tilePaint.setColor(tileColorMap.getOrDefault(value, ContextCompat.getColor(getContext(), R.color.tile_other)));
+        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, tilePaint);
+
+        // Set text color and size
+        textPaint.setColor(textColorMap.getOrDefault(value, ContextCompat.getColor(getContext(), R.color.text_light)));
+        // Adjust text size based on number of digits
+        int numDigits = String.valueOf(value).length();
+        if (numDigits <= 2) textPaint.setTextSize(cellSize * 0.45f);
+        else if (numDigits == 3) textPaint.setTextSize(cellSize * 0.35f);
+        else textPaint.setTextSize(cellSize * 0.3f); // For 1024, 2048 etc.
+
+        // Draw text centered
+        float centerX = rect.centerX();
+        float centerY = rect.centerY() - ((textPaint.descent() + textPaint.ascent()) / 2); // Center vertically
+        canvas.drawText(String.valueOf(value), centerX, centerY, textPaint);
+    }
+
+    private void drawGameOverOverlay(Canvas canvas) {
+        Paint overlayPaint = new Paint();
+        overlayPaint.setColor(Color.argb(180, 100, 100, 100)); // Semi-transparent grey
+        canvas.drawRect(0, 0, getWidth(), getHeight(), overlayPaint);
+
+        Paint textPaintGameOver = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaintGameOver.setColor(Color.WHITE);
+        textPaintGameOver.setTextSize(80f);
+        textPaintGameOver.setTextAlign(Paint.Align.CENTER);
+        textPaintGameOver.setFakeBoldText(true);
+
+        float centerX = getWidth() / 2f;
+        float centerY = getHeight() / 2f;
+
+        canvas.drawText("Game Over!", centerX, centerY - 40, textPaintGameOver);
+
+        // Optional: Show final score on overlay
+        Paint scorePaint = new Paint(textPaintGameOver);
+        scorePaint.setTextSize(40f);
+        scorePaint.setFakeBoldText(false);
+        canvas.drawText("Score: " + score, centerX, centerY + 40, scorePaint);
+    }
+
+
+    // --- Touch Handling ---
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (isGameOver || isMoving) {
+            return true; // Ignore input if game over or already processing a move
+        }
+        // Let the GestureDetector handle the event
+        boolean result = gestureDetector.onTouchEvent(event);
+        // If it wasn't a gesture we care about, let the system handle it
+        return result || super.onTouchEvent(event);
+    }
+
+    private class GestureListener extends GestureDetector.SimpleOnGestureListener {
+        private static final int SWIPE_THRESHOLD = 100;
+        private static final int SWIPE_VELOCITY_THRESHOLD = 100;
+
+        @Override
+        public boolean onDown(MotionEvent e) {
+            // Necessary for GestureDetector to work
+            return true;
+        }
+
+        @Override
+        public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
+            if (isGameOver || isMoving) return false; // Already handled in onTouchEvent, but belt and suspenders
+
+            float diffX = e2.getX() - e1.getX();
+            float diffY = e2.getY() - e1.getY();
+
+            boolean moved = false;
+            isMoving = true; // Start processing move
+
+            if (Math.abs(diffX) > Math.abs(diffY)) {
+                // Horizontal swipe
+                if (Math.abs(diffX) > SWIPE_THRESHOLD && Math.abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
+                    if (diffX > 0) {
+                        Log.d("GameView", "Swipe Right");
+                        moved = moveRight();
+                    } else {
+                        Log.d("GameView", "Swipe Left");
+                        moved = moveLeft();
+                    }
+                }
+            } else {
+                // Vertical swipe
+                if (Math.abs(diffY) > SWIPE_THRESHOLD && Math.abs(velocityY) > SWIPE_VELOCITY_THRESHOLD) {
+                    if (diffY > 0) {
+                        Log.d("GameView", "Swipe Down");
+                        moved = moveDown();
+                    } else {
+                        Log.d("GameView", "Swipe Up");
+                        moved = moveUp();
+                    }
+                }
+            }
+
+            if (moved) {
+                addNewTile();
+                if (gameListener != null) {
+                    gameListener.onScoreChanged(score);
+                    // Optional: Check for win condition (e.g., reaching 2048)
+                    if (checkWinCondition()) {
+                        gameListener.onGameWon();
+                        // You might want to set a 'won' flag and stop further moves or allow playing on
+                    }
+                }
+                if (!canMove()) { // Check game over AFTER adding new tile
+                    isGameOver = true;
+                    if (gameListener != null) {
+                        gameListener.onGameOver();
+                    }
+                    Log.d("GameView", "Game Over!");
+                }
+                invalidate(); // Redraw the board
+            }
+            isMoving = false; // Finished processing move
+            return true; // Indicate gesture was handled
+        }
+    }
+
+    // --- Game Logic: Movement and Merging ---
+
+    // Helper: Creates a copy of the grid
+    private int[][] copyGrid() {
+        int[][] newGrid = new int[GRID_SIZE][GRID_SIZE];
+        for (int r = 0; r < GRID_SIZE; r++) {
+            System.arraycopy(grid[r], 0, newGrid[r], 0, GRID_SIZE);
+        }
+        return newGrid;
+    }
+
+    // Helper: Checks if two grids are identical
+    private boolean gridsEqual(int[][] grid1, int[][] grid2) {
+        for (int r = 0; r < GRID_SIZE; r++) {
+            for (int c = 0; c < GRID_SIZE; c++) {
+                if (grid1[r][c] != grid2[r][c]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // --- Core Move Logic ---
+    // Returns true if any tile moved or merged
+    private boolean moveLeft() {
+        int[][] originalGrid = copyGrid();
+        for (int r = 0; r < GRID_SIZE; r++) {
+            grid[r] = processLine(grid[r]);
+        }
+        return !gridsEqual(originalGrid, grid);
+    }
+
+    private boolean moveRight() {
+        int[][] originalGrid = copyGrid();
+        rotateGridClockwise();
+        rotateGridClockwise(); // Rotate 180 degrees
+        moveLeft();            // Move "left" (which is now right)
+        rotateGridClockwise();
+        rotateGridClockwise(); // Rotate back
+        return !gridsEqual(originalGrid, grid);
+    }
+
+    private boolean moveUp() {
+        int[][] originalGrid = copyGrid();
+        rotateGridClockwise();
+        rotateGridClockwise();
+        rotateGridClockwise(); // Rotate 270 degrees (or -90)
+        moveLeft();            // Move "left" (which is now up)
+        rotateGridClockwise(); // Rotate back
+        return !gridsEqual(originalGrid, grid);
+    }
+
+    private boolean moveDown() {
+        int[][] originalGrid = copyGrid();
+        rotateGridClockwise(); // Rotate 90 degrees
+        moveLeft();            // Move "left" (which is now down)
+        rotateGridClockwise();
+        rotateGridClockwise();
+        rotateGridClockwise(); // Rotate back (270 degrees)
+        return !gridsEqual(originalGrid, grid);
+    }
+
+    // Helper: Process a single line (row/column) for moving left
+    private int[] processLine(int[] line) {
+        // 1. Slide non-zero tiles to the left
+        int[] slidLine = slide(line);
+        // 2. Merge adjacent identical tiles
+        int[] mergedLine = merge(slidLine);
+        // 3. Slide again after merging
+        return slide(mergedLine);
+    }
+
+    // Helper: Slides non-zero numbers to the start of the array
+    private int[] slide(int[] line) {
+        int[] newLine = new int[GRID_SIZE];
+        int insertPos = 0;
+        for (int val : line) {
+            if (val != 0) {
+                newLine[insertPos++] = val;
+            }
+        }
+        return newLine;
+    }
+
+    // Helper: Merges adjacent identical numbers, adds to score
+    private int[] merge(int[] line) {
+        for (int i = 0; i < GRID_SIZE - 1; i++) {
+            if (line[i] != 0 && line[i] == line[i + 1]) {
+                line[i] *= 2;       // Merge
+                score += line[i];  // Add merged value to score
+                line[i + 1] = 0;   // Clear the merged tile
+                // Optional: Check for win on merge
+                if (line[i] == 2048 && gameListener != null) {
+                    // Handle win condition immediately or flag it
+                    // gameListener.onGameWon();
+                }
+                // Don't merge the newly created tile again in this pass (e.g., 2 2 4 -> 4 0 4, not 8 0 0)
+                // i++; // Skip the next tile if merge occurred (or just let slide handle it)
+            }
+        }
+        return line;
+    }
+
+    // Helper: Rotates the grid 90 degrees clockwise
+    private void rotateGridClockwise() {
+        int[][] newGrid = new int[GRID_SIZE][GRID_SIZE];
+        for (int r = 0; r < GRID_SIZE; r++) {
+            for (int c = 0; c < GRID_SIZE; c++) {
+                newGrid[c][GRID_SIZE - 1 - r] = grid[r][c];
+            }
+        }
+        grid = newGrid;
+    }
+
+    // --- Game Over / Win Condition Checks ---
+
+    private boolean canMove() {
+        // Check for empty cells
+        for (int r = 0; r < GRID_SIZE; r++) {
+            for (int c = 0; c < GRID_SIZE; c++) {
+                if (grid[r][c] == 0) {
+                    return true; // Found an empty cell
+                }
+            }
+        }
+
+        // Check for possible merges horizontally
+        for (int r = 0; r < GRID_SIZE; r++) {
+            for (int c = 0; c < GRID_SIZE - 1; c++) {
+                if (grid[r][c] == grid[r][c + 1]) {
+                    return true; // Found adjacent identical tiles horizontally
+                }
+            }
+        }
+
+        // Check for possible merges vertically
+        for (int c = 0; c < GRID_SIZE; c++) {
+            for (int r = 0; r < GRID_SIZE - 1; r++) {
+                if (grid[r][c] == grid[r + 1][c]) {
+                    return true; // Found adjacent identical tiles vertically
+                }
+            }
+        }
+
+        return false; // No empty cells and no possible merges
+    }
+
+    private boolean checkWinCondition() {
+        for (int r = 0; r < GRID_SIZE; r++) {
+            for (int c = 0; c < GRID_SIZE; c++) {
+                if (grid[r][c] == 2048) { // Or whatever your target is
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+}
+
+    Identify any of these issues:
+    InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+RedundantNamespace: In Android XML documents, only specify the namespace on the root/document element. Namespace declarations elsewhere in the document are typically accidental leftovers from copy/pasting XML from other files or documentation.
+TooManyViews: Using too many views in a single layout is bad for performance. Consider using compound drawables or other tricks for reducing the number of views in this layout.The maximum view count defaults to 80 but can be configured with the environment variable ANDROID_LINT_MAX_VIEW_COUNT.
+TooDeepLayout: Layouts with too much nesting is bad for performance. Consider using a flatter layout (such as RelativeLayout or GridLayout).The default maximum depth is 10 but can be configured with the environment variable ANDROID_LINT_MAX_DEPTH.
+UseCompoundDrawables: A LinearLayout which contains an ImageView and a TextView can be more efficiently handled as a compound drawable (a single TextView, using the drawableTop, drawableLeft, drawableRight and/or drawableBottom attributes to draw one or more images adjacent to the text).
+UseOfBundledGooglePlayServices: Google Play services SDK's can be selectively included, which enables a smaller APK size. Consider declaring dependencies on individual Google Play services SDK's. If you are using Firebase API's(https://firebase.google.com/docs/android/setup), Android Studio's Tools → Firebase assistant window can automatically add just the dependencies needed for each feature.
+StringFormatTrivial: Every call to String.format creates a new Formatter instance, which will decrease the performance of your app. String.format should only be used when necessary—if the formatted string contains only trivial conversions (e.g. b, s, c) and there are no translation concerns, it will be more efficient to replace them and concatenate with +.
+AssertionSideEffect: There's a lint quickfix to perform this conversion in the Eclipse plugin.
+DuplicateStrings: Duplicate strings can make applications larger unnecessarily. This lint check looks for duplicate strings, including differences for strings where the only difference is in capitalization. Title casing and all uppercase can all be adjusted in the layout or in code.
+ExpensiveAssertion: In Kotlin, assertions are not handled the same way as from the Java programming language. In particular, they're just implemented as a library call, and inside the library call the error is only thrown if assertions are enabled.This means that the arguments to the assert call will always be evaluated. If you're doing any computation in the expression being asserted, that computation will unconditionally be performed whether or not assertions are turned on. This typically turns into wasted work in release builds. This check looks for cases where the assertion condition is nontrivial, e.g. it is performing method calls or doing more work than simple comparisons on local variables or fields.
+LaunchActivityFromNotification: Notifications should only launch activities — that's what users expect (and has been the guidance in both the Android SDK and Material Design documentation for a while).
+NotificationTrampoline: A Service or a BroadcastReceiver should not be used as an intermediate, because this can lead to significant performance problems, and as a result, this will not be allowed in Android 12.
+AutoboxingStateCreation: Calling mutableStateOf<t>() when T is either backed by a primitive type on the JVM or is a value class results in a state implementation that requires all state values to be boxed. This usually causes an additional allocation for each state write, and adds some additional work to auto-unbox values when reading the value of the state. Instead, prefer to use a specialized primitive state implementation for Int, Long, Float, and Double when the state does not need to track null values and does not override the default SnapshotMutationPolicy. See mutableIntStateOf(), mutableLongStateOf(), mutableFloatStateOf(), and mutableDoubleStateOf() for more information.
+AutoboxingStateValueProperty: Avoid using the generic value property when using a specialized State type. Reading or writing to the state's generic value property will result in an unnecessary autoboxing operation. Prefer the specialized value property (e.g. intValue for MutableIntState), or use property delegation to avoid unnecessary allocations.
+FrequentlyChangedStateReadInComposition: This property is observable and is updated after every scroll or remeasure. If you use it in the composable function directly, it will be recomposed on every change, causing potential performance issues including infinity recomposition loops. Prefer wrapping it with derivedStateOf to use calculation based on this property in composition or collect changes inside LaunchedEffect instead.
+KaptUsageInsteadOfKsp: KSP is a more efficient replacement for kapt. For libraries that support both, KSP should be used to improve build times.
+NotifyDataSetChanged: The RecyclerView adapter's onNotifyDataSetChanged method does not specify what about the data set has changed, forcing any observers to assume that all existing items and structure may no longer be valid. LayoutManagers will be forced to fully rebind and relayout all visible views.
+UnnecessaryArrayInit: When constructing an array in Kotlin, you don't need to pass a lambda to set the initial value if it's identical to the default or if you're going to overwrite all the values without reading them anyway.
+SyntheticAccessor: A private inner class which is accessed from the outer class will force the compiler to insert a synthetic accessor. this means that you are causing extra overhead. This is not important in small projects, but is important for large apps running up against the 64K method handle limit, and especially for libraries where you want to make sure your library is as small as possible for the cases where your library is used in an app running up against the 64K limit.
+UseOfNonLambdaOffsetOverload: Modifier.offset() is recommended to be used with static arguments only to avoid unnecessary recompositions. Modifier.offset{ } is preferred in the cases where the arguments are backed by a State.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseStringBufferForStringAppends, StringFormatTrivial

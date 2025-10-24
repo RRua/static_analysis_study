@@ -1,0 +1,113 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    And the following code to be analyzed:
+    
+    /*
+ * Copyright (C) 2008 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.best.deskclock;
+
+import android.content.Context;
+import android.os.PowerManager;
+
+/**
+ * Utility class to hold wake lock in app.
+ */
+public class AlarmAlertWakeLock {
+
+    private static final String TAG = "AlarmAlertWakeLock";
+
+    private static PowerManager.WakeLock sCpuWakeLock;
+
+    public static PowerManager.WakeLock createPartialWakeLock(Context context) {
+        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        return pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG);
+    }
+
+    public static void acquireCpuWakeLock(Context context) {
+        if (sCpuWakeLock != null) {
+            return;
+        }
+
+        sCpuWakeLock = createPartialWakeLock(context);
+        sCpuWakeLock.acquire();
+    }
+
+    public static void acquireScreenCpuWakeLock(Context context) {
+        if (sCpuWakeLock != null) {
+            return;
+        }
+        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        sCpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK
+                | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE, TAG);
+        sCpuWakeLock.acquire();
+    }
+
+    public static void releaseCpuLock() {
+        if (sCpuWakeLock != null) {
+            sCpuWakeLock.release();
+            sCpuWakeLock = null;
+        }
+    }
+}
+
+    
+    Analyze the code above and evaluate if the WakeLock issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a WakeLock issue. From the initial description, I understand that failing to release a WakeLock properly can drain the battery because it keeps the device in a high power state. Common issues include not releasing the lock in the right lifecycle methods or not ensuring all code paths release the lock after acquiring it.  First, I'll look at the code provided. It's a utility class called `AlarmAlertWakeLock` that manages a static `WakeLock` instance. There are methods to create, acquire, and release the lock.  1. **Static WakeLock**: The `sCpuWakeLock` is a static variable. This means it's shared across all instances of the class. While this can be useful for managing a single lock, it also means that if not handled carefully, it could lead to issues where the lock isn't properly released if multiple components try to acquire or release it.  2. **Acquisition Methods**: There are two methods to acquire the lock:    - `acquireCpuWakeLock(Context context)`: This method checks if `sCpuWakeLock` is null. If it's not, it does nothing. Otherwise, it creates a partial wake lock and acquires it.    - `acquireScreenCpuWakeLock(Context context)`: Similar to the first, but it creates a wake lock with additional flags (`ACQUIRE_CAUSES_WAKEUP` and `ON_AFTER_RELEASE`).     Both methods set `sCpuWakeLock` to a new wake lock and acquire it. However, there's no timeout set when acquiring the lock. Without a timeout, the lock will stay active until explicitly released, which could be problematic if the release isn't handled properly.  3. **Release Method**: The `releaseCpuLock()` method checks if `sCpuWakeLock` is not null, releases it, and sets it back to null. This seems correct in terms of releasing the lock, but the issue might be in how and when this method is called.  4. **Lack of Timeout**: In the initial example, a timeout was added to the `acquire()` method to automatically release the lock after a certain period. In the provided code, there's no such timeout. This means that if the lock is acquired but not released due to any reason (like an exception or improper handling), it could remain active indefinitely.  5. **Static Context Usage**: The methods use a `Context` parameter to create the wake lock. However, since `sCpuWakeLock` is static, using different contexts might not be an issue, but it's something to be cautious about.  6. **Potential for Multiple Acquisitions**: Since `sCpuWakeLock` is static, if `acquireCpuWakeLock` or `acquireScreenCpuWakeLock` is called multiple times, the subsequent calls will do nothing because `sCpuWakeLock` is already non-null. This could lead to situations where the lock is acquired but not properly released if the component that acquired it doesn't handle the release correctly.  7. **No Synchronization**: There's no synchronization around the `sCpuWakeLock` variable. In a multi-threaded environment, this could lead to race conditions where the lock might be acquired or released unexpectedly.  8. **No Error Handling**: The `acquire()` and `release()` methods don't handle exceptions. If an exception occurs during acquisition or release, it might leave the lock in an inconsistent state.  9. **No Lifecycle Management**: The code doesn't seem to be tied to any Activity or Service lifecycle methods. Without proper lifecycle management, it's easy to forget to release the lock when the component is destroyed or paused.  10. **Use of `PARTIAL_WAKE_LOCK`**: Using `PARTIAL_WAKE_LOCK` is appropriate for keeping the CPU running but allowing the screen to turn off. However, if the intention is to keep the screen on, using `FLAG_KEEP_SCREEN_ON` as suggested in the initial description would be more efficient and less error-prone.  Considering all these points, the main issues are: - No timeout is set when acquiring the wake lock, leading to potential indefinite holding of the lock. - The static nature of the wake lock could lead to improper management across different components. - Lack of synchronization and error handling could result in unexpected behavior in multi-threaded environments. - No integration with Activity or Service lifecycles, making it easy to forget to release the lock.  Therefore, the code does have a WakeLock issue because it doesn't ensure that the lock is always released properly, especially in cases where exceptions occur or when the lock is acquired multiple times without corresponding releases.   Exists

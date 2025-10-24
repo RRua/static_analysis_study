@@ -1,0 +1,205 @@
+
+    Given the following performance issue:
+    The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This method is inefficient because it uses string concatenation in a loop, which creates a new string object on each iteration, resulting in high memory allocation and copying overhead.
+public class Foo {
+    String inefficientConcatenation() {
+        String result = "";
+        for (int i = 0; i < 10; i++) {
+            result += getStringFromSomeWhere(i);
+        }
+        return result;
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: This method is efficient because it uses a StringBuilder to concatenate strings in a loop, which avoids creating a new string object on each iteration, reducing memory allocation and copying overhead.
+public class Foo {
+    String efficientConcatenation() {
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            result.append(getStringFromSomeWhere(i));
+        }
+        return result.toString();
+    }
+}
+
+
+Example 2:
+// Inefficient: This method is inefficient because it uses string concatenation in a loop, which creates a new string object on each iteration, resulting in high memory allocation and garbage collection overhead.
+public class Foo {
+    String inefficientConcatenation() {
+        String result = "";
+        for (int i = 0; i < 10; i++) {
+            result += getStringFromSomeWhere(i);
+        }
+        return result;
+    }
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This method is efficient because it uses a StringBuilder to concatenate strings in a loop, which avoids creating a new string object on each iteration, reducing memory allocation and garbage collection overhead.
+public class Foo {
+    String efficientConcatenation() {
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            result.append(getStringFromSomeWhere(i));
+        }
+        return result.toString();
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.inspiredandroid.linuxcommandbibliotheca.sql;
+
+import android.content.Context;
+import android.database.Cursor;
+
+import com.inspiredandroid.linuxcommandbibliotheca.models.CommandsDBTableModel;
+import com.readystatesoftware.sqliteasset.SQLiteAssetHelper;
+
+import java.util.ArrayList;
+
+/**
+ * Created by Simon Schubert
+ * TODO: replace with realm(?)
+ */
+public class CommandsDbHelper extends SQLiteAssetHelper {
+
+    // Update database version after update/schema change
+    public static final int DATABASE_VERSION = 4;
+    public static final String DATABASE_NAME = "commands.db";
+
+    public CommandsDbHelper(Context context)
+    {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        // needs to be set to recreate database after version change
+        setForcedUpgrade();
+    }
+
+    /**
+     * Get total counts of commands
+     *
+     * @return total count
+     */
+    public int getCommandsCount()
+    {
+        Cursor cursor = getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    /**
+     * Get all available commands
+     *
+     * @return
+     */
+    public Cursor getAllCommands(String bookmarks)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY case when " + CommandsDBTableModel.COL_ID + " in (" + bookmarks + ") then -1 else " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE end", null);
+        // return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE ASC", null);
+    }
+
+    /**
+     * Search commands and sort in a useful way. Example search for "man"
+     * 1. man
+     * 2. manpath
+     * 3. xman
+     *
+     * @param query search
+     * @return
+     */
+    public Cursor searchCommands(String query)
+    {
+        return getReadableDatabase().rawQuery("Select * from " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '%" + query + "%' " +
+                "ORDER BY " + CommandsDBTableModel.COL_NAME + " = '" + query + "' DESC," +
+                CommandsDBTableModel.COL_NAME + " LIKE '" + query + "%' DESC", null);
+    }
+
+    /**
+     * Fetch command from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_ID + " = " + id, null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandPagesFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES + " WHERE commandid = " + id, null);
+    }
+
+    /**
+     * Fetch command page
+     *
+     * @return
+     */
+    public Cursor getAllCommandPages()
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES, null);
+    }
+
+    /**
+     * @param difficulty maximum difficulty
+     * @param commands   list of commands which shouldn't be fetched because they were already used in the quiz session
+     * @return
+     */
+    public Cursor getQuiz(int difficulty, ArrayList<String> commands, int type)
+    {
+        String wherePart = CommandsDBTableModel.COL_NAME + " NOT LIKE ";
+        String whereClause = " AND type = " + type + " AND ";
+        for (String command : commands) {
+            whereClause += wherePart + "'" + command + "' AND ";
+        }
+
+        whereClause = whereClause.substring(0, whereClause.length() - 4);
+
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_DIFFICULTY + " <= '" + difficulty + "' " + whereClause, null);
+    }
+
+    /**
+     * Fetch quiz model from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getQuizCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+}
+Does not exist

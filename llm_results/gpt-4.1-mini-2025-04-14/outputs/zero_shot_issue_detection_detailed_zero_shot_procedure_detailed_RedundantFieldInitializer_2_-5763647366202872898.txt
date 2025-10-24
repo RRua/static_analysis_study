@@ -1,0 +1,477 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.innodroid.mongobrowser.ui;
+
+import android.os.Bundle;
+import android.support.annotation.NonNull;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentManager;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v7.app.AppCompatActivity;
+import android.view.View;
+import android.view.ViewGroup.MarginLayoutParams;
+import android.view.Window;
+import android.view.animation.Animation;
+import android.view.animation.AnimationSet;
+import android.widget.FrameLayout;
+
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoBrowserProviderHelper;
+import com.innodroid.mongobrowser.util.LeftMarginAnimation;
+import com.innodroid.mongobrowser.util.SafeAsyncTask;
+import com.innodroid.mongobrowser.util.WidthAnimation;
+
+import de.greenrobot.event.EventBus;
+
+public class MainActivity extends AppCompatActivity {
+	private static final String STATE_COLLECTION_NAME = "collname";
+	
+	private boolean mTwoPane;
+	private int mScreenWidth;
+	private int mLeftPaneWidth;
+	private int mRightPaneWidth;
+	private String mCollectionName;
+    private FrameLayout mFrame1;
+    private FrameLayout mFrame2;
+    private FrameLayout mFrame3;
+    private FrameLayout mFrame4;
+    private static boolean mHavePromptedToAddConnection = false;
+
+	@SuppressWarnings("deprecation")
+	@Override
+    public void onCreate(Bundle savedInstanceState) {
+		requestWindowFeature(Window.FEATURE_INDETERMINATE_PROGRESS);
+		
+        super.onCreate(savedInstanceState);
+
+        setContentView(R.layout.activity_generic);
+
+        mFrame1 = (FrameLayout)findViewById(R.id.frame_1);
+        mFrame2 = (FrameLayout)findViewById(R.id.frame_2);
+        mFrame3 = (FrameLayout)findViewById(R.id.frame_3);
+        mFrame4 = (FrameLayout)findViewById(R.id.frame_4);
+
+        if (mFrame2 != null)
+            mTwoPane = true;
+
+        if (mTwoPane) {
+        	setTitle(R.string.app_name);
+        	mScreenWidth = getWindowManager().getDefaultDisplay().getWidth();
+        	mLeftPaneWidth = mScreenWidth/2 - (mScreenWidth/10);
+        	mRightPaneWidth = mScreenWidth - mLeftPaneWidth;
+        }
+        else {
+        	setTitle(R.string.title_connection_list);
+        }
+
+        if (savedInstanceState == null) {
+        	if (mTwoPane) {
+	        	positionFramesOnScreen(mFrame1, mFrame2);
+	        	moveOffscreenToRight(mFrame3);
+	        	moveOffscreenToRight(mFrame4);
+        	}
+
+        	loadConnectionListPane();
+        } else {
+        	mCollectionName = savedInstanceState.getString(STATE_COLLECTION_NAME);
+
+        	if (mTwoPane) {
+	        	int depth = getSupportFragmentManager().getBackStackEntryCount();
+	        	if (depth == 2) {
+	            	moveOffscreenToLeft(mFrame1);
+	            	moveOffscreenToLeft(mFrame2);
+	            	positionFramesOnScreen(mFrame3, mFrame4);
+	        	} else if (depth == 1) {
+	            	moveOffscreenToLeft(mFrame1);
+	            	positionFramesOnScreen(mFrame2, mFrame3);
+	            	moveOffscreenToRight(mFrame4);
+	        	} else {
+	            	positionFramesOnScreen(mFrame1, mFrame2);
+	            	moveOffscreenToRight(mFrame3);
+	            	moveOffscreenToRight(mFrame4);
+	        	}
+        	}
+        }
+
+    	if (mHavePromptedToAddConnection)
+    		setProgressBarIndeterminateVisibility(false);
+    	else {
+    		mHavePromptedToAddConnection = true;
+    		new AddConnectionIfNoneExistTask().execute();
+    	}
+    }
+
+	@Override
+	protected void onStart() {
+		super.onStart();
+
+		EventBus.getDefault().register(this);
+	}
+
+	@Override
+	protected void onStop() {
+		super.onStop();
+
+		EventBus.getDefault().unregister(this);
+	}
+
+	private void moveOffscreenToLeft(View view) {
+		((MarginLayoutParams)view.getLayoutParams()).leftMargin = mScreenWidth + 1;
+	}
+
+	private void moveOffscreenToRight(View view) {		
+		((MarginLayoutParams)view.getLayoutParams()).leftMargin = mScreenWidth + 1;
+	}
+
+	private void positionFramesOnScreen(View left, View right) {
+		left.getLayoutParams().width = mLeftPaneWidth;
+    	((MarginLayoutParams)right.getLayoutParams()).leftMargin = mLeftPaneWidth;
+    	right.getLayoutParams().width = mRightPaneWidth;
+	}
+
+	@Override
+	protected void onSaveInstanceState(Bundle outState) {
+		super.onSaveInstanceState(outState);
+		outState.putString(STATE_COLLECTION_NAME, mCollectionName);
+	}
+
+	@Override
+	public void onBackPressed() {
+		FragmentManager fm = getSupportFragmentManager();
+
+		if (!mTwoPane) {
+			if (fm.getBackStackEntryCount() > 0) {
+				fm.popBackStack();
+				return;
+			}
+		} else {
+			if (fm.getBackStackEntryCount() > 1) {
+				hideDocumentDetailPane();
+				return;
+			}
+
+			if (fm.getBackStackEntryCount() > 0) {
+				hideDocumentListPane();
+				return;
+			}
+		}
+
+		super.onBackPressed();
+	}
+
+	public void onEvent(Events.ConnectionSelected e) {
+		loadConnectionDetailsPane(e.ConnectionId);
+	}
+
+	private void loadConnectionListPane() {
+		ConnectionListFragment fragment = ConnectionListFragment.newInstance(mTwoPane);
+
+		getSupportFragmentManager().beginTransaction().replace(R.id.frame_1, fragment).commit();
+	}
+
+	private void loadConnectionDetailsPane(long id) {
+		ConnectionDetailFragment fragment = ConnectionDetailFragment.newInstance(id);
+
+		if (mTwoPane) {
+			getSupportFragmentManager().beginTransaction().replace(R.id.frame_2, fragment).commit();
+		} else {
+			getSupportFragmentManager().beginTransaction().replace(R.id.frame_1, fragment).addToBackStack(null).commit();
+		}
+	}
+
+	private void loadCollectionListPane(long connectionId) {
+		CollectionListFragment fragment = CollectionListFragment.newInstance(connectionId, mTwoPane);
+
+		if (mTwoPane) {
+			getSupportFragmentManager().beginTransaction().replace(R.id.frame_2, fragment).commit();
+		} else {
+			getSupportFragmentManager().beginTransaction().replace(R.id.frame_1, fragment).addToBackStack(null).commit();
+		}
+    }
+
+	private void showAddConnection() {
+		DialogFragment fragment = ConnectionEditDialogFragment.newInstance(0);
+		fragment.show(getSupportFragmentManager(), null);
+	}
+
+    private void loadDocumentListPane(long connectionId, String collection) {
+		DocumentListFragment fragment = DocumentListFragment.newInstance(connectionId, collection, mTwoPane);
+
+		FragmentManager fm = getSupportFragmentManager();
+
+		if (mTwoPane) {
+			boolean alreadyShiftedFrames = fm.getBackStackEntryCount() > 0;
+
+			if (!alreadyShiftedFrames)
+				shiftAllLeft(mFrame1, mFrame2, mFrame3);
+
+			Fragment connectionList = fm.findFragmentById(R.id.frame_1);
+			FragmentTransaction ft = fm.beginTransaction();
+			ft.replace(R.id.frame_3, fragment);
+
+			if (!alreadyShiftedFrames) {
+				ft.remove(connectionList);
+				ft.addToBackStack("doclist");
+			}
+
+			ft.commit();
+		} else {
+			getSupportFragmentManager().beginTransaction().replace(R.id.frame_1, fragment).addToBackStack(null).commit();
+		}
+    }
+
+	private void loadDocumentDetailsPane(String content) {
+		DocumentDetailFragment fragment = DocumentDetailFragment.newInstance(content, mCollectionName);
+
+		FragmentManager fm = getSupportFragmentManager();
+
+		if (mTwoPane) {
+			boolean alreadyShiftedFrames = fm.getBackStackEntryCount() > 1;
+
+			if (!alreadyShiftedFrames)
+				shiftAllLeft(mFrame2, mFrame3, mFrame4);
+
+			Fragment collectionList = fm.findFragmentById(R.id.frame_2);
+			FragmentTransaction ft = fm.beginTransaction();
+			ft.replace(R.id.frame_4, fragment);
+
+			if (!alreadyShiftedFrames) {
+				ft.remove(collectionList);
+				ft.addToBackStack("docdetails");
+			}
+
+			ft.commit();
+		} else {
+			getSupportFragmentManager().beginTransaction().replace(R.id.frame_1, fragment).addToBackStack(null).commit();
+		}
+    }
+
+	private void hideDocumentListPane() {
+    	getSupportFragmentManager().popBackStack();
+    	shiftAllRight(mFrame1, mFrame2, mFrame3);
+    }
+
+    private void hideDocumentDetailPane() {
+    	getSupportFragmentManager().popBackStack();
+
+		if (mTwoPane) {
+			// Pop the back stack isnt really enough since the fragment added in the transaction may have been replaced
+			FragmentManager fm = getSupportFragmentManager();
+			fm.beginTransaction().remove(fm.findFragmentById(R.id.frame_4)).commit();
+			shiftAllRight(mFrame2, mFrame3, mFrame4);
+		}
+    }
+
+    private void shiftAllLeft(View view1, View view2, View view3) {
+		animateFromLeftPaneOffscreen(view1);
+		animateFromRightPaneToLeftPane(view2);
+		animateFromOffscreenToRightPane(view3);
+    }
+    
+    private void shiftAllRight(View view1, View view2, View view3) {
+		animateFromRightPaneOffscreen(view3);
+		animateFromLeftPaneToRightPane(view2);
+		animateFromOffscreenToLeftPane(view1);
+    }
+    
+    private void animateFromOffscreenToRightPane(View view) {
+    	((MarginLayoutParams)view.getLayoutParams()).width = mRightPaneWidth;
+    	view.requestLayout();
+    	
+		Animation animation = new LeftMarginAnimation(view, mScreenWidth, mLeftPaneWidth);
+		view.startAnimation(animation);
+	}
+
+	private void animateFromRightPaneToLeftPane(View view) {
+		Animation translate = new LeftMarginAnimation(view, mLeftPaneWidth, 0);
+		Animation width = new WidthAnimation(view, mRightPaneWidth, mLeftPaneWidth);
+		
+		AnimationSet set = new AnimationSet(true);
+		set.addAnimation(translate);
+		set.addAnimation(width);
+		view.startAnimation(set);
+	}
+
+	private void animateFromLeftPaneOffscreen(View view) {
+		Animation animation = new LeftMarginAnimation(view, 0, -mLeftPaneWidth);
+		view.startAnimation(animation);
+	}
+
+    private void animateFromOffscreenToLeftPane(View view) {
+    	((MarginLayoutParams)view.getLayoutParams()).width = mLeftPaneWidth;
+    	view.requestLayout();
+    	
+		Animation animation = new LeftMarginAnimation(view, -mLeftPaneWidth, 0);
+		view.startAnimation(animation);
+	}
+
+	private void animateFromLeftPaneToRightPane(View view) {
+		Animation translate = new LeftMarginAnimation(view, 0, mLeftPaneWidth);
+		Animation width = new WidthAnimation(view, mLeftPaneWidth, mRightPaneWidth);
+		
+		AnimationSet set = new AnimationSet(true);
+		set.addAnimation(translate);
+		set.addAnimation(width);
+		view.startAnimation(set);
+	}
+
+	private void animateFromRightPaneOffscreen(View view) {
+		Animation animation = new LeftMarginAnimation(view, mLeftPaneWidth, mScreenWidth+1);
+		view.startAnimation(animation);
+	}
+
+    public void onEvent(Events.AddConnection e) {
+		showAddConnection();
+    }
+
+	public void onEvent(Events.AddDocument e) {
+		DocumentEditDialogFragment fragment = DocumentEditDialogFragment.newInstance(mCollectionName, true, Constants.NEW_DOCUMENT_CONTENT_PADDED);
+		fragment.show(getSupportFragmentManager(), null);
+	}
+
+	public void onEvent(Events.CollectionSelected e) {
+		if (e.CollectionName != null) {
+			mCollectionName = e.CollectionName;
+			loadDocumentListPane(e.ConnectionId, e.CollectionName);
+		}
+	}
+
+	public void onEvent(Events.DocumentClicked e) {
+		loadDocumentDetailsPane(e.Content);
+	}
+
+	public void onEvent(Events.DocumentSelected e) {
+		if (e.Content == null && !mTwoPane) {
+			return;
+		}
+
+		// If nothing was selected (i.e., refresh) and we aren't showing the details pane, then dont shift to it
+		if (e.Content == null && getSupportFragmentManager().getBackStackEntryCount() < 2)
+			return;
+		
+		loadDocumentDetailsPane(e.Content);
+	}
+
+	public void onEvent(Events.Connected e) {
+		loadCollectionListPane(e.ConnectionId);
+	}
+
+	public void onEvent(Events.ConnectionDeleted e) {
+        getSupportFragmentManager().beginTransaction()
+	        .remove(getSupportFragmentManager().findFragmentById(R.id.frame_2))
+	        .commit();        
+	}
+
+	public void onEvent(Events.ConnectionAdded e) {
+		reloadConnectionListAndSelect(e.ConnectionId);
+	}
+
+	public void onEvent(Events.ConnectionUpdated e) {
+		reloadConnectionListAndSelect(e.ConnectionId);
+	}
+
+	private void reloadConnectionListAndSelect(long id) {
+		if (isFinishing())
+			return;
+		
+		ConnectionListFragment fragment = (ConnectionListFragment) getSupportFragmentManager().findFragmentById(R.id.frame_1);
+		
+		if (fragment != null)
+			fragment.reloadAndSelect(id);
+        
+        if (mTwoPane)
+        	loadConnectionDetailsPane(id);
+	}
+
+	public void onEvent(Events.DocumentDeleted e) {
+		hideDocumentDetailPane();
+		getSupportFragmentManager().executePendingTransactions();
+
+		if (!mTwoPane) {
+			DocumentListFragment f = (DocumentListFragment)getSupportFragmentManager().findFragmentById(R.id.frame_1);
+			f.onEvent(e);
+		}
+	}
+
+	public void onEvent(Events.CollectionDropped e) {
+        FragmentManager fm = getSupportFragmentManager();
+
+		if (mTwoPane) {
+			if (fm.getBackStackEntryCount() > 1) {
+				hideDocumentDetailPane();
+			}
+
+			fm.beginTransaction().remove(fm.findFragmentById(R.id.frame_3)).commit();
+		} else {
+			fm.popBackStackImmediate();
+			CollectionListFragment fragment = (CollectionListFragment)fm.findFragmentById(R.id.frame_1);
+			fragment.onEvent(e);
+		}
+	}
+	
+	public void onEvent(Events.EditDocument e) {
+		DocumentEditDialogFragment fragment = DocumentEditDialogFragment.newInstance(mCollectionName, false, e.Content);
+		fragment.show(getSupportFragmentManager(), null);
+	}
+
+    private class AddConnectionIfNoneExistTask extends SafeAsyncTask<Void, Void, Boolean> {
+		public AddConnectionIfNoneExistTask() {
+			super(MainActivity.this);
+		}
+
+		@Override
+		protected Boolean safeDoInBackground(Void... arg0) {
+			return new MongoBrowserProviderHelper(getContentResolver()).getConnectionCount() == 0;
+		}
+
+		@Override
+		protected void safeOnPostExecute(Boolean res) {
+			if (res) {
+				showAddConnection();
+			}
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Check Connections";
+		}
+    }
+}
+
+
+
+    Identify any of these issues:
+    OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+No issues detected

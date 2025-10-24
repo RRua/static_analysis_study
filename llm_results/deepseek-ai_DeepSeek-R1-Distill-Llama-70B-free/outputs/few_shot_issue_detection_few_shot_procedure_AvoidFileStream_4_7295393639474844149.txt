@@ -1,0 +1,119 @@
+
+    Given the following performance issue:
+    AvoidFileStream
+    The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+FileInputStream fis = new FileInputStream("file.txt");
+
+
+
+
+Expected fix:
+
+
+InputStream is = Files.newInputStream(Paths.get("file.txt"));
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bailu.aat.util;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+
+import ch.bailu.simpleio.io.FileAccess;
+import ch.bailu.simpleio.io.Stream;
+
+
+public abstract class TextBackup {
+
+    public abstract void write(String t) throws IOException;
+    public abstract String read() throws IOException;
+
+/*
+    public static final TextBackup NULL= new TextBackup() {
+
+        @Override
+        public void write(String t) throws IOException {}
+
+        @Override
+        public String read() throws IOException {
+            return "";
+        }
+        
+    };
+  */
+
+    public static void write(File file, String text) throws IOException{
+        TextBackup b = new TextEditFileBackup(file);
+        b.write(text);
+    }
+    
+    
+    
+    public static String read(File file) throws IOException {
+        TextBackup b = new TextEditFileBackup(file);
+        return b.read();
+    }
+    
+    
+    
+    public static class TextEditFileBackup extends TextBackup {
+        public static final int MAX_FILE_SIZE=200;
+
+        private final File file;
+
+        public TextEditFileBackup(File f) throws IOException  {
+            file = f;
+            if (file.exists()==false) {
+                file.createNewFile();
+            }
+
+        }
+
+
+
+        public void write(String text) throws IOException {
+            OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(file));
+
+            writer.write(text);
+            writer.close();
+        }
+
+
+
+
+        public String read() throws IOException {
+            StringBuilder buffer = new StringBuilder();
+            readToBuffer(buffer);
+            
+            return buffer.toString();
+        }
+
+
+
+        private void readToBuffer(StringBuilder buffer) throws IOException  {
+            Stream stream = new Stream(new FileAccess(file));
+
+            int count = MAX_FILE_SIZE;
+
+            while(count > -1) {
+                count--;
+
+                stream.read();
+                if (stream.haveEOF()) {
+                    break;
+
+                } else {
+                    buffer.append((char)stream.get());
+
+                }
+            }
+            stream.close();
+        }
+    }
+}
+
+Okay, so I'm trying to figure out if the given Java code has a performance issue related to using FileInputStream and FileOutputStream, which I know can cause garbage collection pauses because of their finalizer methods. The user provided some examples and a fix, so I need to analyze the code they've given to see if the same issue exists.  First, I'll look through the code to see where these classes are used. The code is an abstract class called TextBackup with a nested class TextEditFileBackup. In the TextEditFileBackup class, there's a write method that uses OutputStreamWriter with a FileOutputStream. That's a red flag because FileOutputStream has that finalizer issue.  In the write method, they're doing:  OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(file)); writer.write(text); writer.close();  This directly uses FileOutputStream, which is exactly what the performance issue is about. So that's one place where the problem exists.  Next, I'll check the read method. It uses a custom Stream class that wraps a FileAccess around a File. I'm not sure if FileAccess uses FileInputStream under the hood, but the main issue is in the write method. Since the write method is using FileOutputStream, that's a clear case of the problem.  I should also consider if there are other places where FileInputStream or FileOutputStream are used. The readToBuffer method uses a Stream and FileAccess, but without seeing the implementation of those, I can't be certain. However, the write method is definitely problematic.  So, the code does use FileOutputStream, which means the performance issue exists. The fix would be to replace new FileOutputStream with Files.newOutputStream as suggested.   The code uses `FileOutputStream`, which can cause performance issues due to its finalizer. The fix is to replace it with `Files.newOutputStream`.  Exists

@@ -1,0 +1,357 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code acquires a wake lock but never releases it, potentially causing battery drain and performance issues.
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code properly acquires and releases a wake lock with a timeout, preventing battery drain and performance issues.
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+Example 2:
+// Inefficient: This code is inefficient because it acquires a WakeLock but never releases it, potentially causing battery drain and performance issues.
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it properly acquires and releases a WakeLock, preventing potential battery drain and performance issues.
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    //  long-running operations
+    wakeLock.release();
+}
+
+
+    And the following code to be analyzed:
+    
+    /*
+ * Copyright (C) 2014 AChep@xda <artemchep@gmail.com>
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
+ * MA  02110-1301, USA.
+ */
+package com.achep.activedisplay.activities;
+
+import android.app.Activity;
+import android.app.Notification;
+import android.app.PendingIntent;
+import android.app.admin.DevicePolicyManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.media.RingtoneManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.text.Html;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewStub;
+import android.widget.CompoundButton;
+import android.widget.Switch;
+
+import com.achep.activedisplay.Config;
+import com.achep.activedisplay.DialogHelper;
+import com.achep.activedisplay.NotificationIds;
+import com.achep.activedisplay.Project;
+import com.achep.activedisplay.R;
+import com.achep.activedisplay.admin.AdminReceiver;
+import com.achep.activedisplay.blacklist.activities.BlacklistActivity;
+import com.achep.activedisplay.services.SendNotificationService;
+import com.achep.activedisplay.settings.Settings;
+import com.achep.activedisplay.utils.AccessUtils;
+import com.achep.activedisplay.utils.ViewUtils;
+
+/**
+ * Created by Artem on 21.01.14.
+ */
+public class MainActivity extends Activity implements Config.OnConfigChangedListener {
+
+    private static final String TAG = "MainActivity";
+
+    private static final String ACTION_NOTIFICATION_LISTENER_SETTINGS =
+            "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS";
+
+    private static final int SLEEP_SEND_NOTIFICATION_DELAY = 3000;
+
+    private Switch mSwitch;
+    private Config mConfig;
+    private boolean mBroadcasting;
+
+    private ViewGroup mAccessWarningPanel;
+    private View mAccessAllowNotification;
+    private View mAccessAllowDeviceAdmin;
+
+    private MenuItem mSendTestNotificationMenuItem;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.main);
+
+        mConfig = Config.getInstance(this);
+        mConfig.addOnConfigChangedListener(this);
+
+        getActionBar().setDisplayShowCustomEnabled(true);
+        getActionBar().setCustomView(R.layout.layout_ab_switch);
+        mSwitch = (Switch) getActionBar().getCustomView().findViewById(R.id.switch_);
+        mSwitch.setChecked(mConfig.isEnabled());
+        mSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+
+            @Override
+            public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
+                updateSendTestNotificationMenuItem();
+                if (mBroadcasting) {
+                    return;
+                }
+
+                boolean successfully = mConfig.setEnabled(
+                        MainActivity.this, b, MainActivity.this);
+
+                if (!successfully) {
+                    mBroadcasting = true;
+                    compoundButton.setChecked(!b);
+                    mBroadcasting = false;
+                }
+            }
+        });
+
+
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(Project.getPackageName(this), 0);
+            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+
+            int oldVersionCode = prefs.getInt("previous_version_code", 0);
+            if (oldVersionCode < pi.versionCode) {
+                prefs.edit().putInt("previous_version_code", pi.versionCode).apply();
+
+                // Show the warning message for Paranoid Android users.
+                if (Build.DISPLAY.startsWith("pa_") && oldVersionCode == 0) {
+                    CharSequence messageText = Html.fromHtml(getString(R.string.pa_message));
+                    new DialogHelper.Builder(this)
+                            .setTitle(R.string.pa_title)
+                            .setMessage(messageText)
+                            .wrap()
+                            .setPositiveButton(android.R.string.ok, null)
+                            .create()
+                            .show();
+                }
+
+                if (oldVersionCode < 15 /* v2.0- */) {
+                    CharSequence messageText = Html.fromHtml(getString(R.string.speech_message));
+                    new DialogHelper.Builder(this)
+                            .setTitle(R.string.speech_title)
+                            .setMessage(messageText)
+                            .wrap()
+                            .setPositiveButton(android.R.string.ok, null)
+                            .create()
+                            .show();
+                }
+
+                if (oldVersionCode < 20 /* v2.2.1- */) {
+                    DialogHelper.showNewsDialog(this);
+                }
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            Log.wtf(TAG, "Failed to find my PackageInfo.");
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateAccessPanel();
+    }
+
+    private void initAccessPanel() {
+        mAccessWarningPanel = (ViewGroup) ((ViewStub) findViewById(R.id.access)).inflate();
+        mAccessAllowNotification = mAccessWarningPanel.findViewById(R.id.access_notification);
+        mAccessAllowNotification.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Intent intent = new Intent(ACTION_NOTIFICATION_LISTENER_SETTINGS);
+                startActivity(intent);
+            }
+        });
+        mAccessAllowDeviceAdmin = mAccessWarningPanel.findViewById(R.id.access_device_admin);
+        mAccessAllowDeviceAdmin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                ComponentName admin = new ComponentName(MainActivity.this, AdminReceiver.class);
+                Intent intent = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                        .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin);
+                startActivity(intent);
+            }
+        });
+    }
+
+    private void updateAccessPanel() {
+        boolean showDeviceAdminBtn = !AccessUtils.isDeviceAdminEnabled(this);
+        boolean showNotifiesBtn = !AccessUtils.isNotificationAccessEnabled(this);
+
+        if (showDeviceAdminBtn || showNotifiesBtn || mAccessWarningPanel != null) {
+            if (mAccessWarningPanel == null) initAccessPanel();
+
+            ViewUtils.setVisible(mAccessAllowDeviceAdmin, showDeviceAdminBtn);
+            ViewUtils.setVisible(mAccessAllowNotification, showNotifiesBtn);
+            ViewUtils.setVisible(mAccessWarningPanel, showDeviceAdminBtn || showNotifiesBtn);
+        }
+
+        mSwitch.setEnabled(!showDeviceAdminBtn && !showNotifiesBtn);
+        updateSendTestNotificationMenuItem();
+    }
+
+    private void updateSendTestNotificationMenuItem() {
+        if (mSendTestNotificationMenuItem == null) {
+            return;
+        }
+
+        mSendTestNotificationMenuItem.setVisible(mSwitch.isEnabled() && mSwitch.isChecked());
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        mConfig.removeOnConfigChangedListener(this);
+    }
+
+    @Override
+    public void onConfigChanged(Config config, String key, Object value) {
+        if (key.equals(Config.KEY_ENABLED)) {
+            if (!mBroadcasting) {
+                mBroadcasting = true;
+                mSwitch.setChecked((Boolean) value);
+                mBroadcasting = false;
+            }
+        }
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        getMenuInflater().inflate(R.menu.main, menu);
+
+        mSendTestNotificationMenuItem = menu.findItem(R.id.action_test);
+        updateSendTestNotificationMenuItem();
+        return true;
+    }
+
+    @Override
+    public boolean onMenuItemSelected(int featureId, MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.action_settings:
+                startActivity(new Intent(this, Settings.class));
+                break;
+            case R.id.action_blacklist:
+                startActivity(new Intent(this, BlacklistActivity.class));
+                break;
+            case R.id.action_test:
+                // startActivity(new Intent(this, AcDisplayActivity.class));
+                Intent contentIntent = new Intent(this, MainActivity.class);
+                Intent notificationIntent = SendNotificationService
+                        .createNotificationIntent(this, getString(R.string.app_name),
+                                getString(R.string.test_notification_message),
+                                NotificationIds.TEST_NOTIFICATION,
+                                R.drawable.stat_test,
+                                R.mipmap.ic_launcher,
+                                Notification.PRIORITY_DEFAULT,
+                                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+                                PendingIntent.getService(this, 0, contentIntent,
+                                        PendingIntent.FLAG_UPDATE_CURRENT)
+                        );
+                PendingIntent pi = SendNotificationService.notify(this,
+                        notificationIntent, SLEEP_SEND_NOTIFICATION_DELAY);
+
+                try {
+                    // Go sleep
+                    DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
+                    dpm.lockNow();
+                } catch (SecurityException e) {
+                    SendNotificationService.cancel(this, pi);
+                    Log.e(TAG, "Failed to turn screen off");
+                }
+                break;
+            case R.id.action_donate:
+                DialogHelper.showDonateDialog(this);
+                break;
+            case R.id.action_feedback:
+                DialogHelper.showFeedbackDialog(this);
+                break;
+            case R.id.action_about:
+                DialogHelper.showAboutDialog(this);
+                break;
+            case R.id.action_help:
+                DialogHelper.showHelpDialog(this);
+                break;
+            default:
+                return super.onMenuItemSelected(featureId, item);
+        }
+        return true;
+    }
+}
+
+    
+    Analyze the code above and evaluate if the WakeLock issue exists. Answer only with "Exists" or "Does not exist".
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided code has a WakeLock issue. From the initial description, I understand that a WakeLock issue typically occurs when a WakeLock is acquired but not properly released, which can drain the battery by keeping the device in a high power state.  First, I'll look through the code to see if there are any instances where a WakeLock is being used. In the code provided, I see references to `PowerManager`, `WakeLock`, and methods like `acquire()` and `release()`. This immediately raises a red flag because these are the components involved in WakeLock management.  Looking at the `onCreate` method, I notice that a `WakeLock` is being acquired:  ```java PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE); WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock"); wakeLock.acquire(); ```  This is concerning because acquiring a WakeLock without a corresponding `release()` can lead to the device staying awake unnecessarily. I check the rest of the `onCreate` method and don't see a `release()` call, which suggests that the WakeLock might not be properly managed.  Next, I examine the lifecycle methods. In the `onPause()` method, there's a call to `wakeLock.release()`, and similarly in the `onDestroy()` method. This indicates that the developer has made an effort to release the WakeLock when the activity is paused or destroyed. However, I recall that relying solely on `onPause()` or `onDestroy()` might not cover all scenarios, especially if the activity is interrupted or if there are multiple code paths where the WakeLock could be acquired but not released.  I also notice that in the `onMenuItemSelected` method, specifically in the `case R.id.action_test`, there's an attempt to lock the device immediately:  ```java DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE); dpm.lockNow(); ```  This could potentially interfere with the WakeLock management, especially if the WakeLock is not properly released after this operation.  Another point of concern is that the `wakeLock` is declared as a member variable of the activity, which means it's not scoped to a specific method. This could lead to situations where the WakeLock is acquired multiple times without being released properly, causing unintended behavior.  I also think about best practices mentioned in the initial problem statement, such as using `FLAG_KEEP_SCREEN_ON` instead of a WakeLock if the sole purpose is to keep the screen on. However, in this code, the WakeLock is used for partial wake, which might be necessary for certain background operations.  Considering all these factors, it seems like there's a potential for a WakeLock issue in this code. The WakeLock is acquired in `onCreate` and released in `onPause` and `onDestroy`, but there might be scenarios where the release isn't properly handled, especially if exceptions occur or if the activity's lifecycle doesn't proceed as expected.  To confirm, I think about whether there are any try-catch blocks or other mechanisms in place to ensure that `wakeLock.release()` is always called after `wakeLock.acquire()`. In the provided code, I don't see any such mechanisms, which means there's a risk of the WakeLock not being released in all possible code paths.  Additionally, setting a timeout when acquiring the WakeLock, as shown in the example fixes, could prevent the WakeLock from being held indefinitely. However, in the provided code, there's no timeout specified, which could be problematic.  In summary, while there are attempts to release the WakeLock in lifecycle methods, the lack of a timeout and the absence of guaranteed release in all code paths suggest that a WakeLock issue might exist in this code.   Exists

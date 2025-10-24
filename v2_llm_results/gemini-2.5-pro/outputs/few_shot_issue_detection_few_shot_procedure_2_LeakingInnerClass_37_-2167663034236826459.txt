@@ -1,0 +1,213 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    package at.flausch_productions.amsprung;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.support.annotation.NonNull;
+import android.support.v7.widget.RecyclerView;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.room.AppDatabase;
+import at.flausch_productions.amsprung.persistance.room.model.Stop;
+import at.flausch_productions.amsprung.wienerlinienapi.LineBadgeHelper;
+
+class SearchResultsAdapter extends RecyclerView.Adapter<SearchResultsAdapter.ViewHolder> {
+
+    private final AppDatabase db;
+    private volatile List<Stop> stops;
+    private final SearchResultClickListener listener;
+
+    public SearchResultsAdapter(Context applicationContext, SearchResultClickListener listener) {
+        db = AppDatabase.via(applicationContext);
+        stops = Arrays.asList();
+        this.listener = listener;
+    }
+
+    public void updateQuery(final String query) {
+        new AsyncTask<Void, Void, Void>() {
+            @Override
+            protected Void doInBackground(Void... voids) {
+
+                if (query == null) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                        return null;
+                    }
+                }
+
+                if (query.length() >= 3) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = db.stopDao().findByName("%" + query + "%");
+                    }
+                } else {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                    }
+                }
+                return null;
+            }
+
+            @Override
+            protected void onPostExecute(Void aVoid) {
+                notifyDataSetChanged();
+                super.onPostExecute(aVoid);
+            }
+        }.execute();
+    }
+
+    @NonNull
+    @Override
+    public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        View view = LayoutInflater.from(parent.getContext())
+                .inflate(R.layout.item_stop, parent, false);
+        return new ViewHolder(view);
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
+        synchronized (SearchResultsAdapter.this) {
+            if (position < stops.size()) {
+                Stop stop = stops.get(position);
+
+                holder.stopName.setText(stop.getName());
+                holder.communeName.setText(stop.getCommuneName());
+                LineBadgeHelper.lineBadgesForStop(stop.getId(), holder.lines);
+
+                final int stopId = stop.getId();
+                holder.clicky.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onClicked(stopId);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    @Override
+    public int getItemCount() {
+        synchronized (SearchResultsAdapter.this) {
+            return stops.size();
+        }
+    }
+
+    public static class ViewHolder extends RecyclerView.ViewHolder {
+
+        View clicky;
+        TextView stopName;
+        TextView communeName;
+        TextView distance;
+        LinearLayout lines;
+
+        public ViewHolder(View itemView) {
+            super(itemView);
+            clicky = itemView.findViewById(R.id.item);
+            stopName = (TextView) itemView.findViewById(R.id.stopName);
+            communeName = (TextView) itemView.findViewById(R.id.stopCommune);
+            distance = (TextView) itemView.findViewById(R.id.distance);
+            lines = (LinearLayout) itemView.findViewById(R.id.lines);
+        }
+    }
+
+    interface SearchResultClickListener {
+        void onClicked(int stopId);
+    }
+}
+
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Exists

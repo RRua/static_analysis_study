@@ -1,0 +1,233 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+Copyright 2019 Jigsaw Operations LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+package app.intra.net.doh;
+
+import static org.junit.Assert.*;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import app.intra.net.dns.DnsUdpQuery;
+import app.intra.net.doh.Probe.Status;
+import java.util.concurrent.Semaphore;
+import okhttp3.Callback;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
+import org.mockito.MockitoAnnotations;
+import org.mockito.invocation.InvocationOnMock;
+
+public class ProbeTest {
+  private static final String URL = "foo";
+  private ServerConnectionFactory mockFactory;
+  private Semaphore done = new Semaphore(0);
+
+  @Captor
+  private ArgumentCaptor<DnsUdpQuery> queryCaptor;
+  @Captor
+  private ArgumentCaptor<byte[]> dataCaptor;
+  @Captor
+  private ArgumentCaptor<Callback> callbackCaptor;
+
+  @Before
+  public void init(){
+    MockitoAnnotations.initMocks(this);
+  }
+
+  @Before
+  public void setUp() throws Exception {
+    mockFactory = mock(ServerConnectionFactory.class);
+  }
+
+  @After
+  public void tearDown() throws Exception {
+    mockFactory = null;
+  }
+
+  private static void confirmEquals(ArgumentCaptor<byte[]> data, ArgumentCaptor<DnsUdpQuery> query) {
+    assertEquals(DnsUdpQuery.fromUdpBody(data.getValue()).name, query.getValue().name);
+  }
+
+  @Test
+  public void Success() throws Exception {
+    ServerConnection mockConn = mock(ServerConnection.class);
+    when(mockFactory.get(URL)).then((InvocationOnMock invocation) -> {
+      done.release();
+      return mockConn;
+    });
+
+    doAnswer((InvocationOnMock invocation) -> {
+      done.release();
+      return null;
+    }).when(mockConn).performDnsRequest(
+        queryCaptor.capture(),
+        dataCaptor.capture(),
+        callbackCaptor.capture());
+
+    Probe.Callback callback = new Probe.Callback() {
+      @Override
+      public void onSuccess() {
+        done.release();
+      }
+
+      @Override
+      public void onFailure() {
+        fail();
+        done.release();
+      }
+    };
+    Probe probe = new Probe(mockFactory, URL, callback);
+    assertEquals(Status.NEW, probe.getStatus());
+    probe.start();
+    // Wait for call to ServerConnectionFactory.get()
+    done.acquire();
+    // ServerConnectionFactory.get() was called.
+    assertEquals(Status.RUNNING, probe.getStatus());
+    // Wait for call to ServerConnection.performDnsRequest()
+    done.acquire();
+    // performDnsRequest was called.
+    confirmEquals(dataCaptor, queryCaptor);
+    // Simulate query success.
+    callbackCaptor.getValue().onResponse(null, null);
+    // Wait for success callback.
+    done.acquire();
+    assertEquals(Status.SUCCEEDED, probe.getStatus());
+  }
+
+  @Test
+  public void QueryFailed() throws Exception {
+    ServerConnection mockConn = mock(ServerConnection.class);
+    when(mockFactory.get(URL)).then((InvocationOnMock invocation) -> {
+      done.release();
+      return mockConn;
+    });
+
+    doAnswer((InvocationOnMock invocation) -> {
+      done.release();
+      return null;
+    }).when(mockConn).performDnsRequest(
+        queryCaptor.capture(),
+        dataCaptor.capture(),
+        callbackCaptor.capture());
+
+    Probe.Callback callback = new Probe.Callback() {
+      @Override
+      public void onSuccess() {
+        fail();
+        done.release();
+      }
+
+      @Override
+      public void onFailure() {
+        done.release();
+      }
+    };
+    Probe probe = new Probe(mockFactory, URL, callback);
+    assertEquals(Status.NEW, probe.getStatus());
+    probe.start();
+    // Wait for call to ServerConnectionFactory.get()
+    done.acquire();
+    // ServerConnectionFactory.get() was called.
+    assertEquals(Status.RUNNING, probe.getStatus());
+    // Wait for call to ServerConnection.performDnsRequest()
+    done.acquire();
+    // performDnsRequest was called.
+    confirmEquals(dataCaptor, queryCaptor);
+    // Simulate query failure.
+    callbackCaptor.getValue().onFailure(null, null);
+    // Wait for failure callback.
+    done.acquire();
+    assertEquals(Status.FAILED, probe.getStatus());
+  }
+
+  @Test
+  public void FactoryFailed() throws Exception {
+    when(mockFactory.get(URL)).then((InvocationOnMock invocation) -> {
+      return null;  // Indicates bootstrap failure.
+    });
+
+    Probe.Callback callback = new Probe.Callback() {
+      @Override
+      public void onSuccess() {
+        fail();
+        done.release();
+      }
+
+      @Override
+      public void onFailure() {
+        done.release();
+      }
+    };
+    Probe probe = new Probe(mockFactory, URL, callback);
+    assertEquals(Status.NEW, probe.getStatus());
+    probe.start();
+    // Wait for failure callback.
+    done.acquire();
+    assertEquals(Status.FAILED, probe.getStatus());
+  }
+
+}
+
+
+Okay, so I'm trying to figure out if the provided Java code has a WakeLock performance issue. From what I understand, a WakeLock is used to keep the device awake, which can drain the battery if not handled properly. The issue mentioned is when the WakeLock isn't released correctly, like releasing it in onDestroy() instead of onPause(), or not releasing it in all code paths after acquiring it.  Looking at the code, it's a test class for a Probe in an Android app. I see that there's a Semaphore called 'done' being used to synchronize threads during testing. The tests simulate success, failure, and factory failure scenarios.  I don't see any WakeLock being acquired or released in this code. The tests are mocking ServerConnection and ServerConnectionFactory, and they're using Semaphores to wait for certain operations to complete. There's no mention of PowerManager or WakeLock anywhere in the code.  So, since there's no WakeLock being used in this code, there's no issue related to improperly releasing a WakeLock. The tests are focused on the Probe's functionality and how it handles different scenarios, not on power management.  Therefore, the performance issue related to WakeLock doesn't exist in this code.   The code provided does not contain any instances of WakeLock acquisition or management. It focuses on testing the Probe class's functionality using mocks and semaphores. Since there's no WakeLock usage, there's no related performance issue.  Does not exist

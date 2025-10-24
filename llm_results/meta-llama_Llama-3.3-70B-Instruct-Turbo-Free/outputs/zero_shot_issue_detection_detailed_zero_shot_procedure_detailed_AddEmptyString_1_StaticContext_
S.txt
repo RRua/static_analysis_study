@@ -1,0 +1,278 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package de.danoeh.antennapod;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.view.KeyEvent;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.preference.PreferenceManager;
+
+import org.apache.commons.lang3.StringUtils;
+
+import java.util.concurrent.TimeUnit;
+
+import de.danoeh.antennapod.BuildConfig;
+import de.danoeh.antennapod.R;
+import de.danoeh.antennapod.storage.preferences.SleepTimerPreferences;
+import de.danoeh.antennapod.CrashReportWriter;
+import de.danoeh.antennapod.ui.screen.AllEpisodesFragment;
+import de.danoeh.antennapod.storage.preferences.UserPreferences;
+import de.danoeh.antennapod.storage.preferences.UserPreferences.EnqueueLocation;
+import de.danoeh.antennapod.ui.screen.queue.QueueFragment;
+import de.danoeh.antennapod.ui.swipeactions.SwipeAction;
+import de.danoeh.antennapod.ui.swipeactions.SwipeActions;
+
+public class PreferenceUpgrader {
+    private static final String PREF_CONFIGURED_VERSION = "version_code";
+    private static final String PREF_NAME = "app_version";
+
+    private static SharedPreferences prefs;
+
+    public static void checkUpgrades(Context context) {
+        prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences upgraderPrefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        int oldVersion = upgraderPrefs.getInt(PREF_CONFIGURED_VERSION, -1);
+        int newVersion = BuildConfig.VERSION_CODE;
+
+        if (oldVersion != newVersion) {
+            CrashReportWriter.getFile().delete();
+
+            upgrade(oldVersion, context);
+            upgraderPrefs.edit().putInt(PREF_CONFIGURED_VERSION, newVersion).apply();
+        }
+    }
+
+    private static void upgrade(int oldVersion, Context context) {
+        if (oldVersion == -1) {
+            //New installation
+            return;
+        }
+        if (oldVersion < 1070196) {
+            // migrate episode cleanup value (unit changed from days to hours)
+            int oldValueInDays = UserPreferences.getEpisodeCleanupValue();
+            if (oldValueInDays > 0) {
+                UserPreferences.setEpisodeCleanupValue(oldValueInDays * 24);
+            } // else 0 or special negative values, no change needed
+        }
+        if (oldVersion < 1070197) {
+            if (prefs.getBoolean("prefMobileUpdate", false)) {
+                prefs.edit().putString("prefMobileUpdateAllowed", "everything").apply();
+            }
+        }
+        if (oldVersion < 1070300) {
+            if (prefs.getBoolean("prefEnableAutoDownloadOnMobile", false)) {
+                UserPreferences.setAllowMobileAutoDownload(true);
+            }
+            switch (prefs.getString("prefMobileUpdateAllowed", "images")) {
+                case "everything":
+                    UserPreferences.setAllowMobileFeedRefresh(true);
+                    UserPreferences.setAllowMobileEpisodeDownload(true);
+                    UserPreferences.setAllowMobileImages(true);
+                    break;
+                case "images":
+                    UserPreferences.setAllowMobileImages(true);
+                    break;
+                case "nothing":
+                    UserPreferences.setAllowMobileImages(false);
+                    break;
+            }
+        }
+        if (oldVersion < 1070400) {
+            UserPreferences.ThemePreference theme = UserPreferences.getTheme();
+            if (theme == UserPreferences.ThemePreference.LIGHT) {
+                prefs.edit().putString(UserPreferences.PREF_THEME, "system").apply();
+            }
+
+            UserPreferences.setQueueLocked(false);
+            UserPreferences.setStreamOverDownload(false);
+
+            if (!prefs.contains(UserPreferences.PREF_ENQUEUE_LOCATION)) {
+                final String keyOldPrefEnqueueFront = "prefQueueAddToFront";
+                boolean enqueueAtFront = prefs.getBoolean(keyOldPrefEnqueueFront, false);
+                EnqueueLocation enqueueLocation = enqueueAtFront ? EnqueueLocation.FRONT : EnqueueLocation.BACK;
+                UserPreferences.setEnqueueLocation(enqueueLocation);
+            }
+        }
+        if (oldVersion < 2010300) {
+            // Migrate hardware button preferences
+            if (prefs.getBoolean("prefHardwareForwardButtonSkips", false)) {
+                prefs.edit().putString(UserPreferences.PREF_HARDWARE_FORWARD_BUTTON,
+                        String.valueOf(KeyEvent.KEYCODE_MEDIA_NEXT)).apply();
+            }
+            if (prefs.getBoolean("prefHardwarePreviousButtonRestarts", false)) {
+                prefs.edit().putString(UserPreferences.PREF_HARDWARE_PREVIOUS_BUTTON,
+                        String.valueOf(KeyEvent.KEYCODE_MEDIA_PREVIOUS)).apply();
+            }
+        }
+        if (oldVersion < 2040000) {
+            SharedPreferences swipePrefs = context.getSharedPreferences(SwipeActions.PREF_NAME, Context.MODE_PRIVATE);
+            swipePrefs.edit().putString(SwipeActions.KEY_PREFIX_SWIPEACTIONS + QueueFragment.TAG,
+                    SwipeAction.REMOVE_FROM_QUEUE + "," + SwipeAction.REMOVE_FROM_QUEUE).apply();
+        }
+        if (oldVersion < 2050000) {
+            prefs.edit().putBoolean(UserPreferences.PREF_PAUSE_PLAYBACK_FOR_FOCUS_LOSS, true).apply();
+        }
+        if (oldVersion < 2080000) {
+            // Migrate drawer feed counter setting to reflect removal of
+            // "unplayed and in inbox" (0), by changing it to "unplayed" (2)
+            String feedCounterSetting = prefs.getString(UserPreferences.PREF_DRAWER_FEED_COUNTER, "1");
+            if (feedCounterSetting.equals("0")) {
+                prefs.edit().putString(UserPreferences.PREF_DRAWER_FEED_COUNTER, "2").apply();
+            }
+
+            SharedPreferences sleepTimerPreferences =
+                    context.getSharedPreferences(SleepTimerPreferences.PREF_NAME, Context.MODE_PRIVATE);
+            TimeUnit[] timeUnits = { TimeUnit.SECONDS, TimeUnit.MINUTES, TimeUnit.HOURS };
+            long value = Long.parseLong(SleepTimerPreferences.lastTimerValue());
+            TimeUnit unit = timeUnits[sleepTimerPreferences.getInt("LastTimeUnit", 1)];
+            SleepTimerPreferences.setLastTimer(String.valueOf(unit.toMinutes(value)));
+
+            if (prefs.getString(UserPreferences.PREF_EPISODE_CACHE_SIZE, "20")
+                    .equals(context.getString(R.string.pref_episode_cache_unlimited))) {
+                prefs.edit().putString(UserPreferences.PREF_EPISODE_CACHE_SIZE,
+                        "" + UserPreferences.EPISODE_CACHE_SIZE_UNLIMITED).apply();
+            }
+        }
+        if (oldVersion < 3000007) {
+            if (prefs.getString("prefBackButtonBehavior", "").equals("drawer")) {
+                prefs.edit().putBoolean(UserPreferences.PREF_BACK_OPENS_DRAWER, true).apply();
+            }
+        }
+        if (oldVersion < 3010000) {
+            if (prefs.getString(UserPreferences.PREF_THEME, "system").equals("2")) {
+                prefs.edit()
+                        .putString(UserPreferences.PREF_THEME, "1")
+                        .putBoolean(UserPreferences.PREF_THEME_BLACK, true)
+                        .apply();
+            }
+            UserPreferences.setAllowMobileSync(true);
+            if (prefs.getString(UserPreferences.PREF_UPDATE_INTERVAL, ":").contains(":")) { // Unset or "time of day"
+                prefs.edit().putString(UserPreferences.PREF_UPDATE_INTERVAL, "12").apply();
+            }
+        }
+        if (oldVersion < 3020000) {
+            NotificationManagerCompat.from(context).deleteNotificationChannel("auto_download");
+        }
+
+        if (oldVersion < 3030000) {
+            SharedPreferences allEpisodesPreferences =
+                    context.getSharedPreferences(AllEpisodesFragment.PREF_NAME, Context.MODE_PRIVATE);
+            String oldEpisodeSort = allEpisodesPreferences.getString(UserPreferences.PREF_SORT_ALL_EPISODES, "");
+            if (!StringUtils.isAllEmpty(oldEpisodeSort)) {
+                prefs.edit().putString(UserPreferences.PREF_SORT_ALL_EPISODES, oldEpisodeSort).apply();
+            }
+
+            String oldEpisodeFilter = allEpisodesPreferences.getString("filter", "");
+            if (!StringUtils.isAllEmpty(oldEpisodeFilter)) {
+                prefs.edit().putString(UserPreferences.PREF_FILTER_ALL_EPISODES, oldEpisodeFilter).apply();
+            }
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class; In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler; Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext 
+StaticFieldLeak 
+InefficientStringBuffering 
+InefficientEmptyStringCheck 
+AvoidInstantiatingObjectsInLoops 
+RedundantFieldInitializer 
+StringInstantiation 
+StringToString 
+InsufficientStringBufferDeclaration 
+ConsecutiveLiteralAppends 
+AvoidArrayLoops 
+AppendCharacterWithChar 
+UseArrayListInsteadOfVector 
+UseArraysAsList 
+UseIndexOfChar 
+TooFewBranchesForSwitch 
+ConsecutiveAppendsShouldReuse 
+OptimizableToArrayCall 
+AvoidCalendarDateCreation 
+BigIntegerInstantiation 
+AvoidFileStream 
+StaticView 
+CollectionOfBitmaps 
+CollectionOfViews 
+StaticBitmap 
+DroppedData 
+NestedWeight 
+DirtyRendering 
+CheckLayoutSize 
+CheckMetadata 
+CheckNetwork 
+URLCaching 
+SSLSessionCaching 
+InfoWarningFCM 
+PassiveProviderLocation 
+DynamicWaitTime 
+MemoizationChance 
+InefficientDataFormatAndParser 
+DebuggableRelease 
+InefficientSQLQuery 
+RigidAlarmManager 
+ImmortalityBug 
+EarlyResourceBinding 
+LifecycleContainment 
+VacuousBackgroundService 
+DataTransmissionWithoutCompression 
+LeakingHandler 
+LeakingThread 
+MediaLeak

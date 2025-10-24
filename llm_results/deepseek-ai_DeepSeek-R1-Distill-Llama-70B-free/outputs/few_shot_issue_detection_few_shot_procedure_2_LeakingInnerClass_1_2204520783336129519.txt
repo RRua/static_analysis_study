@@ -1,0 +1,168 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.chemistry.admin.chemistrylab.adapter;
+
+import android.content.Context;
+import android.text.SpannableString;
+import android.text.TextUtils;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+
+import com.chemistry.admin.chemistrylab.R;
+import com.chemistry.admin.chemistrylab.chemical.Substance;
+import com.chemistry.admin.chemistrylab.customview.ChemicalSymbolView;
+import com.chemistry.admin.chemistrylab.database.DatabaseManager;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Created by Admin on 10/13/2016.
+ */
+
+public class ListHintAdapter extends BaseAdapter {
+    private LayoutInflater inflater;
+    private Context context;
+    private List<Substance> listHints;
+
+    public ListHintAdapter(Context context){
+        this.context = context;
+        inflater = LayoutInflater.from(context);
+        listHints = new ArrayList<>();
+    }
+
+    public void search(String text){
+        listHints.clear();
+        if(text.isEmpty()){
+            return;
+        }
+        listHints.addAll(DatabaseManager.getInstance(context).findSubstancesByName(text));
+        notifyDataSetChanged();
+    }
+
+    public void clearListItems(){
+        listHints.clear();
+        notifyDataSetChanged();
+    }
+
+    @Override
+    public int getCount() {
+        return listHints.size();
+    }
+
+    @Override
+    public Substance getItem(int position) {
+        return listHints.get(position);
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return position;
+    }
+
+    @Override
+    public View getView(int i, View view, ViewGroup container) {
+        ViewHolder viewHolder;
+        if(view == null){
+            view = inflater.inflate(R.layout.item_hint, container, false);
+            viewHolder = new ViewHolder();
+            viewHolder.textSymbol = (ChemicalSymbolView) view.findViewById(R.id.txt_hint_content);
+            view.setTag(viewHolder);
+        }else {
+            viewHolder = (ViewHolder) view.getTag();
+        }
+        Substance substance = listHints.get(i);
+        CharSequence content = TextUtils.concat(substance.getName() +" - ", substance.getConvertSymbol());
+        viewHolder.textSymbol.setSymbol(content);
+        return view;
+    }
+
+    private class ViewHolder{
+        ChemicalSymbolView textSymbol;
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a performance issue related to "LeakingInnerClass," which is described as non-static inner or anonymous classes holding a reference to the outer class, potentially causing memory leaks, especially in Android systems.  First, I'll look at the code provided:  ```java package com.chemistry.admin.chemistrylab.adapter;  import android.content.Context; import android.text.SpannableString; import android.text.TextUtils; import android.view.LayoutInflater; import android.view.View; import android.view.ViewGroup; import android.widget.BaseAdapter;  import com.chemistry.admin.chemistrylab.R; import com.chemistry.admin.chemistrylab.chemical.Substance; import com.chemistry.admin.chemistrylab.customview.ChemicalSymbolView; import com.chemistry.admin.chemistrylab.database.DatabaseManager;  import java.util.ArrayList; import java.util.List;  /**  * Created by Admin on 10/13/2016.  */  public class ListHintAdapter extends BaseAdapter {     private LayoutInflater inflater;     private Context context;     private List<Substance> listHints;      public ListHintAdapter(Context context){         this.context = context;         inflater = LayoutInflater.from(context);         listHints = new ArrayList<>();     }      public void search(String text){         listHints.clear();         if(text.isEmpty()){             return;         }         listHints.addAll(DatabaseManager.getInstance(context).findSubstancesByName(text));         notifyDataSetChanged();     }      public void clearListItems(){         listHints.clear();         notifyDataSetChanged();     }      @Override     public int getCount() {         return listHints.size();     }      @Override     public Substance getItem(int position) {         return listHints.get(position);     }      @Override     public long getItemId(int position) {         return position;     }      @Override     public View getView(int i, View view, ViewGroup container) {         ViewHolder viewHolder;         if(view == null){             view = inflater.inflate(R.layout.item_hint, container, false);             viewHolder = new ViewHolder();             viewHolder.textSymbol = (ChemicalSymbolView) view.findViewById(R.id.txt_hint_content);             view.setTag(viewHolder);         }else {             viewHolder = (ViewHolder) view.getTag();         }         Substance substance = listHints.get(i);         CharSequence content = TextUtils.concat(substance.getName() +" - ", substance.getConvertSymbol());         viewHolder.textSymbol.setSymbol(content);         return view;     }      private class ViewHolder{         ChemicalSymbolView textSymbol;     } } ```  Now, I need to analyze this code to see if there's any instance of non-static inner classes that could be holding references to the outer class, which in this case is `ListHintAdapter`.  Looking at the code, I see that there's an inner class `ViewHolder` defined as:  ```java private class ViewHolder{     ChemicalSymbolView textSymbol; } ```  Since `ViewHolder` is a private inner class and not declared as `static`, it means that each instance of `ViewHolder` will hold an implicit reference to an instance of `ListHintAdapter`. This could potentially lead to a memory leak if not managed properly, especially in the context of Android where activities and components have specific lifecycles.  In the `getView` method of the adapter, `ViewHolder` instances are created and attached to the `View` objects via `setTag`. If the `ListHintAdapter` is not properly cleaned up, these `ViewHolder` instances could retain references to the adapter, preventing it from being garbage collected and leading to a memory leak.  To confirm whether this is a problem, I should consider the lifecycle of `ListHintAdapter`. If the adapter is used within an `Activity` or `Fragment` and is not properly cleared or if it holds references to large data structures, the retained `ViewHolder` instances could indeed cause a memory leak.  Moreover, in the examples provided in the problem statement, the fixes involve converting inner classes to static and using `WeakReference` to hold references to the outer class. Applying similar reasoning here, the `ViewHolder` class should ideally be static to avoid holding a reference to the outer `ListHintAdapter` instance.  Therefore, the presence of a non-static inner class `ViewHolder` that could hold a reference to `ListHintAdapter` indicates that there is a potential for a memory leak, fitting the "LeakingInnerClass" performance issue described.   Exists

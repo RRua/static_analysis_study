@@ -1,0 +1,169 @@
+
+    Given the following performance issue:
+    on Android applications, state on Activities or Fragments may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Doesn't save instance state, potentially losing user input
+EditText emailField = findViewById(R.id.email);
+
+
+
+
+Expected fix:
+
+
+// Efficient: Saves and restores instance state
+@Override
+protected void onSaveInstanceState(Bundle outState) {
+    outState.putString("email", emailField.getText().toString());
+    super.onSaveInstanceState(outState);
+}
+
+@Override
+protected void onRestoreInstanceState(Bundle savedInstanceState) {
+    emailField.setText(savedInstanceState.getString("email"));
+}
+
+
+Example 2:
+// Inefficient: Doesn't handle configuration changes, potentially losing data
+public class MyFragment extends Fragment {
+    private String inputData;
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Retains instance across configuration changes
+public class MyFragment extends Fragment {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setRetainInstance(true);
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package co.loubo.icicle;
+
+import android.app.Activity;
+import android.content.Context;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.ImageView;
+import android.widget.ListView;
+import android.support.v4.app.ListFragment;
+import android.widget.TextView;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+public class MyNodeListFragment extends ListFragment {
+
+
+
+    public interface OnItemSelectedListener {
+        public void redrawNodeManagementActionBar();
+    }
+    private OnItemSelectedListener listener;
+    private CopyOnWriteArrayList<LocalNode> values;
+    private GlobalState gs;
+    // This is the Adapter being used to display the list's data
+    private NodeManagerArrayAdapter mAdapter;
+    private int lastChecked = -1;
+
+    @Override
+    public void onActivityCreated(Bundle savedInstanceState) {
+        super.onActivityCreated(savedInstanceState);
+        this.gs = (GlobalState) getActivity().getApplication();
+        values = this.gs.getLocalNodeList();
+        mAdapter = new NodeManagerArrayAdapter(getActivity(),values);
+
+        ListView list = getListView();
+
+
+        setListAdapter(mAdapter);
+        list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        list.setDivider(getResources().getDrawable(R.drawable.divider));
+        list.setSelector(getResources().getDrawable(R.drawable.list_selection_background));
+    }
+
+    @Override
+    public void onAttach(Activity activity) {
+        super.onAttach(activity);
+        if (activity instanceof OnItemSelectedListener) {
+            listener = (OnItemSelectedListener) activity;
+        }
+    }
+
+    @Override
+    public void onListItemClick(ListView l, View v, int position, long id) {
+        if(lastChecked == position){
+            l.setItemChecked(position, false);
+            lastChecked = -1;
+        }else {
+            l.setItemChecked(position, true);
+            lastChecked = position;
+        }
+        if(listener != null) {
+            listener.redrawNodeManagementActionBar();
+        }
+    }
+
+    private class NodeManagerArrayAdapter extends ArrayAdapter<String> {
+        private final Context context;
+        private CopyOnWriteArrayList<LocalNode> values;
+
+        public NodeManagerArrayAdapter(Context context, CopyOnWriteArrayList<LocalNode> values) {
+            super(context, R.layout.peer);
+            this.context = context;
+            this.values = values;
+        }
+
+        public int getCount (){
+            return values.size();
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LayoutInflater inflater = (LayoutInflater) context
+                    .getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+            View rowView = convertView;
+            if (rowView == null) {
+                rowView = inflater.inflate(R.layout.peer, parent, false);
+            }
+            TextView peerName = (TextView) rowView.findViewById(R.id.peer_name);
+            TextView peerAddress = (TextView) rowView.findViewById(R.id.peer_address);
+            peerName.setText(values.get(position).getName());
+            peerAddress.setText(values.get(position).getAddress()+":"+values.get(position).getPort());
+            ImageView peerStatus = (ImageView)rowView.findViewById(R.id.peer_icon);
+            if(gs.getActiveLocalNodeIndex() == position){
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+                    peerStatus.setImageDrawable(getResources().getDrawable(R.drawable.ic_star_white_36dp));
+                    peerStatus.setBackground(getResources().getDrawable(R.drawable.round_button_green));
+                }else{
+                    peerStatus.setImageDrawable(getResources().getDrawable(R.drawable.ic_star_black_36dp));
+                }
+                peerStatus.setVisibility(View.VISIBLE);
+            }else{
+                peerStatus.setVisibility(View.INVISIBLE);
+            }
+
+            return rowView;
+        }
+    }
+
+    public void notifyDataSetChanged() {
+        mAdapter.notifyDataSetChanged();
+    }
+
+    public CopyOnWriteArrayList<LocalNode> getValues() {
+        return values;
+    }
+}
+Alright, let's tackle this problem step by step. So, the user is asking whether a certain Android code has a performance issue related to losing state when the app is interrupted, like during a screen rotation or another configuration change. They provided some examples where the issue exists and how to fix it. Now, they want me to analyze the given code and determine if the same issue exists.  First, I need to understand what the performance issue is. From the examples, it seems that when an Android Activity or Fragment doesn't properly save its state, any user input or data might be lost if the app is interrupted. To prevent this, the examples show overriding `onSaveInstanceState` and `onRestoreInstanceState` to save and restore the state.  Looking at the provided code, it's a `ListFragment` called `MyNodeListFragment`. I'll go through the code to see if it handles state saving and restoration.  1. **Checking for `onSaveInstanceState` and `onRestoreInstanceState` overrides:**    - I'll look through the code to see if these methods are present. From what I can see, the fragment doesn't override these methods. That's a red flag because without saving the state, any data specific to the fragment might be lost during configuration changes.  2. **Understanding the data being handled:**    - The fragment uses a `CopyOnWriteArrayList` called `values` to store `LocalNode` objects. It also has an adapter `mAdapter` that displays this list.    - If the fragment doesn't save the state of `values` or the selected item (`lastChecked`), this data could be lost.  3. **Looking for other state-saving mechanisms:**    - The code doesn't use `setRetainInstance(true)`, which is another way to retain data across configuration changes. Without this, the fragment is destroyed and recreated, potentially losing its state.  4. **Analyzing the adapter and list setup:**    - The adapter is initialized in `onActivityCreated`, which is called after the fragment is created. If the fragment is recreated without saving `values`, the list might not display correctly.  5. **Considering user interactions:**    - The `onListItemClick` method handles selection and updates `lastChecked`. If this value isn't saved, the selection might be lost during an interruption.  6. **Checking for any state restoration:**    - There's no code in `onActivityCreated` or `onCreateView` that restores the state from a saved bundle. This means the fragment starts fresh every time it's recreated.  7. **Potential issues in the code:**    - Since `onSaveInstanceState` and `onRestoreInstanceState` aren't overridden, any data specific to the fragment's current state isn't preserved.    - The `values` list is retrieved from `GlobalState` in `onActivityCreated`, which might be persistent, but any modifications or selections made in the fragment could still be lost.  8. **Possible fixes:**    - Override `onSaveInstanceState` to save `values` and `lastChecked`.    - Override `onRestoreInstanceState` to restore these values.    - Alternatively, use `setRetainInstance(true)` to retain the fragment across configuration changes.  9. **Conclusion:**    - The code doesn't handle state saving and restoration, which means it's susceptible to losing state during interruptions. This matches the performance issue described in the problem statement.   The code does not override `onSaveInstanceState` or `onRestoreInstanceState`, and it does not use `setRetainInstance(true)`. Therefore, it does not handle state saving and restoration properly, leading to potential data loss during configuration changes.  **Answer:** Exists

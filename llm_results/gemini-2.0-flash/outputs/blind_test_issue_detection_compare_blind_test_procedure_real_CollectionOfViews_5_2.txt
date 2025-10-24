@@ -1,0 +1,857 @@
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.innodroid.mongobrowser.ui;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.os.Bundle;
+import android.support.v4.app.ListFragment;
+import android.support.v4.app.LoaderManager.LoaderCallbacks;
+import android.support.v4.content.CursorLoader;
+import android.support.v4.content.Loader;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoBrowserProvider;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.data.MongoConnectionAdapter;
+
+import butterknife.Bind;
+import butterknife.OnItemClick;
+import de.greenrobot.event.EventBus;
+
+public class ConnectionListFragment extends BaseFragment implements LoaderCallbacks<Cursor> {
+    @Bind(android.R.id.list) ListView mList;
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private MongoConnectionAdapter mAdapter;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+    private long mSelectAfterLoad;
+
+    public ConnectionListFragment() {
+    }
+
+    @NonNull
+    public static ConnectionListFragment newInstance(boolean activateOnClick) {
+        Bundle args = new Bundle();
+        ConnectionListFragment fragment = new ConnectionListFragment();
+        args.putBoolean(Constants.ARG_ACTIVATE_ON_CLICK, activateOnClick);
+        fragment.setArguments(args);
+        return fragment;
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		if (savedInstanceState != null) {
+            mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+        }
+
+		setHasOptionsMenu(true);
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        View view = super.onCreateView(R.layout.fragment_generic_list, inflater, container, savedInstanceState);
+
+        if (mAdapter == null) {
+            mAdapter = new MongoConnectionAdapter(getActivity(), null, true);
+            getLoaderManager().initLoader(0, null, this);
+        }
+
+        mList.setAdapter(mAdapter);
+
+        mList.setChoiceMode(getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK)
+                ? ListView.CHOICE_MODE_SINGLE
+                : ListView.CHOICE_MODE_NONE);
+
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            setActivatedPosition(mActivatedPosition);
+        }
+
+        return view;
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.connection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_connection_list_add:
+                Events.postAddConnection();
+                return true;
+            case R.id.menu_connection_list_configure:
+            	Intent intent = new Intent(getActivity(), PreferencesActivity.class);
+            	startActivity(intent);
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+
+    @OnItemClick(android.R.id.list)
+    public void onItemClick(int position) {
+        setActivatedPosition(position);
+
+        Events.postConnectionSelected(mAdapter.getItemId(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            mList.setItemChecked(mActivatedPosition, false);
+        } else {
+            mList.setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+    
+	public Loader<Cursor> onCreateLoader(int id, Bundle params) {
+	    return new CursorLoader(getActivity(), MongoBrowserProvider.CONNECTION_URI, null, null, null, MongoBrowserProvider.NAME_CONNECTION_NAME);
+	}
+
+	public void onLoadFinished(Loader<Cursor> loader, Cursor cursor) {
+		mAdapter.swapCursor(cursor);
+		
+		if (mSelectAfterLoad > 0)
+			selectItem(cursor, mSelectAfterLoad);
+		else
+			setActivatedPosition(mActivatedPosition);
+		
+		mSelectAfterLoad = 0;
+	}
+
+	public void onLoaderReset(Loader<Cursor> loader) {
+		mAdapter.swapCursor(null);
+	}
+
+	private void selectItem(Cursor cursor, long id) {
+		int pos = 0;
+		int original = cursor.getPosition();
+		if (!cursor.moveToFirst())
+			return;
+
+		do {
+			if (cursor.getLong(MongoBrowserProvider.INDEX_CONNECTION_ID) == id)
+				break;
+			pos++;
+		} while (cursor.moveToNext());
+		
+		cursor.moveToPosition(original);
+		
+		setActivatedPosition(pos);
+	}
+
+	public void reloadAndSelect(long id) {
+		mSelectAfterLoad = id;
+		getLoaderManager().initLoader(0, null, this);		
+	}
+
+	public int getConnectionCount() {
+		return mAdapter.getCount();
+	}
+}
+
+    
+    Sample 2:
+    
+    package com.innodroid.mongobrowser.ui;
+
+
+import java.util.ArrayList;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.ListFragment;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.util.MongoHelper;
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.util.SafeAsyncTask;
+import com.innodroid.mongobrowser.util.UiUtils;
+
+import butterknife.Bind;
+import butterknife.OnItemClick;
+
+public class CollectionListFragment extends BaseFragment {
+	@Bind(android.R.id.list) ListView mList;
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private long mConnectionId;
+	private boolean mActivateOnClick;
+    private MongoCollectionAdapter mAdapter;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+
+    public CollectionListFragment() {
+    }
+
+	@NonNull
+	public static CollectionListFragment newInstance(long connectionId, boolean activateOnClick) {
+		Bundle arguments = new Bundle();
+		CollectionListFragment fragment = new CollectionListFragment();
+		arguments.putBoolean(Constants.ARG_ACTIVATE_ON_CLICK, activateOnClick);
+		arguments.putLong(Constants.ARG_CONNECTION_ID, connectionId);
+		fragment.setArguments(arguments);
+		return fragment;
+	}
+
+	@Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		mActivateOnClick = getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK);
+        mConnectionId = getArguments().getLong(Constants.ARG_CONNECTION_ID);
+		setHasOptionsMenu(true);
+
+		if (savedInstanceState != null) {
+			mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+		}
+	}
+
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = super.onCreateView(R.layout.fragment_generic_list, inflater, container, savedInstanceState);
+
+		if (mAdapter == null) {
+			mAdapter = new MongoCollectionAdapter(getActivity());
+			reloadList();
+		}
+
+		mList.setAdapter(mAdapter);
+
+		mList.setChoiceMode(mActivateOnClick
+				? ListView.CHOICE_MODE_SINGLE
+				: ListView.CHOICE_MODE_NONE);
+
+		if (mActivatedPosition != ListView.INVALID_POSITION) {
+			setActivatedPosition(mActivatedPosition);
+		}
+
+		return view;
+	}
+
+	public void onEvent(Events.DocumentCreated e) {
+		reloadList();
+	}
+
+	public void onEvent(Events.DocumentDeleted e) {
+		reloadList();
+	}
+
+	public void reloadList() {
+    	new LoadNamesTask().execute();
+	}
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.collection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_collection_list_add:
+            	addCollection();
+                return true;
+            case R.id.menu_collection_list_change_db:
+            	changeDatabase();
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+    
+    private void addCollection() {
+        DialogFragment fragment = CollectionEditDialogFragment.newInstance("", true);
+        fragment.setTargetFragment(this, 0);
+        fragment.show(getFragmentManager(), null);
+	}
+
+	private void insertCollection(String name) {
+		mAdapter.add(0, name);
+
+		if (mActivateOnClick) {
+			setActivatedPosition(0);
+			Events.postCollectionSelected(mConnectionId, name);
+		}
+	}
+
+    private void changeDatabase() {
+    	new GetDatabasesTask().execute();
+    }
+
+	@OnItemClick(android.R.id.list)
+    public void onItemClick(int position) {
+        setActivatedPosition(position);
+
+		Events.postCollectionSelected(mConnectionId, mAdapter.getCollectionName(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+    
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            mList.setItemChecked(mActivatedPosition, false);
+        } else {
+			mList.setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+
+	public void onEvent(Events.CreateCollection e) {
+		new AddCollectionTask().execute(e.Name);
+	}
+
+	public void onEvent(Events.CollectionRenamed e) {
+		mAdapter.setItemName(mActivatedPosition, e.Name);
+	}
+	
+	public void onEvent(Events.ChangeDatabase e) {
+		new ChangeDatabaseTask().execute(e.Name);
+	}
+
+	public void onEvent(Events.CollectionDropped e) {
+		mAdapter.delete(mActivatedPosition);
+
+		if (mActivateOnClick && mActivatedPosition < mAdapter.getCount())
+			Events.postCollectionSelected(mConnectionId, mAdapter.getItem(mActivatedPosition).Name);
+		else {
+			Events.postCollectionSelected(mConnectionId, null);
+			mActivatedPosition = ListView.INVALID_POSITION;
+		}
+	}
+
+    private class AddCollectionTask extends SafeAsyncTask<String, Void, String> {
+    	public AddCollectionTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+			MongoHelper.createCollection(args[0]);
+			return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			insertCollection(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Add";
+		}		
+    }
+	
+    private class LoadNamesTask extends SafeAsyncTask<Void, Void, String[]> {
+    	public LoadNamesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String[] safeDoInBackground(Void... arg0) {
+			boolean includeSystem = PreferenceManager.getDefaultSharedPreferences(getActivity()).getBoolean(Constants.PrefShowSystemCollections, false);
+			return MongoHelper.getCollectionNames(includeSystem);
+		}
+
+		@Override
+		protected void safeOnPostExecute(String[] result) {
+			mAdapter.loadItems(result);
+			new LoadCountsTask().execute(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Names";
+		}		
+    }
+
+    private class LoadCountsTask extends SafeAsyncTask<String, Long, Void> {
+    	public LoadCountsTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected Void safeDoInBackground(String... names) {    		
+			for (int i = 0; i<names.length; i++) {
+				publishProgress(new Long[] { (long)i, MongoHelper.getCollectionCount(names[i])});
+			}
+			
+			return null;
+		}
+		
+		@Override
+		protected void onProgressUpdate(Long... values) {
+			super.onProgressUpdate(values);
+			
+			int index = (int)(long)values[0];
+			mAdapter.setItemCount(index, values[1]);
+		}
+		
+		@Override
+		protected void safeOnPostExecute(Void result) {
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Counts";
+		}
+    }
+    
+    private class GetDatabasesTask extends SafeAsyncTask<String, Void, ArrayList<String>> {
+    	public GetDatabasesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected ArrayList<String> safeDoInBackground(String... args) throws Exception {
+			return MongoHelper.getDatabaseNames();
+		}
+
+		@Override
+		protected void safeOnPostExecute(ArrayList<String> result) {
+			if (result == null || result.size() == 0) {
+				UiUtils.message(getActivity(), R.string.title_no_databases, R.string.message_no_databases);
+				return;
+			}
+
+	        DialogFragment fragment = ChangeDatabaseDialogFragment.newInstance(result);
+	        fragment.setTargetFragment(CollectionListFragment.this, 0);
+	        fragment.show(getFragmentManager(), null);    	
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to get database list";
+		}		
+    }
+    
+    private class ChangeDatabaseTask extends SafeAsyncTask<String, Void, String> {
+    	public ChangeDatabaseTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+    		MongoHelper.changeDatabase(args[0]);
+    		return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			reloadList();
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Change DB";
+		}		
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+2
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.innodroid.mongobrowser.ui;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.os.Bundle;
+import android.support.v4.app.ListFragment;
+import android.support.v4.app.LoaderManager.LoaderCallbacks;
+import android.support.v4.content.CursorLoader;
+import android.support.v4.content.Loader;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoBrowserProvider;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.data.MongoConnectionAdapter;
+
+import butterknife.Bind;
+import butterknife.OnItemClick;
+import de.greenrobot.event.EventBus;
+
+public class ConnectionListFragment extends BaseFragment implements LoaderCallbacks<Cursor> {
+    @Bind(android.R.id.list) ListView mList;
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private MongoConnectionAdapter mAdapter;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+    private long mSelectAfterLoad;
+
+    public ConnectionListFragment() {
+    }
+
+    @NonNull
+    public static ConnectionListFragment newInstance(boolean activateOnClick) {
+        Bundle args = new Bundle();
+        ConnectionListFragment fragment = new ConnectionListFragment();
+        args.putBoolean(Constants.ARG_ACTIVATE_ON_CLICK, activateOnClick);
+        fragment.setArguments(args);
+        return fragment;
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		if (savedInstanceState != null) {
+            mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+        }
+
+		setHasOptionsMenu(true);
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        View view = super.onCreateView(R.layout.fragment_generic_list, inflater, container, savedInstanceState);
+
+        if (mAdapter == null) {
+            mAdapter = new MongoConnectionAdapter(getActivity(), null, true);
+            getLoaderManager().initLoader(0, null, this);
+        }
+
+        mList.setAdapter(mAdapter);
+
+        mList.setChoiceMode(getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK)
+                ? ListView.CHOICE_MODE_SINGLE
+                : ListView.CHOICE_MODE_NONE);
+
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            setActivatedPosition(mActivatedPosition);
+        }
+
+        return view;
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.connection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_connection_list_add:
+                Events.postAddConnection();
+                return true;
+            case R.id.menu_connection_list_configure:
+            	Intent intent = new Intent(getActivity(), PreferencesActivity.class);
+            	startActivity(intent);
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+
+    @OnItemClick(android.R.id.list)
+    public void onItemClick(int position) {
+        setActivatedPosition(position);
+
+        Events.postConnectionSelected(mAdapter.getItemId(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            mList.setItemChecked(mActivatedPosition, false);
+        } else {
+            mList.setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+    
+	public Loader<Cursor> onCreateLoader(int id, Bundle params) {
+	    return new CursorLoader(getActivity(), MongoBrowserProvider.CONNECTION_URI, null, null, null, MongoBrowserProvider.NAME_CONNECTION_NAME);
+	}
+
+	public void onLoadFinished(Loader<Cursor> loader, Cursor cursor) {
+		mAdapter.swapCursor(cursor);
+		
+		if (mSelectAfterLoad > 0)
+			selectItem(cursor, mSelectAfterLoad);
+		else
+			setActivatedPosition(mActivatedPosition);
+		
+		mSelectAfterLoad = 0;
+	}
+
+	public void onLoaderReset(Loader<Cursor> loader) {
+		mAdapter.swapCursor(null);
+	}
+
+	private void selectItem(Cursor cursor, long id) {
+		int pos = 0;
+		int original = cursor.getPosition();
+		if (!cursor.moveToFirst())
+			return;
+
+		do {
+			if (cursor.getLong(MongoBrowserProvider.INDEX_CONNECTION_ID) == id)
+				break;
+			pos++;
+		} while (cursor.moveToNext());
+		
+		cursor.moveToPosition(original);
+		
+		setActivatedPosition(pos);
+	}
+
+	public void reloadAndSelect(long id) {
+		mSelectAfterLoad = id;
+		getLoaderManager().initLoader(0, null, this);		
+	}
+
+	public int getConnectionCount() {
+		return mAdapter.getCount();
+	}
+}
+
+    
+    Sample 2:
+    
+    package com.innodroid.mongobrowser.ui;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.os.Bundle;
+import android.support.annotation.NonNull;
+import android.support.v4.app.ListFragment;
+import android.support.v4.app.LoaderManager.LoaderCallbacks;
+import android.support.v4.content.CursorLoader;
+import android.support.v4.content.Loader;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoBrowserProvider;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.data.MongoConnectionAdapter;
+
+import butterknife.Bind;
+import butterknife.OnItemClick;
+import de.greenrobot.event.EventBus;
+
+public class ConnectionListFragment extends BaseListFragment implements LoaderCallbacks<Cursor> {
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private MongoConnectionAdapter mAdapter;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+    private long mSelectAfterLoad;
+
+    public ConnectionListFragment() {
+    }
+
+    @NonNull
+    public static ConnectionListFragment newInstance(boolean activateOnClick) {
+        Bundle args = new Bundle();
+        ConnectionListFragment fragment = new ConnectionListFragment();
+        args.putBoolean(Constants.ARG_ACTIVATE_ON_CLICK, activateOnClick);
+        fragment.setArguments(args);
+        return fragment;
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		if (savedInstanceState != null) {
+            mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+        }
+
+		setHasOptionsMenu(true);
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        View view = super.onCreateView(inflater, container, savedInstanceState);
+
+        if (mAdapter == null) {
+            mAdapter = new MongoConnectionAdapter(getActivity(), null, true);
+            onRefresh();
+        }
+
+        mList.setAdapter(mAdapter);
+
+        mList.setChoiceMode(getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK)
+                ? ListView.CHOICE_MODE_SINGLE
+                : ListView.CHOICE_MODE_NONE);
+
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            setActivatedPosition(mActivatedPosition);
+        }
+
+        return view;
+    }
+
+    @Override
+    public void onRefresh() {
+        getLoaderManager().initLoader(0, null, this);
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.connection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_connection_list_add:
+                Events.postAddConnection();
+                return true;
+            case R.id.menu_connection_list_configure:
+            	Intent intent = new Intent(getActivity(), PreferencesActivity.class);
+            	startActivity(intent);
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+
+    @OnItemClick(android.R.id.list)
+    public void onItemClick(int position) {
+        setActivatedPosition(position);
+
+        Events.postConnectionSelected(mAdapter.getItemId(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            mList.setItemChecked(mActivatedPosition, false);
+        } else {
+            mList.setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+    
+	public Loader<Cursor> onCreateLoader(int id, Bundle params) {
+	    return new CursorLoader(getActivity(), MongoBrowserProvider.CONNECTION_URI, null, null, null, MongoBrowserProvider.NAME_CONNECTION_NAME);
+	}
+
+	public void onLoadFinished(Loader<Cursor> loader, Cursor cursor) {
+        mSwipeRefresh.setRefreshing(false);
+		mAdapter.swapCursor(cursor);
+		
+		if (mSelectAfterLoad > 0)
+			selectItem(cursor, mSelectAfterLoad);
+		else
+			setActivatedPosition(mActivatedPosition);
+		
+		mSelectAfterLoad = 0;
+	}
+
+	public void onLoaderReset(Loader<Cursor> loader) {
+        mAdapter.swapCursor(null);
+	}
+
+	private void selectItem(Cursor cursor, long id) {
+		int pos = 0;
+		int original = cursor.getPosition();
+		if (!cursor.moveToFirst())
+			return;
+
+		do {
+			if (cursor.getLong(MongoBrowserProvider.INDEX_CONNECTION_ID) == id)
+				break;
+			pos++;
+		} while (cursor.moveToNext());
+		
+		cursor.moveToPosition(original);
+
+        setActivatedPosition(pos);
+	}
+
+	public void reloadAndSelect(long id) {
+		mSelectAfterLoad = id;
+		getLoaderManager().initLoader(0, null, this);		
+	}
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+2

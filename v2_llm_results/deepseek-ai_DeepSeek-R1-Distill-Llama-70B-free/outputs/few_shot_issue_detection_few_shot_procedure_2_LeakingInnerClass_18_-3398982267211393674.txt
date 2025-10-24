@@ -1,0 +1,266 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    package com.gaika.bilketa.adapters;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+
+import android.content.Context;
+import android.graphics.Typeface;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.Filter;
+import android.widget.Filterable;
+import android.widget.TextView;
+
+import com.gaika.bilketa.model.DataBaseObject;
+import com.gaika.bilketa.model.HondakinMota;
+import com.gaika.bilketa.model.Hondakina;
+import com.gaika.bilketa.utils.Settings;
+import com.gaika.bilketa.R;
+
+public class HondakinZerrendaAdapter extends ArrayAdapter<Hondakina> implements Filterable
+{
+	protected Context _context;
+	protected ArrayList<Hondakina> _items;
+	protected int _layout;
+	private HondakinFilter _filter;
+    private final Object mLock = new Object();
+	
+	public HondakinZerrendaAdapter(Context context, ArrayList<Hondakina> arrayList)
+    {
+		this(context, R.layout.hondakin_zerrenda_item, arrayList);
+    }
+    
+    public HondakinZerrendaAdapter(Context context, int layout, ArrayList<Hondakina> items)
+    {
+        super(context, layout, items);
+        
+        _context = context;
+        Comparator<DataBaseObject> comperator = new Comparator<DataBaseObject>()
+		{
+			public int compare(DataBaseObject object1, DataBaseObject object2) {
+				return object1.getBistaratzekoIzena().compareToIgnoreCase(object2.getBistaratzekoIzena());
+			}
+		};
+		
+		Collections.sort(items, comperator);
+        
+        _items = new ArrayList<Hondakina>(items);
+        _layout = layout;
+    }
+    
+    @Override
+    public View getView(int position, View convertView, ViewGroup parent)
+    {
+    	if (convertView == null)
+        {
+            LayoutInflater vi = (LayoutInflater)_context.getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+            convertView = vi.inflate(_layout, null);
+        }
+
+    	//Hondakina dbo = (Hondakina)_filteredItems.get(position);
+    	Hondakina dbo = (Hondakina)getItem(position);
+    	
+    	View colorView = convertView.findViewById(R.id.view_hondakinKolorea);
+
+    	ArrayList<HondakinMota> motak = dbo.getMotak();
+		int colorID;
+		
+		if(motak.size() > 1)
+			colorID = R.color.neutroa;
+		else
+		{
+			colorID	= _context.getResources().getIdentifier(motak.get(0).getIzena(), "color", _context.getPackageName());
+    	
+	    	if(colorID == 0)
+	    		colorID = R.color.neutroa;
+		}
+    	
+		if(colorView != null)
+    	{
+			if(colorID != R.color.neutroa)
+			{
+				colorView.setVisibility(View.VISIBLE);
+				colorView.setBackgroundColor(_context.getResources().getColor(colorID));
+			}
+			else
+				colorView.setVisibility(View.INVISIBLE);
+    	}
+		
+        TextView txt = (TextView)convertView.findViewById(R.id.txt_hondakinIzena);
+        if(txt != null)
+        {
+        	txt.setTypeface(Typeface.createFromAsset(_context.getAssets(), Settings.FONT_URL));
+        	txt.setText(dbo.getBistaratzekoIzena());
+        }
+        
+        return convertView;
+    }
+
+	public int getPositionByID(int aukeraID)
+	{
+		for (int i = 0; i < _items.size(); i++)
+		{
+			if(_items.get(i).getID() == aukeraID)
+				return i;
+		}
+		
+		return -1;
+	}
+	
+	public Filter getFilter()
+	{
+        if (_filter == null)
+        {
+        	_filter = new HondakinFilter();
+        }
+        
+        return _filter;
+    }
+
+    private class HondakinFilter extends Filter
+    {
+        @SuppressWarnings({ "rawtypes", "unchecked" })
+        @Override
+        protected FilterResults performFiltering(CharSequence prefix)
+        {            
+            FilterResults results = new FilterResults();
+
+            if (prefix == null || prefix.length() == 0)
+            {
+                synchronized (mLock)
+                {
+                    results.values = _items;
+                    results.count = _items.size();
+                }
+            }
+            else
+            {
+                synchronized(mLock)
+                {
+                	Hondakina zaborra;
+                    final ArrayList filteredItems = new ArrayList();
+                	for (int i = 0; i < _items.size(); i++)
+                	{
+                		zaborra = _items.get(i);
+                		
+                		if(zaborra.getBistaratzekoIzena().toLowerCase().indexOf(prefix.toString().toLowerCase()) != -1)
+                			filteredItems.add(zaborra);
+            		}
+                	
+                    results.values = filteredItems;
+                    results.count = filteredItems.size();
+                }//end synchronized
+            }
+
+            return results;
+        }
+
+
+        @SuppressWarnings("unchecked")
+        protected void publishResults(CharSequence prefix, FilterResults results)
+        {
+        	synchronized(mLock)
+            {
+            	final ArrayList<Hondakina> localItems = (ArrayList<Hondakina>) results.values;
+                clear();
+                for (Hondakina gi : localItems)
+                {
+                    add(gi);
+                }
+                notifyDataSetChanged();
+            }//end synchronized
+        }
+    }
+}
+
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a "LeakingInnerClass" issue. From what I understand, this issue occurs when non-static inner classes or anonymous classes hold a reference to their outer class, which can lead to memory leaks, especially in Android applications.  First, I'll look at the code structure. The main class is `HondakinZerrendaAdapter`, which extends `ArrayAdapter<Hondakina>` and implements `Filterable`. Inside this class, there's an inner class `HondakinFilter` that extends `Filter`. This inner class is not declared as static, which means it's a non-static inner class.  Non-static inner classes in Java hold an implicit reference to their enclosing class. In the context of Android, where activities and components have specific lifecycles, this can be problematic. If the inner class (in this case, `HondakinFilter`) is used in a way that outlives the activity, it can prevent the activity from being garbage collected, leading to a memory leak.  Looking at the `HondakinFilter` class, it overrides `performFiltering` and `publishResults`. The `performFiltering` method uses the `_items` list from the outer class `HondakinZerrendaAdapter`. This means that the filter is holding a reference to the adapter, which in turn is tied to the activity's context.  In the `publishResults` method, the filter clears the adapter's items and adds new ones, which further indicates that the filter is tightly coupled with the adapter. If the filter is used in a background thread or persists beyond the lifecycle of the activity, it could retain the reference to the adapter and the activity, causing a memory leak.  Additionally, the `HondakinZerrendaAdapter` constructor sorts the items using a comparator defined as an anonymous inner class. Although this is a local inner class and not a member inner class, it's worth noting that even local inner classes can capture references to their enclosing instances if they use any instance variables or methods from the outer class.  To confirm whether this is a problem, I'll consider how the adapter is used. If the adapter is instantiated within an activity and the filter is used to update the UI asynchronously, there's a risk that the filter's reference to the adapter (and thus the activity) could prevent proper garbage collection.  Moreover, the `HondakinFilter` is not using any weak references to the outer class, which is a common pattern to prevent such leaks. Without a weak reference, the inner class maintains a strong hold on the outer class, exacerbating the leak risk.  In summary, the presence of a non-static inner class `HondakinFilter` that holds references to the outer class `HondakinZerrendaAdapter` and its members indicates a potential "LeakingInnerClass" issue. This could lead to memory leaks in an Android application, especially if the filter's operations extend beyond the activity's lifecycle.   The code contains a non-static inner class `HondakinFilter` that holds a reference to the outer class `HondakinZerrendaAdapter`. This can lead to a memory leak in an Android context, as the inner class may outlive the activity, preventing it from being garbage collected.  **Step-by-Step Explanation:**  1. **Non-Static Inner Class:** The `HondakinFilter` class is defined as a non-static inner class within `HondakinZerrendaAdapter`. Non-static inner classes hold an implicit reference to their enclosing class.  2. **Reference to Outer Class:** The `HondakinFilter` uses the `_items` list from the outer class, indicating that it maintains a reference to `HondakinZerrendaAdapter`.  3. **Potential Memory Leak:** In Android, if the filter's operations (like filtering) are performed asynchronously or in a background thread, the inner class could retain a reference to the activity even after the activity has been destroyed, leading to a memory leak.  4. **Lack of Weak Reference:** The inner class does not use a weak reference to the outer class, which would help mitigate the leak by allowing the garbage collector to collect the activity if it is no longer needed.  **Conclusion:** The code exhibits the "LeakingInnerClass" issue because the non-static inner class `HondakinFilter` holds a reference to the outer class, posing a risk of memory leaks in an Android application.  **Answer:** Exists

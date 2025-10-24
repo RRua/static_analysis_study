@@ -1,0 +1,149 @@
+
+    Given the following performance issue:
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Inner class holding implicit reference to outer Activity
+private class DownloadTask extends AsyncTask<String, Void, String> {
+    @Override
+    protected void onPostExecute(String result) {
+        updateUI(result); // Holds Activity reference
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static inner class with WeakReference to Activity
+private static class DownloadTask extends AsyncTask<String, Void, String> {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    DownloadTask(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    protected void onPostExecute(String result) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) activity.updateUI(result);
+    }
+}
+
+
+Example 2:
+// Inefficient: Inner class Handler holding implicit reference to outer Activity
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static Handler class with WeakReference to Activity
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.intervigil.micdroid;
+
+import android.os.Handler;
+import android.os.Message;
+import android.widget.TextView;
+
+public class Timer {
+    private static final int DEFAULT_TIMER_COUNT = 1000;
+    private static final int TIMER_START = 8;
+    private static final int TIMER_STOP = 9;
+    private static final int TIMER_RESET = 10;
+    private static final int TIMER_COUNT_UP = 11;
+
+    private TimerHandler mHandler;
+    private TextView mDisplay;
+    private int mTimeCounter;
+
+    public Timer(TextView view) {
+        mDisplay = view;
+        mHandler = new TimerHandler();
+        mTimeCounter = 0;
+    }
+
+    public void registerDisplay(TextView view) {
+        mDisplay = view;
+    }
+
+    public void start() {
+        Message startMsg = mHandler.obtainMessage(TIMER_START);
+        mHandler.sendMessage(startMsg);
+    }
+
+    public void stop() {
+        Message stopMsg = mHandler.obtainMessage(TIMER_STOP);
+        mHandler.sendMessage(stopMsg);
+    }
+
+    public void reset() {
+        Message resetMsg = mHandler.obtainMessage(TIMER_RESET);
+        mHandler.sendMessage(resetMsg);
+    }
+
+    private String getTime() {
+        int minutes = mTimeCounter / 60;
+        int seconds = mTimeCounter % 60;
+        return String.format("%02d:%02d", minutes, seconds);
+    }
+
+    private class TimerHandler extends Handler {
+        // handler processes updates to the mTimeCounter
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case TIMER_START:
+                    mDisplay.setText(getTime());
+                    this.sleep(DEFAULT_TIMER_COUNT);
+                    break;
+                case TIMER_STOP:
+                    this.removeMessages(TIMER_COUNT_UP);
+                    this.removeMessages(TIMER_START);
+                    this.removeMessages(TIMER_STOP);
+                    this.removeMessages(TIMER_RESET);
+                    break;
+                case TIMER_RESET:
+                    mTimeCounter = 0;
+                    mDisplay.setText(getTime());
+                    break;
+                case TIMER_COUNT_UP:
+                    mDisplay.setText(getTime());
+                    mTimeCounter++;
+                    sleep(DEFAULT_TIMER_COUNT);
+                    break;
+            }
+        }
+
+        public void sleep(long delayMillis) {
+            this.removeMessages(TIMER_COUNT_UP);
+            sendMessageDelayed(obtainMessage(TIMER_COUNT_UP), delayMillis);
+        }
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a performance issue related to non-static inner classes holding references to their outer classes, which could lead to memory leaks.   First, I'll look at the structure of the code. The `Timer` class contains an inner class `TimerHandler` that extends `Handler`. The `TimerHandler` is instantiated inside the `Timer` constructor and is assigned to `mHandler`.   I remember that in Java, non-static inner classes (like `TimerHandler` here) hold an implicit reference to their enclosing class, which in this case is `Timer`. This means that as long as `TimerHandler` is alive, it will keep a reference to the `Timer` instance, which could prevent the `Timer` from being garbage collected if not managed properly. This is a common source of memory leaks, especially in Android where activities and components have specific lifecycles.  Looking at how `TimerHandler` is used, it's clear that it's handling messages that update the UI, specifically the `TextView` passed into the `Timer` constructor. The `TimerHandler` uses `mDisplay` to update the UI, which is a reference held by the `Timer` class. Since `TimerHandler` is a non-static inner class, it indirectly holds a reference to `Timer`, which in turn holds a reference to the `TextView` and possibly the entire Activity if `TextView` is part of an Activity's layout.  This setup could indeed lead to a memory leak. If the `Timer` instance is not properly cleaned up, the `TimerHandler` might keep it alive longer than necessary, preventing the garbage collector from freeing up memory. This is particularly problematic in Android where Activities can be destroyed and recreated frequently, such as during screen rotations.  To confirm, I'll check if there's any mechanism in place to break this reference chain. In the provided code, I don't see any use of `WeakReference` or other techniques to avoid holding strong references. The `TimerHandler` directly accesses `mDisplay` and other members of `Timer`, reinforcing the tight coupling between the inner class and its outer class.  Therefore, based on the structure and usage of the inner class `TimerHandler`, it's clear that the code exhibits the performance issue described. The non-static inner class holds an implicit reference to the outer `Timer` class, which could lead to memory leaks if not properly managed.   The code contains a non-static inner class `TimerHandler` that holds an implicit reference to the outer `Timer` class. This can lead to memory leaks as the inner class prevents the outer class from being garbage collected.   Answer: Exists

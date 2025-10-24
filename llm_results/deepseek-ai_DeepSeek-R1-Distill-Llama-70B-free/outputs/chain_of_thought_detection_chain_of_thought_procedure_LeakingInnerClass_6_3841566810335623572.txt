@@ -1,0 +1,192 @@
+
+    Given the following performance issue:
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Inner class holding implicit reference to outer Activity
+private class DownloadTask extends AsyncTask<String, Void, String> {
+    @Override
+    protected void onPostExecute(String result) {
+        updateUI(result); // Holds Activity reference
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static inner class with WeakReference to Activity
+private static class DownloadTask extends AsyncTask<String, Void, String> {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    DownloadTask(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    protected void onPostExecute(String result) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) activity.updateUI(result);
+    }
+}
+
+
+Example 2:
+// Inefficient: Inner class Handler holding implicit reference to outer Activity
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static Handler class with WeakReference to Activity
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package at.flausch_productions.amsprung;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.support.annotation.NonNull;
+import android.support.v7.widget.RecyclerView;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.room.AppDatabase;
+import at.flausch_productions.amsprung.persistance.room.model.Stop;
+import at.flausch_productions.amsprung.wienerlinienapi.LineBadgeHelper;
+
+class SearchResultsAdapter extends RecyclerView.Adapter<SearchResultsAdapter.ViewHolder> {
+
+    private final AppDatabase db;
+    private volatile List<Stop> stops;
+    private final SearchResultClickListener listener;
+
+    public SearchResultsAdapter(Context applicationContext, SearchResultClickListener listener) {
+        db = AppDatabase.via(applicationContext);
+        stops = Arrays.asList();
+        this.listener = listener;
+    }
+
+    public void updateQuery(final String query) {
+        new AsyncTask<Void, Void, Void>() {
+            @Override
+            protected Void doInBackground(Void... voids) {
+
+                if (query == null) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                        return null;
+                    }
+                }
+
+                if (query.length() >= 3) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = db.stopDao().findByName("%" + query + "%");
+                    }
+                } else {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                    }
+                }
+                return null;
+            }
+
+            @Override
+            protected void onPostExecute(Void aVoid) {
+                notifyDataSetChanged();
+                super.onPostExecute(aVoid);
+            }
+        }.execute();
+    }
+
+    @NonNull
+    @Override
+    public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        View view = LayoutInflater.from(parent.getContext())
+                .inflate(R.layout.item_stop, parent, false);
+        return new ViewHolder(view);
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
+        synchronized (SearchResultsAdapter.this) {
+            if (position < stops.size()) {
+                Stop stop = stops.get(position);
+
+                holder.stopName.setText(stop.getName());
+                holder.communeName.setText(stop.getCommuneName());
+                LineBadgeHelper.lineBadgesForStop(stop.getId(), holder.lines);
+
+                final int stopId = stop.getId();
+                holder.clicky.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onClicked(stopId);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    @Override
+    public int getItemCount() {
+        synchronized (SearchResultsAdapter.this) {
+            return stops.size();
+        }
+    }
+
+    public static class ViewHolder extends RecyclerView.ViewHolder {
+
+        View clicky;
+        TextView stopName;
+        TextView communeName;
+        TextView distance;
+        LinearLayout lines;
+
+        public ViewHolder(View itemView) {
+            super(itemView);
+            clicky = itemView.findViewById(R.id.item);
+            stopName = (TextView) itemView.findViewById(R.id.stopName);
+            communeName = (TextView) itemView.findViewById(R.id.stopCommune);
+            distance = (TextView) itemView.findViewById(R.id.distance);
+            lines = (LinearLayout) itemView.findViewById(R.id.lines);
+        }
+    }
+
+    interface SearchResultClickListener {
+        void onClicked(int stopId);
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a performance issue related to non-static inner classes holding references to their outer classes, which could lead to memory leaks.   First, I'll look at the structure of the code. The `SearchResultsAdapter` class is a `RecyclerView.Adapter` and contains an `AsyncTask` as an anonymous inner class within the `updateQuery` method.   I remember that in Java, non-static inner classes (like the `AsyncTask` here) hold an implicit reference to their enclosing class. This means that the `AsyncTask` instance is holding a reference to the `SearchResultsAdapter` instance. If the `SearchResultsAdapter` is attached to an `Activity` or `Context` that could be destroyed (like during a configuration change), this reference could prevent the `Activity` from being garbage collected, leading to a memory leak.  Looking at the `AsyncTask`, it's defined inside the `updateQuery` method and is an anonymous inner class. This means it's a non-static inner class and thus holds a reference to `SearchResultsAdapter`. The `AsyncTask` performs some background work and then updates the UI in `onPostExecute`.   I should check if the `AsyncTask` is using any resources from the outer class that might cause it to hold onto the `SearchResultsAdapter` longer than necessary. In this case, the `AsyncTask` is using `stops` and `notifyDataSetChanged()`, which are part of the `SearchResultsAdapter`. This could mean that the `AsyncTask` is keeping the adapter alive even after the `Activity` is destroyed.  To confirm, I'll think about the lifecycle of the `Activity` and the `RecyclerView.Adapter`. If the `Activity` is destroyed but the `AsyncTask` is still running, the reference to the adapter could prevent the `Activity` from being garbage collected, causing a memory leak.  So, based on this analysis, the code does have the performance issue where the non-static inner class `AsyncTask` holds a reference to the outer `SearchResultsAdapter`, potentially leading to a memory leak.   Exists

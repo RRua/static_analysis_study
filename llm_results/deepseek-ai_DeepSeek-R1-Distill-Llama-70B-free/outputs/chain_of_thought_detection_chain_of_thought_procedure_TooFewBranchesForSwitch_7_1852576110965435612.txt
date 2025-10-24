@@ -1,0 +1,275 @@
+
+    Given the following performance issue:
+    Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Using a switch statement with a single case can be less efficient than a simple if statement due to the overhead of the switch statement itself.
+public class Foo {
+    public void bar(int condition) {
+        switch (condition) {
+            case 1:
+                instruction;
+                break;
+            default:
+                break; 
+        }
+    }
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Using a simple if statement is more efficient in this case since it directly checks the condition without the overhead of a switch statement.
+public class Foo {
+    public void bar(int condition) {
+        if(condition == 1){ // also fixed the variable name to match the method parameter
+            instruction;
+        }
+    }
+}
+
+
+Example 2:
+// Inefficient: Using a switch statement with only one case can be less efficient than a simple if statement, as the switch statement has additional overhead.
+public class Foo {
+    public void bar(int condition) {
+        switch (condition) {
+            case 1:
+                instruction;
+                break;
+            default:
+                break; 
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Using a simple if statement is more efficient in this case, as it has less overhead compared to a switch statement with only one case.
+public class Foo {
+    public void bar(int condition) {
+        if(condition == 1){
+            instruction;
+        }
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package agersant.polaris;
+
+import android.media.AudioManager;
+import android.media.MediaDataSource;
+import android.media.MediaPlayer;
+
+/**
+ * Created by agersant on 12/6/2016.
+ */
+
+public class PolarisMediaPlayer
+		implements
+		MediaPlayer.OnPreparedListener,
+		MediaPlayer.OnErrorListener,
+		MediaPlayer.OnCompletionListener {
+
+	private MediaPlayer player;
+	private MediaPlayer.OnCompletionListener onCompletionListener;
+	private MediaPlayer.OnErrorListener onErrorListener;
+	private State state;
+	private boolean pause;
+	private Float seekTarget;
+
+	PolarisMediaPlayer() {
+		seekTarget = null;
+		pause = false;
+		state = State.IDLE;
+		player = new MediaPlayer();
+		player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+		player.setOnPreparedListener(this);
+		player.setOnCompletionListener(this);
+		player.setOnErrorListener(this);
+	}
+
+	@Override
+	public void onCompletion(MediaPlayer mediaPlayer) {
+		state = State.PLAYBACK_COMPLETED;
+		if (onCompletionListener != null) {
+			onCompletionListener.onCompletion(mediaPlayer);
+		}
+	}
+
+	void setOnCompletionListener(MediaPlayer.OnCompletionListener listener) {
+		onCompletionListener = listener;
+	}
+
+	void setOnErrorListener(MediaPlayer.OnErrorListener listener) {
+		onErrorListener = listener;
+	}
+
+	@Override
+	public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+		state = State.ERROR;
+		if (onErrorListener != null) {
+			return onErrorListener.onError(mediaPlayer, what, extra);
+		}
+		return false;
+	}
+
+	@Override
+	public void onPrepared(MediaPlayer mediaPlayer) {
+		state = State.PREPARED;
+
+		player.start();
+		state = State.STARTED;
+
+		if (seekTarget != null) {
+			seekTo(seekTarget);
+			seekTarget = null;
+		}
+
+		if (pause) {
+			pause();
+		}
+	}
+
+	void setDataSource(MediaDataSource media) {
+		state = State.INITIALIZED;
+		player.setDataSource(media);
+	}
+
+	void prepareAsync() {
+		state = State.PREPARING;
+		player.prepareAsync();
+	}
+
+	void pause() {
+		pause = true;
+		switch (state) {
+			case STARTED:
+				state = State.PAUSED;
+				player.pause();
+				break;
+		}
+	}
+
+	void reset() {
+		state = State.IDLE;
+		pause = false;
+		seekTarget = null;
+		player.reset();
+	}
+
+	void release() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case END:
+				break;
+			default:
+				player.release();
+		}
+		state = State.END;
+	}
+
+	void resume() {
+		pause = false;
+		switch (state) {
+			case PREPARED:
+			case PAUSED:
+			case PLAYBACK_COMPLETED:
+				state = State.STARTED;
+				player.start();
+				if (seekTarget != null) {
+					seekTo(seekTarget);
+					seekTarget = null;
+				}
+				break;
+		}
+	}
+
+	boolean isPlaying() {
+		if (pause) {
+			return false;
+		}
+		switch (state) {
+			case PREPARING:
+			case STARTED:
+				return true;
+		}
+		return false;
+	}
+
+	void seekTo(float progress) {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				seekTarget = progress;
+				break;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return;
+			case PLAYBACK_COMPLETED:
+				resume();
+				// Fallthrough
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = (int) (progress * player.getDuration());
+				player.seekTo(duration);
+			}
+		}
+	}
+
+	float getProgress() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				if (seekTarget != null) {
+					return seekTarget;
+				}
+				return 0.f;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return 0.f;
+			case PLAYBACK_COMPLETED:
+				return 1.f;
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = player.getDuration();
+				int position = player.getCurrentPosition();
+				return (float) position / duration;
+			}
+		}
+		return 0;
+	}
+
+	private enum State {
+		IDLE,
+		INITIALIZED,
+		PREPARING,
+		PREPARED,
+		STARTED,
+		STOPPED,
+		PAUSED,
+		PLAYBACK_COMPLETED,
+		END,
+		ERROR,
+	}
+
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to using switch statements where if-else would be better. From the examples provided, the issue is when a switch statement is used with only a few cases, making it less efficient and less readable than using if-else.  Looking at the code, I see several switch statements. Let me go through each one.  First, in the pause() method, there's a switch on state with only one case: STARTED. It changes the state to PAUSED and pauses the player. Since there's only one case, using an if statement here would be more efficient and readable.  Next, the release() method has a switch with multiple cases, but the default action is to release the player. However, the switch checks if the state is IDLE, INITIALIZED, PREPARING, or END, and does nothing in those cases. Otherwise, it releases the player. This could be handled with an if statement checking if the state is not one of those, which might be cleaner.  Then, the resume() method uses a switch with three cases: PREPARED, PAUSED, and PLAYBACK_COMPLETED. All these cases do the same thing: set the state to STARTED and start the player. This could be simplified with an if statement checking if the state is any of those three.  The isPlaying() method has a switch with two cases: PREPARING and STARTED. It returns true in those cases. Again, an if statement could make this more straightforward.  Looking at seekTo(float progress), there's a switch with several cases. It handles different states by either setting seekTarget, returning, resuming, or seeking. This one has multiple cases and might be more complex, but some parts could be simplified with if-else, especially the PLAYBACK_COMPLETED case which has a fallthrough.  Finally, getProgress() uses a switch with many cases, handling different states by returning different values. This one is more complex and might be okay as a switch, but some parts could be refactored.  Overall, several methods use switch statements with only a few cases or could be made more readable with if-else. So, the performance issue exists in this code.   The code provided contains several instances where switch statements are used with a limited number of cases, which could be more efficiently and readably handled using if-else statements. Here's a breakdown of the key areas:  1. **pause() Method**: Uses a switch with a single case (STARTED). An if statement would be more efficient and readable here.  2. **release() Method**: The switch checks multiple states but could be simplified with an if statement to check if the state is not one of the specified cases.  3. **resume() Method**: Handles three cases (PREPARED, PAUSED, PLAYBACK_COMPLETED) with the same action. An if statement checking for any of these states would be cleaner.  4. **isPlaying() Method**: Uses a switch with two cases (PREPARING and STARTED). An if statement could make this more straightforward.  5. **seekTo(float progress)**: While more complex, some parts, especially the PLAYBACK_COMPLETED case with a fallthrough, could be simplified with if-else.  6. **getProgress() Method**: Although more complex, some parts could potentially be refactored using if-else for better readability.  **Answer:** Exists

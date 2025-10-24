@@ -1,0 +1,189 @@
+
+    Given the following performance issue:
+    InefficientDataFormatAndParser
+    When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.NodeList;
+
+public class XmlParser {
+    public void parseXml(String filePath) {
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            DocumentBuilder builder = factory.newDocumentBuilder();
+            Document doc = builder.parse(filePath);
+            NodeList nodes = doc.getElementsByTagName("item"); 
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class XmlParser {
+    public void parseXml(String filePath) {
+        try {
+            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
+            XmlPullParser parser = factory.newPullParser();
+            parser.setInput(new FileReader(filePath));
+            
+            int eventType = parser.getEventType();
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                if (eventType == XmlPullParser.START_TAG && "item".equals(parser.getName())) {
+                    // Process item incrementally
+                }
+                eventType = parser.next();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+
+
+
+
+Example 2:
+DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+DocumentBuilder builder = factory.newDocumentBuilder();
+Document doc = builder.parse(xmlFile);
+
+NodeList nodes = doc.getElementsByTagName("product");
+for (int i=0; i<nodes.getLength(); i++) {
+    Element element = (Element) nodes.item(i);
+    String name = element.getAttribute("name");
+}
+
+
+
+
+Expected fix:
+
+
+
+XmlPullParser parser = Xml.newPullParser();
+parser.setInput(new FileReader(xmlFile));
+
+int eventType = parser.getEventType();
+while (eventType != XmlPullParser.END_DOCUMENT) {
+    if (eventType == XmlPullParser.START_TAG && "product".equals(parser.getName())) {
+        String name = parser.getAttributeValue(null, "name");
+    }
+    eventType = parser.next();
+}
+
+
+    And the following code to be analyzed:
+    
+    /*
+ * ExportHelper.java
+ *
+ * Copyright (C) 2011 Eric Butler
+ *
+ * Authors:
+ * Eric Butler <eric@codebutler.com>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.codebutler.farebot;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
+import com.codebutler.farebot.provider.CardDBHelper;
+import com.codebutler.farebot.provider.CardProvider;
+import com.codebutler.farebot.provider.CardsTableColumns;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.StringReader;
+
+public class ExportHelper {
+    public static String exportCardsXml(Context context) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+
+        // http://code.google.com/p/android/issues/detail?id=2735
+        factory.setNamespaceAware(true);
+
+        DocumentBuilder builder = factory.newDocumentBuilder();
+
+        Document exportDoc = builder.newDocument();
+        Element cardsElement = exportDoc.createElement("cards");
+        exportDoc.appendChild(cardsElement);
+
+        Cursor cursor = CardDBHelper.createCursor(context);
+
+        while (cursor.moveToNext()) {
+            int    type   = cursor.getInt(cursor.getColumnIndex(CardsTableColumns.TYPE));
+            String serial = cursor.getString(cursor.getColumnIndex(CardsTableColumns.TAG_SERIAL));
+            String data   = cursor.getString(cursor.getColumnIndex(CardsTableColumns.DATA));
+
+            Document doc = builder.parse(new InputSource(new StringReader(data)));
+            Element rootElement = doc.getDocumentElement();
+
+            cardsElement.appendChild(exportDoc.adoptNode(rootElement.cloneNode(true)));
+        }
+
+        return Utils.xmlNodeToString(exportDoc);
+    }
+
+    public static Uri[] importCardsXml(Context context, String xml) throws Exception {
+        DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
+        Document doc = builder.parse(new InputSource(new StringReader(xml)));
+
+        Element rootElement = doc.getDocumentElement();
+
+        if (rootElement.getNodeName().equals("card"))
+            return new Uri[] { importCard(context, rootElement) };
+
+        NodeList cardNodes = rootElement.getElementsByTagName("card");
+        Uri[] results = new Uri[cardNodes.getLength()];
+        for (int i = 0; i < cardNodes.getLength(); i++) {
+            results[i] = importCard(context, (Element)cardNodes.item(i));
+        }
+        return results;
+    }
+
+    private static Uri importCard(Context context, Element cardElement) throws Exception {
+        String xml = Utils.xmlNodeToString(cardElement);
+
+        ContentValues values = new ContentValues();
+        values.put(CardsTableColumns.TYPE, cardElement.getAttribute("type"));
+        values.put(CardsTableColumns.TAG_SERIAL, cardElement.getAttribute("id"));
+        values.put(CardsTableColumns.DATA, xml);
+        values.put(CardsTableColumns.SCANNED_AT, cardElement.getAttribute("scanned_at"));
+
+        return context.getContentResolver().insert(CardProvider.CONTENT_URI_CARD, values);
+    }
+}
+
+    
+    Analyze the code above and evaluate if the InefficientDataFormatAndParser issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code for the `ExportHelper` class contains the `InefficientDataFormatAndParser` issue. From the description, this issue arises when the code uses `TreeParser`, which is inefficient compared to other parsers like `StreamParser`.   First, I'll look at the imports in the `ExportHelper.java` file. I see that it imports classes from `javax.xml.parsers.DocumentBuilderFactory` and `org.w3c.dom.Document`, `Element`, and `NodeList`. These are all part of the DOM parsing API, which typically uses `DocumentBuilder` and `DocumentBuilderFactory` to parse XML into a tree structure in memory. This is exactly the kind of parser that the `InefficientDataFormatAndParser` issue warns against because it can be slow and memory-intensive, especially for large XML files.  Next, I'll examine the methods in the `ExportHelper` class. The `exportCardsXml` method uses `DocumentBuilderFactory.newInstance()` to create a `DocumentBuilder`, and then it uses this builder to parse XML data from a `StringReader`. This is a clear indication that the DOM parser is being used, as it constructs a `Document` object representing the entire XML structure in memory.  Similarly, the `importCardsXml` method also uses `DocumentBuilderFactory.newInstance().newDocumentBuilder()` to parse the XML input. It then retrieves the root element and processes the XML using `NodeList` and `Element`, which are part of the DOM API. This approach can be inefficient, especially if the XML data is large or if the application is performance-sensitive.  I also notice that the `importCard` method uses `Utils.xmlNodeToString(cardElement)`, which suggests that the XML data is being converted to a string and then stored or processed further. This could lead to additional overhead if the data is large.  Given that the code uses `DocumentBuilder` and `DocumentBuilderFactory` to parse XML into a DOM tree, it aligns with the scenario described for the `InefficientDataFormatAndParser` issue. The use of DOM parsing here is likely causing performance issues, and replacing it with a streaming parser like `XmlPullParser` or `SAXParser` would be more efficient.  In summary, the `ExportHelper` class uses inefficient XML parsing methods that can slow down the application. It would benefit from switching to a more efficient parser to address the `InefficientDataFormatAndParser` issue.   Exists

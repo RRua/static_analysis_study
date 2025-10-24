@@ -1,0 +1,517 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+This file is part of leafdigital kanjirecog.
+
+kanjirecog is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+kanjirecog is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with kanjirecog.  If not, see <http://www.gnu.org/licenses/>.
+
+Copyright 2011 Samuel Marshall.
+*/
+package com.leafdigital.kanji.android;
+
+import java.io.*;
+import java.util.LinkedList;
+
+import android.app.*;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.*;
+import android.view.View.OnClickListener;
+import android.widget.*;
+
+import com.leafdigital.kanji.*;
+import com.leafdigital.kanji.KanjiInfo.MatchAlgorithm;
+import com.leafdigital.kanji.android.KanjiDrawing.DrawnStroke;
+
+import static com.leafdigital.kanji.android.TopResultsActivity.*;
+
+public class PickKanjiActivity extends KanjiActivity
+{
+	private KanjiDrawing drawing;
+
+	/**
+	 * Selected kanji in result (if any).
+	 */
+	public final static String EXTRA_KANJI = "kanji";
+
+	/**
+	 * Current result stage in intent.
+	 */
+	public final static String EXTRA_STAGE = "stage";
+
+	private final static int STAGE_EXACT = 1, STAGE_FUZZY = 2,
+		STAGE_MOREFUZZY = 3, STAGE_PLUSMINUS1 = 4,
+		STAGE_MOREPLUSMINUS1 = 5, STAGE_EVENMOREPLUSMINUS1 = 6;
+
+	/** Called when the activity is first created. */
+	@Override
+	public void onCreate(Bundle savedInstanceState)
+	{
+		super.onCreate(savedInstanceState);
+		requestWindowFeature(Window.FEATURE_NO_TITLE);
+		setContentView(R.layout.pickkanji);
+
+		// Make sure the list gets loaded
+		new LoadThread();
+
+		LinearLayout layout = (LinearLayout)findViewById(R.id.drawcontainer);
+    drawing = new KanjiDrawing(this);
+    layout.addView(drawing);
+
+		TextView strokesText = (TextView)findViewById(R.id.strokes);
+    final int normalRgb = strokesText.getTextColors().getDefaultColor();
+
+    drawing.setListener(new KanjiDrawing.Listener()
+		{
+			@Override
+			public void strokes(DrawnStroke[] strokes)
+			{
+				findViewById(R.id.undo).setEnabled(strokes.length > 0);
+				findViewById(R.id.clear).setEnabled(strokes.length > 0);
+
+				boolean gotList;
+				synchronized(listSynch)
+				{
+					gotList = list != null;
+				}
+				findViewById(R.id.done).setEnabled(strokes.length > 0 && gotList);
+
+				TextView strokesText = (TextView)findViewById(R.id.strokes);
+				strokesText.setText(strokes.length + "");
+				if(strokes.length == KanjiDrawing.MAX_STROKES)
+				{
+					strokesText.setTextColor(Color.RED);
+				}
+				else
+				{
+					strokesText.setTextColor(normalRgb);
+				}
+			}
+		});
+
+    findViewById(R.id.undo).setOnClickListener(new OnClickListener()
+		{
+			@Override
+			public void onClick(View v)
+			{
+				drawing.undo();
+			}
+		});
+    findViewById(R.id.clear).setOnClickListener(new OnClickListener()
+		{
+			@Override
+			public void onClick(View v)
+			{
+				drawing.clear();
+			}
+		});
+
+    findViewById(R.id.done).setOnClickListener(new OnClickListener()
+		{
+			@Override
+			public void onClick(View v)
+			{
+				new MatchThread(PickKanjiActivity.this, drawing.getStrokes(),
+					MatchAlgorithm.STRICT, R.string.waitexact,
+					drawing.getStrokes().length == 1 ? R.string.pickexact1 : R.string.pickexact,
+					R.string.fuzzy, STAGE_EXACT, false, new String[0]);
+			}
+		});
+	}
+
+	@Override
+	public void finish()
+	{
+		// This is not strictly needed, but causes it to free memory
+		drawing.clear();
+		super.finish();
+	}
+
+	/**
+	 * Called once the kanji list has been loaded so that it enables the button
+	 * if needed.
+	 */
+	private void loaded()
+	{
+		DrawnStroke[] strokes = drawing.getStrokes();
+		findViewById(R.id.done).setEnabled(strokes.length > 0);
+	}
+
+	static boolean tryMore(Activity activity, Intent lastIntent)
+	{
+		DrawnStroke[] strokes = DrawnStroke.loadFromIntent(lastIntent);
+
+		Intent intent;
+		switch(lastIntent.getIntExtra(EXTRA_STAGE, 0))
+		{
+		case STAGE_EXACT:
+			// Work out which results we already showed
+			String[] alreadyShown = lastIntent.getStringArrayExtra(EXTRA_MATCHES);
+			if(alreadyShown.length > TopResultsActivity.TOP_COUNT)
+			{
+				String[] actuallyShown = new String[TopResultsActivity.TOP_COUNT];
+				System.arraycopy(alreadyShown, 0, actuallyShown, 0,
+					TopResultsActivity.TOP_COUNT);
+				alreadyShown = actuallyShown;
+			}
+
+			// Do fuzzy results, excluding those already-shown ones
+			new MatchThread(activity, strokes, MatchAlgorithm.FUZZY, R.string.waitfuzzy,
+				strokes.length == 1 ? R.string.pickfuzzy1 : R.string.pickfuzzy,
+				R.string.more, STAGE_FUZZY, true, alreadyShown);
+			return true;
+
+		case STAGE_FUZZY:
+			// Show next results
+			intent = new Intent(lastIntent);
+			intent.putExtra(EXTRA_STARTFROM, TopResultsActivity.MORE_COUNT);
+			intent.putExtra(EXTRA_OTHERLABEL, R.string.plusminus1);
+			intent.putExtra(EXTRA_STAGE, STAGE_MOREFUZZY);
+			activity.startActivityForResult(intent, 0);
+			return true;
+
+		case STAGE_MOREFUZZY:
+			// Obtain +/- 1 results
+			new MatchThread(activity, strokes, MatchAlgorithm.FUZZY_1OUT, R.string.waitfuzzy,
+				strokes.length == 1 ? R.string.pickfuzzy1pm1 : R.string.pickfuzzypm1,
+				R.string.more, STAGE_PLUSMINUS1, true, new String[0]);
+			return true;
+
+		case STAGE_PLUSMINUS1:
+			intent = new Intent(lastIntent);
+			intent.putExtra(EXTRA_STARTFROM, TopResultsActivity.MORE_COUNT);
+			intent.putExtra(EXTRA_OTHERLABEL, R.string.more);
+			intent.putExtra(EXTRA_STAGE, STAGE_MOREPLUSMINUS1);
+			activity.startActivityForResult(intent, 0);
+			return true;
+
+		case STAGE_MOREPLUSMINUS1:
+			intent = new Intent(lastIntent);
+			intent.putExtra(EXTRA_STARTFROM, TopResultsActivity.MORE_COUNT * 2);
+			intent.putExtra(EXTRA_OTHERLABEL, R.string.giveup);
+			intent.putExtra(EXTRA_STAGE, STAGE_EVENMOREPLUSMINUS1);
+			activity.startActivityForResult(intent, 0);
+			return true;
+
+		case STAGE_EVENMOREPLUSMINUS1:
+			// Nope, give up
+			break;
+		}
+		return false;
+	}
+
+	@Override
+	protected void onActivityResult(int requestCode, int resultCode, Intent data)
+	{
+		if(checkQuit(data))
+		{
+			return;
+		}
+		if(resultCode != RESULT_OK || data == null)
+		{
+			return;
+		}
+
+		// If a kanji was selected return it (doesn't matter which activity it
+		// came from)
+		String kanji = data.getStringExtra(EXTRA_KANJI);
+		if(kanji != null && kanji.length() > 0)
+		{
+			setResult(RESULT_OK, data);
+			finish();
+			return;
+		}
+	}
+
+	private static KanjiList list;
+	private static boolean listLoading;
+	private static LinkedList<PickKanjiActivity> waitingActivities =
+		new LinkedList<PickKanjiActivity>();
+	private static Object listSynch = new Object();
+
+	/**
+	 * Thread that loads the kanji list in the background.
+	 */
+	private class LoadThread extends Thread
+	{
+		private LoadThread()
+		{
+			setPriority(MIN_PRIORITY);
+			// Start loading the kanji list but only if it wasn't loaded already
+			synchronized(listSynch)
+			{
+				if(list==null)
+				{
+					waitingActivities.add(PickKanjiActivity.this);
+					if (!listLoading)
+					{
+						listLoading = true;
+						start();
+					}
+				}
+			}
+		}
+
+		@Override
+		public void run()
+		{
+			try
+			{
+				long start = System.currentTimeMillis();
+				Log.d(PickKanjiActivity.class.getName(),
+					"Kanji drawing dictionary loading");
+				InputStream input = new MultiAssetInputStream(getAssets(),
+					new String[] { "strokes-20100823.xml.1", "strokes-20100823.xml.2" });
+				KanjiList loaded = new KanjiList(input);
+				synchronized(listSynch)
+				{
+					list = loaded;
+					for(PickKanjiActivity listening : waitingActivities)
+					{
+						final PickKanjiActivity current = listening;
+						runOnUiThread(new Runnable()
+						{
+							@Override
+							public void run()
+							{
+								current.loaded();
+							}
+						});
+					}
+					waitingActivities = null;
+				}
+				long time = System.currentTimeMillis() - start;
+				Log.d(PickKanjiActivity.class.getName(),
+					"Kanji drawing dictionary loaded (" + time + "ms)");
+			}
+			catch(IOException e)
+			{
+				Log.e(PickKanjiActivity.class.getName(), "Error loading dictionary", e);
+			}
+			finally
+			{
+				synchronized(listSynch)
+				{
+					listLoading = false;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Do the match on another thread.
+	 */
+	static class MatchThread extends Thread
+	{
+		private KanjiInfo info;
+		private ProgressDialog dialog;
+		private MatchAlgorithm algo;
+		private Intent intent;
+		private KanjiList.Progress progress;
+		private Activity activity;
+
+		/**
+		 * @param owner Owning activity
+		 * @param algo Algorithm to use to do match
+		 * @param waitString String (R.string) to display in wait dialog
+		 * @param labelString String to use for activity label
+		 * @param otherString String to use for 'nope not that' button
+		 * @param stageCode Code to use for activity result
+		 * @param showMore Show more kanji (smaller grid)
+		 * @param alreadyShown Array of kanji that were already shown so don't
+		 *   show them again
+		 */
+		MatchThread(Activity owner, DrawnStroke[] strokes, MatchAlgorithm algo,
+			int waitString, int labelString, int otherString, int stageCode,
+			boolean showMore, String[] alreadyShown)
+		{
+			this.activity = owner;
+			dialog = new ProgressDialog(activity);
+			dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+			dialog.setMessage(activity.getString(waitString));
+			dialog.setCancelable(false);
+			dialog.show();
+			progress = new KanjiList.Progress()
+			{
+				@Override
+				public void progress(final int done, final int max)
+				{
+					activity.runOnUiThread(new Runnable()
+					{
+						@Override
+						public void run()
+						{
+							if(done == 0)
+							{
+								dialog.setMax(max);
+							}
+							dialog.setProgress(done);
+						}
+					});
+				}
+			};
+			this.algo = algo;
+
+			// Build info
+			info = getKanjiInfo(strokes);
+
+			// Build intent
+			intent = new Intent(activity, TopResultsActivity.class);
+			intent.putExtra(EXTRA_LABEL, labelString);
+			intent.putExtra(EXTRA_OTHERLABEL, otherString);
+			intent.putExtra(EXTRA_SHOWMORE, showMore);
+			intent.putExtra(EXTRA_ALREADYSHOWN, alreadyShown);
+			intent.putExtra(EXTRA_STAGE, stageCode);
+			intent.putExtra(EXTRA_ALGO, algo.toString());
+			DrawnStroke.saveToIntent(intent, strokes);
+
+			start();
+		}
+
+		public void run()
+		{
+			boolean closedDialog = false;
+			try
+			{
+				final KanjiMatch[] matches = list.getTopMatches(info, algo, progress);
+				activity.runOnUiThread(new Runnable()
+				{
+					@Override
+					public void run()
+					{
+						dialog.dismiss();
+						String[] chars = new String[matches.length];
+						for(int i=0; i<matches.length; i++)
+						{
+							chars[i] = matches[i].getKanji().getKanji();
+						}
+						intent.putExtra(EXTRA_MATCHES, chars);
+						activity.startActivityForResult(intent, 0);
+					}
+				});
+			}
+			finally
+			{
+				if(!closedDialog)
+				{
+					activity.runOnUiThread(new Runnable()
+					{
+						@Override
+						public void run()
+						{
+							dialog.dismiss();
+						}
+					});
+				}
+			}
+		}
+	}
+
+	/**
+	 * Converts from drawn strokes to the KanjiInfo object that
+	 * com.leafdigital.kanji classes expect.
+	 * @param strokes Strokes
+	 * @return Equivalent KanjiInfo object
+	 */
+	static KanjiInfo getKanjiInfo(DrawnStroke[] strokes)
+	{
+		KanjiInfo info = new KanjiInfo("?");
+		for(DrawnStroke stroke : strokes)
+		{
+			InputStroke inputStroke = new InputStroke(
+				stroke.getStartX(), stroke.getStartY(),
+				stroke.getEndX(), stroke.getEndY());
+			info.addStroke(inputStroke);
+		}
+		info.finish();
+		return info;
+	}
+}
+
+
+    Identify any of these issues:
+    WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout; if an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+InternalGetterSetter: On Android, fields should be accessed directly within a class to increase performance. The usage of an internal getter or a setter con- verts into a virtual invoke, which makes the operation three times slower than a direct access . NOTE: As of Android 2.3 (Gingerbread), this optimization is performed automatically by Dalvik, so there is no need to change your code; this is only relevant if you are targeting older versions of Android.
+MemberIgnoringMethod: on Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it; this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class; In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler; Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+BLOBClass 
+Longmethod 
+ComplexClass 
+InternalGetterSetter 
+MemberIgnoringMethod 
+NoLowMemoryResolver 
+LeakingInnerClass 
+UnclosedCloseable 
+LeakingThread 
+LeakingHandler 
+HeavyAsyncTask 
+InvalidatewithoutRect 
+UnsupportedHardwareAcceleration 
+CollectionOfViews 
+CollectionOfBitmaps 
+NestedWeight 
+ConfigChanges 
+DroppedData

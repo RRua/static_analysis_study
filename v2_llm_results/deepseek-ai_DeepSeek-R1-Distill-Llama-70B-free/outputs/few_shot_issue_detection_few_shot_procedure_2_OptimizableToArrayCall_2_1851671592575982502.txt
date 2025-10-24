@@ -1,0 +1,284 @@
+
+    Given the following performance issue:
+    OptimizableToArrayCall
+    Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[foos.size()]);
+
+
+
+Expected fix:
+
+
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[0]);
+
+
+Example 2:
+List<String> names = getNames();
+String[] nameArray = names.toArray(new String[names.size()]);
+
+
+
+Expected fix:
+
+
+
+List<String> names = getNames();
+String[] nameArray = names.toArray(new String);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.android.diaguard.helpers;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.Resources;
+import android.preference.PreferenceManager;
+
+import com.android.diaguard.MainActivity;
+import com.android.diaguard.R;
+import com.android.diaguard.database.Event;
+import com.android.diaguard.preferences.CategoryPreference;
+import com.android.diaguard.preferences.FactorPreference;
+
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.List;
+
+/**
+ * Created by Filip on 04.11.13.
+ */
+
+/**
+ * Parameters are of Default Value
+ * Return Values are of Custom Value
+ */
+public class PreferenceHelper {
+
+    private Context context;
+    private SharedPreferences sharedPreferences;
+
+    public PreferenceHelper(Context context) {
+        this.context = context;
+        this.sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
+    }
+
+    // GENERAL
+
+    public MainActivity.FragmentType getStartFragment() {
+        int startFragment = Integer.parseInt(sharedPreferences.getString("start_fragment", "0"));
+        switch(startFragment) {
+            case 0: return MainActivity.FragmentType.Home;
+            case 1: return MainActivity.FragmentType.Timeline;
+            case 2: return MainActivity.FragmentType.Log;
+            default: return MainActivity.FragmentType.Home;
+        }
+    }
+
+    public boolean validateEventValue(Event.Category category, float value) {
+        int resourceIdExtrema = context.getResources().getIdentifier(category.name().toLowerCase() +
+                "_extrema", "array", context.getPackageName());
+
+        if(resourceIdExtrema == 0)
+            throw new Resources.NotFoundException("Resource \"category_extrema\" not found: IntArray with event value extrema");
+
+        int[] extrema = context.getResources().getIntArray(resourceIdExtrema);
+
+        if(extrema.length != 2)
+            throw new IllegalStateException("IntArray with event value extrema has to contain two values");
+
+        return value > extrema[0] && value < extrema[1];
+    }
+
+    // DATES
+
+    public SimpleDateFormat getDateAndTimeFormat() {
+        return new SimpleDateFormat(getDateFormat().toPattern() + " " + getTimeFormat().toPattern());
+    }
+
+    public SimpleDateFormat getDateFormat() {
+        String dateString = sharedPreferences.getString("dateformat",
+                context.getResources().getString(R.string.dateformat_default));
+
+        dateString = dateString.replace("YYYY", "yyyy");
+        dateString = dateString.replace("mm", "MM");
+        dateString = dateString.replace("DD", "dd");
+
+        return new SimpleDateFormat(dateString);
+    }
+
+    public SimpleDateFormat getTimeFormat() {
+        return new SimpleDateFormat("HH:mm");
+    }
+
+    // BLOOD SUGAR
+
+    public float getTargetValue() {
+        return Float.valueOf(sharedPreferences.getString("target",
+                context.getString(R.string.pref_therapy_targets_target_default)));
+    }
+
+    public boolean limitsAreHighlighted() {
+        return sharedPreferences.getBoolean("targets_highlight", true);
+    }
+
+    public float getLimitHyperglycemia() {
+        return Float.valueOf(sharedPreferences.getString("hyperclycemia",
+                context.getString(R.string.pref_therapy_targets_hyperclycemia_default)));
+    }
+
+    public float getLimitHypoglycemia() {
+        return Float.valueOf(sharedPreferences.getString("hypoclycemia",
+                context.getString(R.string.pref_therapy_targets_hypoclycemia_default)));
+    }
+
+    public float getCorrectionValue() {
+        return Float.parseFloat(sharedPreferences.getString("correction_value", "40"));
+    }
+
+    // TODO: Localization
+    public DecimalFormat getDecimalFormat(Event.Category category) {
+        DecimalFormatSymbols symbols = new DecimalFormatSymbols();
+        symbols.setDecimalSeparator('.');
+
+        String formatString = "#0";
+        switch (category) {
+            case Bolus:
+            case HbA1c:
+            case Weight:
+                formatString = "#0.#";
+            default:
+                float unitValue = getUnitValue(category);
+                if(unitValue != 1)
+                    formatString = "#0.#";
+        }
+
+        DecimalFormat format = new DecimalFormat(formatString);
+        format.setDecimalFormatSymbols(symbols);
+        return format;
+    }
+
+    // CATEGORIES
+
+    public String getCategoryName(Event.Category category) {
+        int position = Event.Category.valueOf(category.name()).ordinal();
+        String[] categories = context.getResources().getStringArray(R.array.categories);
+        return categories[position];
+    }
+
+    // UNITS
+
+    public String[] getUnitsNames(Event.Category category) {
+        String categoryName = category.name().toLowerCase();
+        int resourceIdUnits = context.getResources().getIdentifier(categoryName +
+                "_units", "array", context.getPackageName());
+        return context.getResources().getStringArray(resourceIdUnits);
+    }
+
+    public String getUnitName(Event.Category category) {
+        String sharedPref = sharedPreferences.
+                getString("unit_" + category.name().toLowerCase(), "1");
+        return getUnitsNames(category)[Arrays.asList(getUnitsValues(category)).indexOf(sharedPref)];
+    }
+
+    public String[] getUnitsAcronyms(Event.Category category) {
+        String categoryName = category.name().toLowerCase();
+        int resourceIdUnits = context.getResources().getIdentifier(categoryName +
+                "_units_acronyms", "array", context.getPackageName());
+        if(resourceIdUnits == 0)
+            return null;
+        else
+            return context.getResources().getStringArray(resourceIdUnits);
+    }
+
+    public String getUnitAcronym(Event.Category category) {
+        String[] acronyms = getUnitsAcronyms(category);
+        if(acronyms == null)
+            return getUnitName(category);
+        else {
+            String sharedPref = sharedPreferences.
+                    getString("unit_" + category.name().toLowerCase(), "1");
+            int indexOfAcronym = Arrays.asList(getUnitsValues(category)).indexOf(sharedPref);
+            if(indexOfAcronym < acronyms.length) {
+                return acronyms[indexOfAcronym];
+            }
+            else {
+                return getUnitName(category);
+            }
+        }
+    }
+
+    public String[] getUnitsValues(Event.Category category) {
+        String categoryName = category.name().toLowerCase();
+        int resourceIdUnits = context.getResources().getIdentifier(categoryName +
+                "_units_values", "array", context.getPackageName());
+        return context.getResources().getStringArray(resourceIdUnits);
+    }
+
+    public float getUnitValue(Event.Category category) {
+        String sharedPref = sharedPreferences.
+                getString("unit_" + category.name().toLowerCase(), "1");
+        String value = getUnitsValues(category)[Arrays.asList(getUnitsValues(category)).indexOf(sharedPref)];
+        return Float.valueOf(value);
+    }
+
+    public float formatCustomToDefaultUnit(Event.Category category, float value) {
+        return value / getUnitValue(category);
+    }
+
+    public float formatDefaultToCustomUnit(Event.Category category, float value) {
+        return value * getUnitValue(category);
+    }
+
+    // FACTORS
+
+    public enum Daytime {
+        Morning,
+        Noon,
+        Evening,
+        Night
+    }
+
+    public Daytime getCurrentDaytime() {
+        Calendar now = Calendar.getInstance();
+        int hour = now.get(Calendar.HOUR_OF_DAY);
+
+        if(hour >= 4 && hour < 10)
+            return Daytime.Morning;
+        else if(hour >= 10 && hour < 16)
+            return Daytime.Noon;
+        else if(hour >= 16 && hour < 22)
+            return Daytime.Evening;
+        else
+            return Daytime.Night;
+    }
+
+    public float getFactorValue(Daytime daytime) {
+        return sharedPreferences.getFloat(FactorPreference.FACTOR + daytime.toString(), 0);
+    }
+
+    // CATEGORIES
+
+    public boolean isCategoryActive(Event.Category category) {
+        return sharedPreferences.getBoolean(category.name() + CategoryPreference.ACTIVE, true);
+    }
+
+    public Event.Category[] getActiveCategories() {
+        List<Event.Category> activeCategories = new ArrayList<Event.Category>();
+
+        for(int item = 0; item < Event.Category.values().length; item++)
+            if(isCategoryActive(Event.Category.values()[item]))
+                activeCategories.add(Event.Category.values()[item]);
+
+        return activeCategories.toArray(new Event.Category[activeCategories.size()]);
+    }
+}
+
+Alright, let's tackle this problem. So, the user is asking about a performance issue in some Android code related to the `toArray()` method in collections. The specific issue is called "OptimizableToArrayCall," which suggests that using `toArray(new Foo[0])` is more efficient than using `toArray(new Foo[foos.size()])` or similar.  First, I need to understand why this is the case. From what I remember, when you call `toArray()` with an array of a specific size, the JVM can optimize the memory allocation if the array size is zero. If you specify a size, especially one that's not zero, the collection might have to resize the array internally, which can lead to unnecessary copying and thus impact performance.  Looking at the examples provided:  In Example 1, the original code uses `new Foo[foos.size()]`, and the fix changes it to `new Foo[0]`. Similarly, in Example 2, the original code uses `new String[names.size()]`, and the fix simplifies it to `new String[0]` or even just `new String[] {}` or `new String[0]`.  Now, the user provided a Java class, `PreferenceHelper`, and wants to know if this performance issue exists in that code. My task is to analyze the code and determine if there are any instances where `toArray()` is called with a non-zero sized array.  I'll go through the code step by step. The class has several methods, but I'm particularly interested in any calls to `toArray()`. Let's see:  1. The method `getActiveCategories()` is of interest. It creates a list of active categories and then converts it to an array using `toArray(new Event.Category[activeCategories.size()])`.  This looks exactly like the issue described. Instead of using an array of size zero, it's using the size of the list. According to the examples, this should be optimized to use `new Event.Category[0]`.  I don't see any other `toArray()` calls in the provided code. So, the performance issue exists in this method.  Therefore, the answer should be "Exists" because there's at least one instance where `toArray()` is called with a non-zero array size, which can be optimized.   The code contains a call to `toArray()` with a non-zero array size in the `getActiveCategories()` method, which can be optimized by using an array of size zero.   Answer: Exists

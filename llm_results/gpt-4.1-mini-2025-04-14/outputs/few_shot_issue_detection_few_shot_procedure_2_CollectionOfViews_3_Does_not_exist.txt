@@ -1,0 +1,1035 @@
+
+    Given the following performance issue:
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Expected fix:
+
+
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ *   Graph89 - Emulator for Android
+ *  
+ *	 Copyright (C) 2012-2013  Dritan Hashorva
+ *
+ *   This program is free software: you can redistribute it and/or modify
+ *   it under the terms of the GNU General Public License as published by
+ *   the Free Software Foundation, either version 3 of the License, or
+ *   (at your option) any later version.
+ *
+ *   This program is distributed in the hope that it will be useful,
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *   GNU General Public License for more details.
+
+ *   You should have received a copy of the GNU General Public License
+ *   along with this program.  If not, see <http://www.gnu.org/licenses/>
+ */
+
+package com.graph89.emulationcore;
+
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutput;
+import java.io.ObjectOutputStream;
+import java.io.OutputStream;
+import java.io.Serializable;
+import java.io.StreamCorruptedException;
+import java.text.DateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.List;
+
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.app.ProgressDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.os.Bundle;
+import android.os.Message;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.View.OnClickListener;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
+import android.widget.CompoundButton.OnCheckedChangeListener;
+import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ListView;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import com.Bisha.TI89EmuDonation.R;
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+import com.graph89.common.CalculatorInstance;
+import com.graph89.common.CalculatorInstanceHelper;
+import com.graph89.common.Directories;
+import com.graph89.common.ProgressDialogControl;
+import com.graph89.common.Util;
+import com.graph89.common.ZipHelper;
+import com.graph89.controls.ControlBar;
+
+public class BackupManager extends Graph89ActivityBase
+{
+	public static final int					HANDLER_SHOWPROGRESSDIALOG		= Graph89ActivityBase.MAX_HANDLER_ID + 1;
+	public static final int					HANDLER_UPDATEPROGRESSDIALOG	= Graph89ActivityBase.MAX_HANDLER_ID + 2;
+	public static final int					HANDLER_HIDEPROGRESSDIALOG		= Graph89ActivityBase.MAX_HANDLER_ID + 3;
+	public static final int					HANDLER_REFRESHUI				= Graph89ActivityBase.MAX_HANDLER_ID + 4;
+
+	public static final String				BACKUP_EXTENSION				= ".g89.bak";
+
+	private ControlBar						mControlBar						= null;
+	private ListView						mBackupList						= null;
+	private TextView						mNoBackupsTextView				= null;
+	private Button							mAddBackup						= null;
+	private List<Backup>					mBackups						= null;
+	private List<SelectedInstance>			mSelectedInstances				= null;
+	private String							mBackupDirectory				= null;
+	private String							mRestoreDirectory				= null;
+	private String 							mInstanceDirectory				= null;
+
+	private AlertDialog						mAddEditdialog					= null;
+	private static CalculatorInstanceHelper	mCalculatorInstances			= null;
+
+	public static ProgressDialogControl		ProgressDialogObj				= new ProgressDialogControl();
+	private IncomingHandler					mHandler						= new IncomingHandler(this);
+
+	@Override
+	public void onCreate(Bundle savedInstanceState)
+	{
+		super.onCreate(savedInstanceState);
+		setContentView(R.layout.backup_manager_main);
+		this.setRequestedOrientation(EmulatorActivity.Orientation);
+
+		mBackupDirectory = Directories.getBackupDirectory(this);
+		mRestoreDirectory = Directories.getRestoreDirectory(this);
+		mInstanceDirectory = Directories.getInstanceDirectory(this);
+
+		mCalculatorInstances = new CalculatorInstanceHelper(this);
+
+		mControlBar = new ControlBar(this);
+		mControlBar.HideCalculatorTypeSpinner();
+
+		mBackupList = (ListView) this.findViewById(R.id.backup_manager_backup_list);
+		mBackupList.setClickable(true);
+
+		mBackupList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+			public void onItemClick(AdapterView<?> parent, View v, int position, long id)
+			{
+				try
+				{
+					RestoreBackup(position);
+				}
+				catch (StreamCorruptedException e)
+				{
+				}
+				catch (IOException e)
+				{
+				}
+				catch (ClassNotFoundException e)
+				{
+				}
+			}
+		});
+
+		mBackupList.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+
+			@Override
+			public boolean onItemLongClick(AdapterView<?> arg0, View arg1, int position, long id)
+			{
+				AddBackup(position);
+				return true;
+			}
+		});
+
+		mNoBackupsTextView = (TextView) this.findViewById(R.id.backup_manager_nobackups_textview);
+
+		mAddBackup = (Button) this.findViewById(R.id.backup_manager_backup_button);
+
+		mAddBackup.setOnClickListener(new OnClickListener() {
+			@Override
+			public void onClick(View v)
+			{
+				AddBackup(-1);
+			}
+		});
+	}
+
+	@Override
+	protected void onResume()
+	{
+		super.onResume();
+
+		RefreshUI();
+	}
+
+	@Override
+	protected void onPause()
+	{
+		super.onPause();
+	}
+
+	private void RefreshUI()
+	{
+		try
+		{
+			getBackups();
+
+			mAddBackup.setEnabled(mCalculatorInstances.size() > 0);
+
+			if (mBackups.size() > 0)
+			{
+				mBackupList.setVisibility(View.VISIBLE);
+				mNoBackupsTextView.setVisibility(View.GONE);
+
+				PopulateBackupList();
+			}
+			else
+			{
+				mBackupList.setVisibility(View.GONE);
+				mNoBackupsTextView.setVisibility(View.VISIBLE);
+			}
+		}
+		catch (StreamCorruptedException e)
+		{
+		}
+		catch (IOException e)
+		{
+		}
+		catch (ClassNotFoundException e)
+		{
+		}
+	}
+
+	private void getBackups() throws StreamCorruptedException, IOException, ClassNotFoundException
+	{
+		mBackups = new ArrayList<Backup>();
+
+		File backupDir = new File(mBackupDirectory);
+
+		File[] files = backupDir.listFiles();
+
+		if (files == null) return;
+		
+		for (int i = 0; i < files.length; ++i)
+		{
+			File f = files[i];
+
+			if (!f.isFile()) continue;
+
+			if (f.getName().endsWith(BACKUP_EXTENSION))
+			{
+				Backup backup = getBackupFromFile(f);
+				backup.BackupData = null;
+				mBackups.add(backup);
+			}
+		}
+
+		Collections.sort(mBackups, new BackupDateComparator());
+	}
+
+	private void CreateNewBackup(String name) throws Exception
+	{
+		ProgressDialogObj.Message = "Backing up ...";
+		HandlerShowProgressDialog();
+
+		String backupFile = mBackupDirectory + Util.getTimestamp() + BACKUP_EXTENSION;
+
+		Util.CreateDirectory(mBackupDirectory);
+
+		Backup bk = new Backup();
+		bk.BackupDescription = name;
+		bk.BackupDate = new Date();
+		bk.ConfigJson = mCalculatorInstances.toJson();
+		bk.BackupData = ZipHelper.zipDir(mInstanceDirectory);
+
+		WriteBackupToFile(bk, backupFile);
+
+		HandlerHideProgressDialog();
+
+		HandlerRefreshUI();
+	}
+
+	private static void WriteBackupToFile(Backup bk, String filaname) throws IOException
+	{
+		OutputStream file = new FileOutputStream(filaname);
+		OutputStream buffer = new BufferedOutputStream(file);
+		ObjectOutput output = new ObjectOutputStream(buffer);
+		try
+		{
+			output.writeObject(bk);
+		}
+		finally
+		{
+			output.close();
+		}
+	}
+
+	private static Backup getBackupFromFile(File f) throws StreamCorruptedException, IOException, ClassNotFoundException
+	{
+		FileInputStream fis = new FileInputStream(f);
+		ObjectInputStream ois = new ObjectInputStream(fis);
+		Backup b = (Backup) ois.readObject();
+		b.FileName = f.getAbsolutePath();
+		ois.close();
+		return b;
+	}
+
+	private void PopulateBackupList()
+	{
+		ArrayList<String> backupList = new ArrayList<String>();
+
+		for (int i = 0; i < mBackups.size(); ++i)
+		{
+			backupList.add(mBackups.get(i).BackupDescription);
+		}
+
+		ArrayAdapter<String> listAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, backupList);
+
+		mBackupList.setAdapter(listAdapter);
+	}
+
+	private void AddBackup(final int ID)
+	{
+		final View view = LayoutInflater.from(this).inflate(R.layout.backup_manager_add_backup, (ViewGroup) this.findViewById(R.id.backup_manager_add_backup_layout));
+		final EditText desciptionEditText = (EditText) view.findViewById(R.id.backup_manager_add_backup_title);
+		final ImageButton deleteIcon = (ImageButton) view.findViewById(R.id.backup_manager_add_backup_delete);
+
+		String windowTitle = null;
+
+		final boolean isEdit = ID >= 0;
+
+		if (isEdit)
+		{
+			deleteIcon.setVisibility(View.VISIBLE);
+			windowTitle = "Edit Backup";
+
+			String name = mBackups.get(ID).BackupDescription;
+			desciptionEditText.setText(name);
+			desciptionEditText.setSelection(name.length());
+
+			deleteIcon.setOnClickListener(new OnClickListener() {
+				@Override
+				public void onClick(View v)
+				{
+					DeleteBackup(ID);
+				}
+			});
+		}
+		else
+		{
+			deleteIcon.setVisibility(View.GONE);
+			windowTitle = "Add Backup";
+			String date = DateFormat.getDateTimeInstance().format(new Date());
+			desciptionEditText.setText(date);
+			desciptionEditText.setSelection(date.length());
+		}
+
+		final AlertDialog addEditdialog = new AlertDialog.Builder(this).setView(view).setTitle(windowTitle).setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, new Dialog.OnClickListener() {
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+				d.dismiss();
+			}
+		}).create();
+
+		addEditdialog.setOnShowListener(new DialogInterface.OnShowListener() {
+			@Override
+			public void onShow(DialogInterface dialog)
+			{
+				Button b = addEditdialog.getButton(AlertDialog.BUTTON_POSITIVE);
+				b.setOnClickListener(new View.OnClickListener() {
+					@Override
+					public void onClick(View view)
+					{
+						if (!isEdit)
+						{
+							new Thread(new Runnable() {
+
+								public void run()
+								{
+									try
+									{
+										CreateNewBackup(desciptionEditText.getText().toString().trim());
+									}
+									catch (Exception e)
+									{
+									}
+								}
+							}).start();
+
+							DismissAddEditDialog();
+						}
+						else
+						{
+							try
+							{
+								Backup b = mBackups.get(ID);
+								File backupFile = new File(b.FileName);
+								File backupFileTmp = new File(b.FileName + ".tmp");
+								b = getBackupFromFile(backupFile);
+								b.BackupDescription = desciptionEditText.getText().toString().trim();
+								backupFile.renameTo(backupFileTmp);
+								WriteBackupToFile(b, b.FileName);
+								backupFileTmp.delete();
+							}
+							catch (StreamCorruptedException e)
+							{
+							}
+							catch (IOException e)
+							{
+							}
+							catch (ClassNotFoundException e)
+							{
+							}
+
+							RefreshUI();
+							DismissAddEditDialog();
+						}
+					}
+				});
+			}
+		});
+
+		mAddEditdialog = addEditdialog;
+
+		addEditdialog.setCanceledOnTouchOutside(false);
+
+		addEditdialog.show();
+	}
+
+	private void RestoreBackup(final int ID) throws StreamCorruptedException, IOException, ClassNotFoundException
+	{
+		final View view = LayoutInflater.from(this).inflate(R.layout.backup_manager_restore_backup, (ViewGroup) this.findViewById(R.id.backup_manager_restore_backup_layout));
+		final ListView restoreList = (ListView) view.findViewById(R.id.backup_manager_restore_list);
+		final Spinner restoreType = (Spinner) view.findViewById(R.id.backup_manager_restore_type);
+
+		mSelectedInstances = new ArrayList<SelectedInstance>();
+
+		Backup b = mBackups.get(ID);
+		final Backup backupToRestore = getBackupFromFile(new File(b.FileName));
+
+		ArrayList<CalculatorInstance> instances = new ArrayList<CalculatorInstance>();
+
+		Gson gsonHelper = new Gson();
+		instances = gsonHelper.fromJson(backupToRestore.ConfigJson, new TypeToken<List<CalculatorInstance>>() {
+		}.getType());
+
+		for (int i = 0; i < instances.size(); ++i)
+		{
+			SelectedInstance sb = new SelectedInstance();
+			sb.Instance = (CalculatorInstance) instances.get(i);
+			sb.IsSelected = true;
+			mSelectedInstances.add(sb);
+		}
+
+		BackupListAdapter adapter = new BackupListAdapter(this, mSelectedInstances);
+		restoreList.setAdapter(adapter);
+
+		String windowTitle = "Restore Backup";
+
+		final AlertDialog addEditdialog = new AlertDialog.Builder(this).setView(view).setTitle(windowTitle).setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, new Dialog.OnClickListener() {
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+				d.dismiss();
+			}
+		}).create();
+
+		addEditdialog.setOnShowListener(new DialogInterface.OnShowListener() {
+			@Override
+			public void onShow(DialogInterface dialog)
+			{
+				Button b = addEditdialog.getButton(AlertDialog.BUTTON_POSITIVE);
+				b.setOnClickListener(new View.OnClickListener() {
+					@Override
+					public void onClick(View view)
+					{
+						new Thread(new Runnable() {
+
+							public void run()
+							{
+								try
+								{
+									RestoreBackup(backupToRestore, restoreType.getSelectedItem().toString());
+								}
+								catch (Exception e)
+								{
+								}
+							}
+						}).start();
+
+						addEditdialog.dismiss();
+					}
+				});
+			}
+		});
+
+		addEditdialog.setCanceledOnTouchOutside(false);
+
+		addEditdialog.show();
+	}
+
+	private void DismissAddEditDialog()
+	{
+		if (mAddEditdialog != null)
+		{
+			mAddEditdialog.dismiss();
+			mAddEditdialog = null;
+		}
+	}
+
+	private void DeleteBackup(final int ID)
+	{
+		AlertDialog alert = new AlertDialog.Builder(this).setTitle("Warning").setMessage("Are you sure you want to delete this backup?").setPositiveButton(android.R.string.ok, new Dialog.OnClickListener() {
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+				Backup b = mBackups.get(ID);
+				File f = new File(b.FileName);
+				f.delete();
+				HandlerRefreshUI();
+				DismissAddEditDialog();
+			}
+		}).setNegativeButton(android.R.string.cancel, null).create();
+		alert.show();
+	}
+
+	private void RestoreBackup(Backup backupToRestore, String restoreType) throws Exception
+	{
+		ProgressDialogObj.Message = "Restoring ...";
+		HandlerShowProgressDialog();
+
+		Util.deleteDirectory(new File(mRestoreDirectory));
+		Util.CreateDirectory(mRestoreDirectory);
+
+		ZipHelper.Unzip(mRestoreDirectory, backupToRestore.BackupData);
+
+		boolean isMerge = restoreType.startsWith("Merge");
+
+		ArrayList<IDNamePair> installedInstances = new ArrayList<IDNamePair>();
+		ArrayList<IDNamePair> intancesToInstall = new ArrayList<IDNamePair>();
+
+		for (int i = 0; i < mCalculatorInstances.size(); ++i)
+		{
+			IDNamePair pair = new IDNamePair();
+			pair.ID = mCalculatorInstances.GetByIndex(i).ID;
+			pair.Name = mCalculatorInstances.GetByIndex(i).Title;
+			pair.index = i;
+			installedInstances.add(pair);
+		}
+
+		for (int i = 0; i < mSelectedInstances.size(); ++i)
+		{
+			SelectedInstance si = mSelectedInstances.get(i);
+			if (si.IsSelected)
+			{
+				IDNamePair pair = new IDNamePair();
+				pair.ID = si.Instance.ID;
+				pair.Name = si.Instance.Title;
+				pair.index = i;
+				intancesToInstall.add(pair);
+			}
+		}
+
+		if (isMerge)
+		{
+			for (int i = 0; i < intancesToInstall.size(); ++i)
+			{
+				IDNamePair newInstance = intancesToInstall.get(i);
+
+				IDNamePair oldInstance = null;
+
+				for (int j = 0; j < installedInstances.size(); ++j)
+				{
+					IDNamePair c = installedInstances.get(j);
+
+					if (!c.matched && c.Name.equals(newInstance.Name))
+					{
+						oldInstance = c;
+						c.matched = true;
+						break;
+					}
+				}
+
+				if (oldInstance == null)
+				{
+					AddNewImage(mSelectedInstances.get(newInstance.index).Instance, backupToRestore);
+				}
+				else
+				{
+					OverwriteImage(mSelectedInstances.get(newInstance.index).Instance, mCalculatorInstances.GetByIndex(oldInstance.index), backupToRestore);
+				}
+			}
+		}
+		else
+		{
+			for (int i = 0; i < intancesToInstall.size(); ++i)
+			{
+				CalculatorInstance instance = mSelectedInstances.get(intancesToInstall.get(i).index).Instance;
+				AddNewImage(instance, backupToRestore);
+			}
+		}
+
+		HandlerHideProgressDialog();
+	}
+
+	private void OverwriteImage(CalculatorInstance backedupInstance, CalculatorInstance destinationInstance, Backup bk)
+	{
+		File imgFile = new File(backedupInstance.ImageFilePath);
+		File stateFile = new File(backedupInstance.StateFilePath);
+
+		File newImgFile = new File(mInstanceDirectory + destinationInstance.ID + "/" + imgFile.getName());
+		File newStateFile = new File(mInstanceDirectory + destinationInstance.ID + "/" + stateFile.getName());
+
+		File oldImgFile = new File(mRestoreDirectory + backedupInstance.ID + "/" + imgFile.getName());
+		File oldStateFile = new File(mRestoreDirectory + backedupInstance.ID + "/" + stateFile.getName());
+
+		backedupInstance.ImageFilePath = newImgFile.getAbsolutePath();
+		backedupInstance.StateFilePath = newStateFile.getAbsolutePath();
+
+		Util.deleteDirectory(newImgFile.getParentFile());
+		Util.CreateDirectory(newImgFile.getParentFile().getAbsolutePath());
+		Util.CreateDirectory(newStateFile.getParentFile().getAbsolutePath());
+
+		oldImgFile.renameTo(newImgFile);
+		oldStateFile.renameTo(newStateFile);
+
+		List<CalculatorInstance> installedInstances = mCalculatorInstances.GetInstances();
+
+		for (int i = 0; i < installedInstances.size(); ++i)
+		{
+			if (installedInstances.get(i).ID == destinationInstance.ID)
+			{
+				backedupInstance.ID = destinationInstance.ID;
+				installedInstances.set(i, backedupInstance);
+				break;
+			}
+		}
+
+		mCalculatorInstances.Save();
+	}
+
+	private void AddNewImage(CalculatorInstance backedupInstance, Backup bk)
+	{
+		int oldID = backedupInstance.ID;
+
+		mCalculatorInstances.Add(backedupInstance);
+
+		File imgFile = new File(backedupInstance.ImageFilePath);
+		File stateFile = new File(backedupInstance.StateFilePath);
+
+		File newImgFile = new File(mInstanceDirectory + backedupInstance.ID + "/" + imgFile.getName());
+		File newStateFile = new File(mInstanceDirectory + backedupInstance.ID + "/" + stateFile.getName());
+
+		File oldImgFile = new File(mRestoreDirectory + oldID + "/" + imgFile.getName());
+		File oldStateFile = new File(mRestoreDirectory + oldID + "/" + stateFile.getName());
+
+		backedupInstance.ImageFilePath = newImgFile.getAbsolutePath();
+		backedupInstance.StateFilePath = newStateFile.getAbsolutePath();
+
+		Util.deleteDirectory(newImgFile.getParentFile());
+		Util.CreateDirectory(newImgFile.getParentFile().getAbsolutePath());
+		Util.CreateDirectory(newStateFile.getParentFile().getAbsolutePath());
+
+		oldImgFile.renameTo(newImgFile);
+		oldStateFile.renameTo(newStateFile);
+
+		mCalculatorInstances.Save();
+	}
+
+	public void HandlerShowProgressDialog()
+	{
+		mHandler.sendEmptyMessage(BackupManager.HANDLER_SHOWPROGRESSDIALOG);
+	}
+
+	public void HandlerUpdateProgressDialog()
+	{
+		mHandler.sendEmptyMessage(BackupManager.HANDLER_UPDATEPROGRESSDIALOG);
+	}
+
+	public void HandlerHideProgressDialog()
+	{
+		mHandler.sendEmptyMessage(BackupManager.HANDLER_HIDEPROGRESSDIALOG);
+	}
+
+	public void HandlerRefreshUI()
+	{
+		mHandler.sendEmptyMessage(BackupManager.HANDLER_REFRESHUI);
+	}
+
+	private void ShowProgressDialog()
+	{
+		if (ProgressDialogObj.Dialog != null) ProgressDialogObj.Dialog.dismiss();
+
+		ProgressDialogObj.Dialog = new ProgressDialog(this);
+		ProgressDialogObj.Dialog.setMessage(ProgressDialogObj.Message);
+		ProgressDialogObj.Dialog.setCancelable(false);
+		ProgressDialogObj.Dialog.show();
+	}
+
+	private void UpdateProgressDialog()
+	{
+		if (ProgressDialogObj.Dialog == null) return;
+		ProgressDialogObj.Dialog.setMessage(ProgressDialogObj.Message);
+	}
+
+	private void HideProgressDialog()
+	{
+		if (ProgressDialogObj.Dialog == null) return;
+		ProgressDialogObj.Dialog.dismiss();
+		ProgressDialogObj.Dialog = null;
+		ProgressDialogObj.Message = "";
+	}
+
+	@Override
+	protected void handleMessage(Message msg)
+	{
+		super.handleMessage(msg);
+
+		switch (msg.what)
+		{
+			case BackupManager.HANDLER_SHOWPROGRESSDIALOG:
+				ShowProgressDialog();
+				break;
+			case BackupManager.HANDLER_UPDATEPROGRESSDIALOG:
+				UpdateProgressDialog();
+				break;
+			case BackupManager.HANDLER_HIDEPROGRESSDIALOG:
+				HideProgressDialog();
+				break;
+			case BackupManager.HANDLER_REFRESHUI:
+				RefreshUI();
+				break;
+		}
+	}
+
+	private class BackupListAdapter extends ArrayAdapter<SelectedInstance>
+	{
+		private List<SelectedInstance>	mObjects	= null;
+
+		public BackupListAdapter(Context context, List<SelectedInstance> objects)
+		{
+			super(context, R.layout.backup_list_item, android.R.id.text1, objects);
+			mObjects = objects;
+		}
+
+		@Override
+		public View getView(int position, View convertView, ViewGroup parent)
+		{
+			View row = null;
+
+			if (convertView == null)
+			{
+				LayoutInflater inflater = (LayoutInflater) getContext().getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+				row = inflater.inflate(R.layout.backup_list_item, parent, false);
+			}
+			else
+			{
+				row = convertView;
+			}
+
+			CheckBox select = (CheckBox) row.findViewById(R.id.backup_listitem_checkbox);
+			SelectedInstance object = mObjects.get(position);
+			select.setTag(position);
+
+			select.setChecked(object.IsSelected);
+
+			select.setOnCheckedChangeListener(new OnCheckedChangeListener() {
+				public void onCheckedChanged(CompoundButton buttonView, boolean isChecked)
+				{
+					int pos = (Integer) buttonView.getTag();
+					mSelectedInstances.get(pos).IsSelected = isChecked;
+				}
+			});
+
+			TextView textView = (TextView) row.findViewById(R.id.backup_listitem_instance);
+			// Set single line
+			textView.setSingleLine(true);
+
+			textView.setText(object.Instance.Title);
+
+			return row;
+		}
+	}
+}
+
+class IDNamePair
+{
+	public int		ID;
+	public String	Name;
+
+	public int		index			= 0;
+	public boolean	matched			= false;
+	public int		matchedWithID	= 0;
+}
+
+class SelectedInstance
+{
+	public CalculatorInstance	Instance;
+	public Boolean				IsSelected;
+}
+
+@SuppressWarnings("serial")
+class Backup implements Serializable
+{
+	public String	BackupDescription	= null;
+	public Date		BackupDate			= null;
+	public String	ConfigJson			= null;
+	public byte[]	BackupData			= null;
+
+	public String	FileName			= null;
+
+	public String	ReservedString		= null;
+	public int		ReservedInt			= 0;
+}
+
+class BackupDateComparator implements Comparator<Backup>
+{
+	@Override
+	public int compare(Backup o1, Backup o2)
+	{
+		return o2.BackupDate.compareTo(o1.BackupDate);
+	}
+}
+Does not exist
+    Given the following performance issue:
+    CollectionOfViews
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Expected fix:
+
+
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package aws.apps.usbDeviceEnumerator.ui.main;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListAdapter;
+import android.widget.ListView;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import aws.apps.usbDeviceEnumerator.R;
+import aws.apps.usbDeviceEnumerator.ui.common.DialogFactory;
+import aws.apps.usbDeviceEnumerator.ui.common.Navigation;
+import aws.apps.usbDeviceEnumerator.ui.dbupdate.DatabaseUpdater;
+import aws.apps.usbDeviceEnumerator.ui.debug.DebugActivity;
+import aws.apps.usbDeviceEnumerator.ui.main.list.UiUsbDevice;
+import aws.apps.usbDeviceEnumerator.ui.main.list.UsbDeviceListAdapter;
+import aws.apps.usbDeviceEnumerator.ui.main.list.UsbDeviceListDataMapper;
+import aws.apps.usbDeviceEnumerator.ui.main.tabs.TabController;
+import aws.apps.usbDeviceEnumerator.ui.main.tabs.TabViewHolder;
+import aws.apps.usbDeviceEnumerator.ui.progress.ProgressDialogControl;
+import aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.FragmentFactory;
+import aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.android.mapper.ApiConditionalResultMapper;
+import dagger.hilt.android.AndroidEntryPoint;
+import dev.alt236.usbdeviceenumerator.sysbususb.SysBusUsbManager;
+import uk.co.alt236.androidusbmanager.AndroidUsbManager;
+import uk.co.alt236.usbinfo.database.providers.DataProviderCompanyInfo;
+import uk.co.alt236.usbinfo.database.providers.DataProviderCompanyLogo;
+import uk.co.alt236.usbinfo.database.providers.DataProviderUsbInfo;
+import java.io.File;
+import javax.inject.Inject;
+
+@dagger.hilt.android.AndroidEntryPoint()
+@kotlin.Metadata(mv = {1, 9, 0}, k = 1, xi = 48, d1 = {"\u0000\u00a4\u0001\n\u0002\u0018\u0002\n\u0002\u0018\u0002\n\u0002\b\u0002\n\u0002\u0010\u000e\n\u0000\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0018\u0002\n\u0000\n\u0002\u0018\u0002\n\u0000\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0018\u0002\n\u0002\b\u0005\n\u0002\u0010\u0002\n\u0002\b\u0003\n\u0002\u0018\u0002\n\u0000\n\u0002\u0010\u000b\n\u0000\n\u0002\u0018\u0002\n\u0002\b\u0002\n\u0002\u0018\u0002\n\u0000\n\u0002\u0010\b\n\u0002\b\u0002\n\u0002\u0018\u0002\n\u0002\b\u0003\n\u0002\u0018\u0002\n\u0002\b\u0004\n\u0002\u0010$\n\u0000\n\u0002\u0018\u0002\n\u0000\b\u0007\u0018\u00002\u00020\u0001B\u0005\u00a2\u0006\u0002\u0010\u0002J\b\u00109\u001a\u00020:H\u0002J\b\u0010;\u001a\u00020 H\u0002J\u0012\u0010<\u001a\u00020:2\b\u0010=\u001a\u0004\u0018\u00010>H\u0016J\u0010\u0010?\u001a\u00020@2\u0006\u0010A\u001a\u00020BH\u0016J\u0018\u0010C\u001a\u00020:2\u0006\u0010D\u001a\u00020E2\u0006\u0010F\u001a\u00020GH\u0002J\u0010\u0010H\u001a\u00020@2\u0006\u0010I\u001a\u00020JH\u0016J\u0018\u0010K\u001a\u00020:2\u0006\u0010L\u001a\u00020\u00042\u0006\u0010M\u001a\u00020NH\u0002J\b\u0010O\u001a\u00020:H\u0002J\"\u0010P\u001a\u00020:2\u0006\u0010Q\u001a\u00020N2\u0010\u0010R\u001a\f\u0012\u0004\u0012\u00020\u0004\u0012\u0002\b\u00030SH\u0002J\u0014\u0010T\u001a\u00020U*\u00020E2\u0006\u0010F\u001a\u00020GH\u0002R\u000e\u0010\u0003\u001a\u00020\u0004X\u0082\u0004\u00a2\u0006\u0002\n\u0000R\u001e\u0010\u0005\u001a\u00020\u00068\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b\u0007\u0010\b\"\u0004\b\t\u0010\nR\u001e\u0010\u000b\u001a\u00020\f8\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b\r\u0010\u000e\"\u0004\b\u000f\u0010\u0010R\u001e\u0010\u0011\u001a\u00020\u00128\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b\u0013\u0010\u0014\"\u0004\b\u0015\u0010\u0016R\u001e\u0010\u0017\u001a\u00020\u00188\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b\u0019\u0010\u001a\"\u0004\b\u001b\u0010\u001cR\u0010\u0010\u001d\u001a\u0004\u0018\u00010\u001eX\u0082\u000e\u00a2\u0006\u0002\n\u0000R\u0010\u0010\u001f\u001a\u0004\u0018\u00010 X\u0082\u000e\u00a2\u0006\u0002\n\u0000R\u001e\u0010!\u001a\u00020\"8\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b#\u0010$\"\u0004\b%\u0010&R\u001e\u0010\'\u001a\u00020(8\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b)\u0010*\"\u0004\b+\u0010,R\u001e\u0010-\u001a\u00020.8\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b/\u00100\"\u0004\b1\u00102R\u001e\u00103\u001a\u0002048\u0006@\u0006X\u0087.\u00a2\u0006\u000e\n\u0000\u001a\u0004\b5\u00106\"\u0004\b7\u00108\u00a8\u0006V"}, d2 = {"Laws/apps/usbDeviceEnumerator/ui/main/MainActivity;", "Landroidx/appcompat/app/AppCompatActivity;", "()V", "TAG", "", "apiConditionalResultMapper", "Laws/apps/usbDeviceEnumerator/ui/usbinfo/fragments/android/mapper/ApiConditionalResultMapper;", "getApiConditionalResultMapper", "()Laws/apps/usbDeviceEnumerator/ui/usbinfo/fragments/android/mapper/ApiConditionalResultMapper;", "setApiConditionalResultMapper", "(Laws/apps/usbDeviceEnumerator/ui/usbinfo/fragments/android/mapper/ApiConditionalResultMapper;)V", "dbComp", "Luk/co/alt236/usbinfo/database/providers/DataProviderCompanyInfo;", "getDbComp", "()Luk/co/alt236/usbinfo/database/providers/DataProviderCompanyInfo;", "setDbComp", "(Luk/co/alt236/usbinfo/database/providers/DataProviderCompanyInfo;)V", "dbUsb", "Luk/co/alt236/usbinfo/database/providers/DataProviderUsbInfo;", "getDbUsb", "()Luk/co/alt236/usbinfo/database/providers/DataProviderUsbInfo;", "setDbUsb", "(Luk/co/alt236/usbinfo/database/providers/DataProviderUsbInfo;)V", "infoFragmentFactory", "Laws/apps/usbDeviceEnumerator/ui/usbinfo/fragments/FragmentFactory;", "getInfoFragmentFactory", "()Laws/apps/usbDeviceEnumerator/ui/usbinfo/fragments/FragmentFactory;", "setInfoFragmentFactory", "(Laws/apps/usbDeviceEnumerator/ui/usbinfo/fragments/FragmentFactory;)V", "navigation", "Laws/apps/usbDeviceEnumerator/ui/common/Navigation;", "tabController", "Laws/apps/usbDeviceEnumerator/ui/main/tabs/TabController;", "usbListDataMapper", "Laws/apps/usbDeviceEnumerator/ui/main/list/UsbDeviceListDataMapper;", "getUsbListDataMapper", "()Laws/apps/usbDeviceEnumerator/ui/main/list/UsbDeviceListDataMapper;", "setUsbListDataMapper", "(Laws/apps/usbDeviceEnumerator/ui/main/list/UsbDeviceListDataMapper;)V", "usbManagerAndroid", "Luk/co/alt236/androidusbmanager/AndroidUsbManager;", "getUsbManagerAndroid", "()Luk/co/alt236/androidusbmanager/AndroidUsbManager;", "setUsbManagerAndroid", "(Luk/co/alt236/androidusbmanager/AndroidUsbManager;)V", "usbManagerLinux", "Ldev/alt236/usbdeviceenumerator/sysbususb/SysBusUsbManager;", "getUsbManagerLinux", "()Ldev/alt236/usbdeviceenumerator/sysbususb/SysBusUsbManager;", "setUsbManagerLinux", "(Ldev/alt236/usbdeviceenumerator/sysbususb/SysBusUsbManager;)V", "zipComp", "Luk/co/alt236/usbinfo/database/providers/DataProviderCompanyLogo;", "getZipComp", "()Luk/co/alt236/usbinfo/database/providers/DataProviderCompanyLogo;", "setZipComp", "(Luk/co/alt236/usbinfo/database/providers/DataProviderCompanyLogo;)V", "checkIfDbPresent", "", "createTabController", "onCreate", "savedInstanceState", "Landroid/os/Bundle;", "onCreateOptionsMenu", "", "menu", "Landroid/view/Menu;", "onListItemClicked", "listView", "Landroid/widget/ListView;", "position", "", "onOptionsItemSelected", "item", "Landroid/view/MenuItem;", "onTabChanged", "tabId", "tabViewHolder", "Laws/apps/usbDeviceEnumerator/ui/main/tabs/TabViewHolder;", "refreshUsbDevices", "updateList", "holder", "map", "", "getDeviceAtPosition", "Laws/apps/usbDeviceEnumerator/ui/main/list/UiUsbDevice;", "app_debug"})
+public final class MainActivity extends androidx.appcompat.app.AppCompatActivity {
+    @org.jetbrains.annotations.NotNull()
+    private final java.lang.String TAG = null;
+    @javax.inject.Inject()
+    public dev.alt236.usbdeviceenumerator.sysbususb.SysBusUsbManager usbManagerLinux;
+    @javax.inject.Inject()
+    public uk.co.alt236.androidusbmanager.AndroidUsbManager usbManagerAndroid;
+    @javax.inject.Inject()
+    public uk.co.alt236.usbinfo.database.providers.DataProviderUsbInfo dbUsb;
+    @javax.inject.Inject()
+    public uk.co.alt236.usbinfo.database.providers.DataProviderCompanyInfo dbComp;
+    @javax.inject.Inject()
+    public uk.co.alt236.usbinfo.database.providers.DataProviderCompanyLogo zipComp;
+    @javax.inject.Inject()
+    public aws.apps.usbDeviceEnumerator.ui.main.list.UsbDeviceListDataMapper usbListDataMapper;
+    @javax.inject.Inject()
+    public aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.android.mapper.ApiConditionalResultMapper apiConditionalResultMapper;
+    @javax.inject.Inject()
+    public aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.FragmentFactory infoFragmentFactory;
+    @org.jetbrains.annotations.Nullable()
+    private aws.apps.usbDeviceEnumerator.ui.common.Navigation navigation;
+    @org.jetbrains.annotations.Nullable()
+    private aws.apps.usbDeviceEnumerator.ui.main.tabs.TabController tabController;
+    
+    public MainActivity() {
+        super();
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final dev.alt236.usbdeviceenumerator.sysbususb.SysBusUsbManager getUsbManagerLinux() {
+        return null;
+    }
+    
+    public final void setUsbManagerLinux(@org.jetbrains.annotations.NotNull()
+    dev.alt236.usbdeviceenumerator.sysbususb.SysBusUsbManager p0) {
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final uk.co.alt236.androidusbmanager.AndroidUsbManager getUsbManagerAndroid() {
+        return null;
+    }
+    
+    public final void setUsbManagerAndroid(@org.jetbrains.annotations.NotNull()
+    uk.co.alt236.androidusbmanager.AndroidUsbManager p0) {
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final uk.co.alt236.usbinfo.database.providers.DataProviderUsbInfo getDbUsb() {
+        return null;
+    }
+    
+    public final void setDbUsb(@org.jetbrains.annotations.NotNull()
+    uk.co.alt236.usbinfo.database.providers.DataProviderUsbInfo p0) {
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final uk.co.alt236.usbinfo.database.providers.DataProviderCompanyInfo getDbComp() {
+        return null;
+    }
+    
+    public final void setDbComp(@org.jetbrains.annotations.NotNull()
+    uk.co.alt236.usbinfo.database.providers.DataProviderCompanyInfo p0) {
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final uk.co.alt236.usbinfo.database.providers.DataProviderCompanyLogo getZipComp() {
+        return null;
+    }
+    
+    public final void setZipComp(@org.jetbrains.annotations.NotNull()
+    uk.co.alt236.usbinfo.database.providers.DataProviderCompanyLogo p0) {
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final aws.apps.usbDeviceEnumerator.ui.main.list.UsbDeviceListDataMapper getUsbListDataMapper() {
+        return null;
+    }
+    
+    public final void setUsbListDataMapper(@org.jetbrains.annotations.NotNull()
+    aws.apps.usbDeviceEnumerator.ui.main.list.UsbDeviceListDataMapper p0) {
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.android.mapper.ApiConditionalResultMapper getApiConditionalResultMapper() {
+        return null;
+    }
+    
+    public final void setApiConditionalResultMapper(@org.jetbrains.annotations.NotNull()
+    aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.android.mapper.ApiConditionalResultMapper p0) {
+    }
+    
+    @org.jetbrains.annotations.NotNull()
+    public final aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.FragmentFactory getInfoFragmentFactory() {
+        return null;
+    }
+    
+    public final void setInfoFragmentFactory(@org.jetbrains.annotations.NotNull()
+    aws.apps.usbDeviceEnumerator.ui.usbinfo.fragments.FragmentFactory p0) {
+    }
+    
+    @java.lang.Override()
+    public void onCreate(@org.jetbrains.annotations.Nullable()
+    android.os.Bundle savedInstanceState) {
+    }
+    
+    @java.lang.Override()
+    public boolean onCreateOptionsMenu(@org.jetbrains.annotations.NotNull()
+    android.view.Menu menu) {
+        return false;
+    }
+    
+    @java.lang.Override()
+    public boolean onOptionsItemSelected(@org.jetbrains.annotations.NotNull()
+    android.view.MenuItem item) {
+        return false;
+    }
+    
+    private final aws.apps.usbDeviceEnumerator.ui.main.tabs.TabController createTabController() {
+        return null;
+    }
+    
+    private final void onListItemClicked(android.widget.ListView listView, int position) {
+    }
+    
+    private final void onTabChanged(@kotlin.Suppress(names = {"UNUSED_PARAMETER"})
+    java.lang.String tabId, aws.apps.usbDeviceEnumerator.ui.main.tabs.TabViewHolder tabViewHolder) {
+    }
+    
+    private final void refreshUsbDevices() {
+    }
+    
+    private final void updateList(aws.apps.usbDeviceEnumerator.ui.main.tabs.TabViewHolder holder, java.util.Map<java.lang.String, ?> map) {
+    }
+    
+    private final void checkIfDbPresent() {
+    }
+    
+    private final aws.apps.usbDeviceEnumerator.ui.main.list.UiUsbDevice getDeviceAtPosition(android.widget.ListView $this$getDeviceAtPosition, int position) {
+        return null;
+    }
+}
+Does not exist

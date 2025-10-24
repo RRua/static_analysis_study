@@ -1,0 +1,373 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.database;
+
+import java.io.File;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedList;
+import java.util.List;
+
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.database.models.OperationData;
+import com.amaze.filemanager.database.models.utilities.Bookmark;
+import com.amaze.filemanager.database.models.utilities.Grid;
+import com.amaze.filemanager.database.models.utilities.Hidden;
+import com.amaze.filemanager.database.models.utilities.History;
+import com.amaze.filemanager.database.models.utilities.SftpEntry;
+import com.amaze.filemanager.database.models.utilities.SmbEntry;
+import com.amaze.filemanager.filesystem.ssh.SshClientUtils;
+import com.amaze.filemanager.utils.SmbUtil;
+import com.amaze.filemanager.utils.application.AppConfig;
+import com.googlecode.concurrenttrees.radix.ConcurrentRadixTree;
+import com.googlecode.concurrenttrees.radix.node.concrete.DefaultCharArrayNodeFactory;
+import com.googlecode.concurrenttrees.radix.node.concrete.voidvalue.VoidValue;
+
+import android.content.Context;
+import android.os.Environment;
+import android.util.Log;
+import android.widget.Toast;
+
+/**
+ * Created by Vishal on 29-05-2017. Class handles database with tables having list of various
+ * utilities like history, hidden files, list paths, grid paths, bookmarks, SMB entry
+ *
+ * <p>Try to use these functions from a background thread
+ */
+public class UtilsHandler {
+
+  private Context context;
+
+  public UtilsHandler(Context context) {
+    this.context = context;
+  }
+
+  public enum Operation {
+    HISTORY,
+    HIDDEN,
+    LIST,
+    GRID,
+    BOOKMARKS,
+    SMB,
+    SFTP
+  }
+
+  public void saveToDatabase(OperationData operationData) {
+    AppConfig.runInBackground(
+        () -> {
+          switch (operationData.type) {
+            case HIDDEN:
+              UtilitiesDatabase.getInstance()
+                  .hiddenEntryDao()
+                  .insert(new Hidden(operationData.path));
+              break;
+            case HISTORY:
+              UtilitiesDatabase.getInstance()
+                  .historyEntryDao()
+                  .insert(new History(operationData.path));
+              break;
+            case LIST:
+              UtilitiesDatabase.getInstance()
+                  .listEntryDao()
+                  .insert(
+                      new com.amaze.filemanager.database.models.utilities.List(operationData.path));
+              break;
+            case GRID:
+              UtilitiesDatabase.getInstance().gridEntryDao().insert(new Grid(operationData.path));
+              break;
+            case BOOKMARKS:
+              UtilitiesDatabase.getInstance()
+                  .bookmarkEntryDao()
+                  .insert(new Bookmark(operationData.name, operationData.path));
+              break;
+            case SMB:
+              UtilitiesDatabase.getInstance()
+                  .smbEntryDao()
+                  .insert(new SmbEntry(operationData.name, operationData.path));
+              break;
+            case SFTP:
+              UtilitiesDatabase.getInstance()
+                  .sftpEntryDao()
+                  .insert(
+                      new SftpEntry(
+                          operationData.path,
+                          operationData.name,
+                          operationData.hostKey,
+                          operationData.sshKeyName,
+                          operationData.sshKey));
+              break;
+            default:
+              throw new IllegalStateException("Unidentified operation!");
+          }
+        });
+  }
+
+  public void removeFromDatabase(OperationData operationData) {
+    AppConfig.runInBackground(
+        () -> {
+          switch (operationData.type) {
+            case HIDDEN:
+              UtilitiesDatabase.getInstance().hiddenEntryDao().deleteByPath(operationData.path);
+              break;
+            case HISTORY:
+              UtilitiesDatabase.getInstance().historyEntryDao().deleteByPath(operationData.path);
+              break;
+            case LIST:
+              UtilitiesDatabase.getInstance().listEntryDao().deleteByPath(operationData.path);
+              break;
+            case GRID:
+              UtilitiesDatabase.getInstance().gridEntryDao().deleteByPath(operationData.path);
+              break;
+            case BOOKMARKS:
+              removeBookmarksPath(operationData.name, operationData.path);
+              break;
+            case SMB:
+              removeSmbPath(operationData.name, operationData.path);
+              break;
+            case SFTP:
+              removeSftpPath(operationData.name, operationData.path);
+              break;
+            default:
+              throw new IllegalStateException("Unidentified operation!");
+          }
+        });
+  }
+
+  public void addCommonBookmarks() {
+    String sd = Environment.getExternalStorageDirectory() + "/";
+
+    String[] dirs =
+        new String[] {
+          sd + Environment.DIRECTORY_DCIM,
+          sd + Environment.DIRECTORY_DOWNLOADS,
+          sd + Environment.DIRECTORY_MOVIES,
+          sd + Environment.DIRECTORY_MUSIC,
+          sd + Environment.DIRECTORY_PICTURES
+        };
+
+    for (String dir : dirs) {
+      saveToDatabase(new OperationData(Operation.BOOKMARKS, new File(dir).getName(), dir));
+    }
+  }
+
+  public void updateSsh(
+      String connectionName,
+      String oldConnectionName,
+      String path,
+      String hostKey,
+      String sshKeyName,
+      String sshKey) {
+
+    SftpEntry entry = UtilitiesDatabase.getInstance().sftpEntryDao().findByName(oldConnectionName);
+
+    entry.name = connectionName;
+    entry.path = path;
+    entry.hostKey = hostKey;
+
+    if (sshKeyName != null && sshKey != null) {
+      entry.sshKeyName = sshKeyName;
+      entry.sshKey = sshKey;
+    }
+
+    AppConfig.runInBackground(() -> UtilitiesDatabase.getInstance().sftpEntryDao().update(entry));
+  }
+
+  public LinkedList<String> getHistoryLinkedList() {
+    LinkedList<String> paths = new LinkedList<>();
+    for (History history : UtilitiesDatabase.getInstance().historyEntryDao().list()) {
+      paths.add(history.path);
+    }
+    return paths;
+  }
+
+  public ConcurrentRadixTree<VoidValue> getHiddenFilesConcurrentRadixTree() {
+    ConcurrentRadixTree<VoidValue> paths =
+        new ConcurrentRadixTree<>(new DefaultCharArrayNodeFactory());
+
+    for (String path : UtilitiesDatabase.getInstance().hiddenEntryDao().listPaths()) {
+      paths.put(path, VoidValue.SINGLETON);
+    }
+    return paths;
+  }
+
+  public ArrayList<String> getListViewList() {
+    return new ArrayList<>(
+        Arrays.asList(UtilitiesDatabase.getInstance().listEntryDao().listPaths()));
+  }
+
+  public ArrayList<String> getGridViewList() {
+    return new ArrayList<>(
+        Arrays.asList(UtilitiesDatabase.getInstance().gridEntryDao().listPaths()));
+  }
+
+  public ArrayList<String[]> getBookmarksList() {
+
+    ArrayList<String[]> row = new ArrayList<>();
+    for (Bookmark bookmark : UtilitiesDatabase.getInstance().bookmarkEntryDao().list()) {
+      row.add(new String[] {bookmark.name, bookmark.path});
+    }
+    return row;
+  }
+
+  public ArrayList<String[]> getSmbList() {
+    ArrayList<String[]> retval = new ArrayList<String[]>();
+    for (SmbEntry entry : UtilitiesDatabase.getInstance().smbEntryDao().list()) {
+
+      try {
+        String path = SmbUtil.getSmbDecryptedPath(context, entry.path);
+        retval.add(new String[] {entry.name, path});
+      } catch (GeneralSecurityException | IOException e) {
+        e.printStackTrace();
+
+        // failing to decrypt the path, removing entry from database
+        Toast.makeText(
+                context, context.getString(R.string.failed_smb_decrypt_path), Toast.LENGTH_LONG)
+            .show();
+        removeSmbPath(entry.name, "");
+        continue;
+      }
+    }
+    return retval;
+  }
+
+  public List<String[]> getSftpList() {
+    ArrayList<String[]> retval = new ArrayList<String[]>();
+    for (SftpEntry entry : UtilitiesDatabase.getInstance().sftpEntryDao().list()) {
+      String path = SshClientUtils.decryptSshPathAsNecessary(entry.path);
+
+      if (path == null) {
+        Log.e("ERROR", "Error decrypting path: " + entry.path);
+        // failing to decrypt the path, removing entry from database
+        Toast.makeText(
+                context, context.getString(R.string.failed_smb_decrypt_path), Toast.LENGTH_LONG)
+            .show();
+      } else {
+        retval.add(new String[] {entry.name, path});
+      }
+    }
+    return retval;
+  }
+
+  public String getSshHostKey(String uri) {
+    uri = SshClientUtils.encryptSshPathAsNecessary(uri);
+    if (uri != null) {
+      return UtilitiesDatabase.getInstance().sftpEntryDao().getSshHostKey(uri);
+    } else {
+      return null;
+    }
+  }
+
+  public String getSshAuthPrivateKeyName(String uri) {
+    return UtilitiesDatabase.getInstance().sftpEntryDao().getSshAuthPrivateKeyName(uri);
+  }
+
+  public String getSshAuthPrivateKey(String uri) {
+    return UtilitiesDatabase.getInstance().sftpEntryDao().getSshAuthPrivateKey(uri);
+  }
+
+  private void removeBookmarksPath(String name, String path) {
+    UtilitiesDatabase.getInstance().bookmarkEntryDao().deleteByNameAndPath(name, path);
+  }
+
+  /**
+   * Remove SMB entry
+   *
+   * @param path the path we get from saved runtime variables is a decrypted, to remove entry, we
+   *     must encrypt it's password fiend first first
+   */
+  private void removeSmbPath(String name, String path) {
+    if (path.equals("")) UtilitiesDatabase.getInstance().smbEntryDao().deleteByName(name);
+    else UtilitiesDatabase.getInstance().smbEntryDao().deleteByNameAndPath(name, path);
+  }
+
+  private void removeSftpPath(String name, String path) {
+    if (path.equals("")) UtilitiesDatabase.getInstance().sftpEntryDao().deleteByName(name);
+    else UtilitiesDatabase.getInstance().sftpEntryDao().deleteByNameAndPath(name, path);
+  }
+
+  public void renameBookmark(String oldName, String oldPath, String newName, String newPath) {
+    Bookmark bookmark =
+        UtilitiesDatabase.getInstance().bookmarkEntryDao().findByNameAndPath(oldName, oldPath);
+    bookmark.name = newName;
+    bookmark.path = newPath;
+
+    UtilitiesDatabase.getInstance().bookmarkEntryDao().update(bookmark);
+  }
+
+  public void renameSMB(String oldName, String oldPath, String newName, String newPath) {
+    SmbEntry smbEntry =
+        UtilitiesDatabase.getInstance().smbEntryDao().findByNameAndPath(oldName, oldPath);
+    smbEntry.name = newName;
+    smbEntry.path = newPath;
+
+    UtilitiesDatabase.getInstance().smbEntryDao().update(smbEntry);
+  }
+
+  public void clearTable(Operation table) {
+    AppConfig.runInBackground(
+        () -> {
+          switch (table) {
+            case HISTORY:
+              UtilitiesDatabase.getInstance().historyEntryDao().clear();
+              break;
+            default:
+              break;
+          }
+        });
+  }
+}
+
+
+    Identify any of these issues:
+    StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseArrayListInsteadOfVector, UseArraysAsList, UseStringBufferForStringAppends, AddEmptyString, UseValueOf, LogConditional

@@ -1,0 +1,133 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+Example 2:
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+Expected fix:
+
+
+
+
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    //  long-running operations
+    wakeLock.release();
+
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2007 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.better.alarm.model;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.PowerManager.WakeLock;
+
+import com.better.alarm.AsyncHandler;
+import com.better.alarm.Log;
+import com.better.alarm.presenter.AlarmAlertWakeLock;
+
+public class AlarmInitReceiver extends BroadcastReceiver {
+
+    /**
+     * Sets alarm on ACTION_BOOT_COMPLETED. Resets alarm on TIME_SET,
+     * TIMEZONE_CHANGED
+     */
+    @Override
+    public void onReceive(final Context context, Intent intent) {
+        final String action = intent.getAction();
+        if (Log.LOGV) Log.v("AlarmInitReceiver" + action);
+
+        final PendingResult result = goAsync();
+        final WakeLock wl = AlarmAlertWakeLock.createPartialWakeLock(context);
+        wl.acquire();
+        AsyncHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                // Remove the snooze alarm after a boot.
+                if (action.equals(Intent.ACTION_BOOT_COMPLETED)) {
+                    Alarms.saveSnoozeAlert(context, Alarms.INVALID_ALARM_ID, -1);
+                }
+
+                Alarms.disableExpiredAlarms(context);
+                Alarms.setNextAlert(context);
+                result.finish();
+                Log.v("AlarmInitReceiver finished");
+                wl.release();
+            }
+        });
+    }
+}
+
+Alright, let's tackle this problem step by step. So, the issue here is about WakeLocks in Android and whether they're being handled properly to avoid draining the battery. From what I understand, a WakeLock is used to keep the device awake, which is useful for certain operations that shouldn't be interrupted by the screen turning off or the device going to sleep. However, if not managed correctly, it can cause the device to stay awake longer than necessary, leading to battery drain.  Looking at the code provided, it's a BroadcastReceiver called AlarmInitReceiver. The onReceive method is where the action happens. Here's what I see:  1. **WakeLock Acquisition**: The code creates a WakeLock using `AlarmAlertWakeLock.createPartialWakeLock(context);` and then calls `wl.acquire();`. This means the app is acquiring a partial wake lock, which keeps the CPU running but allows the screen to turn off. That seems reasonable for background operations.  2. **Async Task Handling**: The code uses `goAsync()` to handle the BroadcastReceiver in the background asynchronously. Inside the async task, it performs some operations like removing snooze alarms, disabling expired alarms, and setting the next alert. After these operations, it calls `result.finish();` to signal the completion of the async task and then releases the WakeLock with `wl.release();`.  3. **Potential Issues**: Now, the concern is whether the WakeLock is being released properly in all possible scenarios. In the provided code, the WakeLock is released inside the `run()` method of the async task, which is correct. However, I need to ensure that there are no cases where the `run()` method might not execute fully, leading to the WakeLock not being released.  4. **Error Handling**: If any exceptions occur within the `run()` method before `wl.release();` is called, the WakeLock might not be released, causing it to be held indefinitely. To prevent this, it's a good practice to use a try-finally block to ensure that `wl.release();` is always called, regardless of whether an exception is thrown.  5. **Best Practices**: Additionally, using `FLAG_KEEP_SCREEN_ON` as suggested in the note might be a better approach if the only purpose of the WakeLock is to keep the screen on. However, since this is a partial wake lock and the operations are happening in the background, using a WakeLock is appropriate here.  6. **Code Review**: The current code does release the WakeLock after the async operations are completed, which is correct. However, without proper error handling, there's still a risk of the WakeLock not being released if an exception occurs.  7. **Conclusion**: Based on the code provided, the WakeLock is being released in the `run()` method after the necessary operations. However, to ensure robustness, adding a try-finally block would make the code safer and align it with best practices for handling WakeLocks.  So, the performance issue related to WakeLocks exists in the sense that there's room for improvement by adding error handling to ensure the WakeLock is always released, even if an exception occurs during the async operations.   The performance issue related to WakeLocks exists in the provided code. Although the WakeLock is released after the necessary operations, there is a potential issue with error handling. If an exception occurs during the async operations, the WakeLock might not be released, leading to unintended battery drain. To address this, a try-finally block should be implemented to ensure the WakeLock is always released, regardless of whether an exception is thrown.  **Answer:** Exists

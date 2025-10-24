@@ -1,0 +1,423 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /* Mic.java
+   An auto-tune app for Android
+
+   Copyright (c) 2010 Ethan Chen
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License along
+   with this program; if not, write to the Free Software Foundation, Inc.,
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
+
+package com.intervigil.micdroid;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.PowerManager;
+import android.os.PowerManager.WakeLock;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.View.OnClickListener;
+import android.widget.Button;
+import android.widget.CompoundButton;
+import android.widget.CompoundButton.OnCheckedChangeListener;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.ToggleButton;
+
+import com.intervigil.micdroid.helper.AudioHelper;
+import com.intervigil.micdroid.helper.DialogHelper;
+import com.intervigil.micdroid.helper.HeadsetHelper;
+import com.intervigil.micdroid.helper.PreferenceHelper;
+import com.intervigil.micdroid.helper.UpdateHelper;
+import com.intervigil.micdroid.interfaces.DependentTask;
+import com.intervigil.micdroid.interfaces.Recorder;
+import com.intervigil.micdroid.recorder.SipdroidRecorder;
+
+import net.sourceforge.autotalent.Autotalent;
+
+public class Mic extends Activity implements OnClickListener {
+
+    private static final String CLASS_MIC = "Mic";
+
+    private static final float CONCERT_A = 440.0f;
+
+    private static final int DEFAULT_SCALE_ROTATE = 0;
+    private static final float DEFAULT_FIXED_PITCH = 0.0f;
+    private static final float DEFAULT_LFO_DEPTH = 0.0f;
+    private static final float DEFAULT_LFO_RATE = 5.0f;
+    private static final float DEFAULT_LFO_SHAPE = 0.0f;
+    private static final float DEFAULT_LFO_SYM = 0.0f;
+    private static final int DEFAULT_LFO_QUANT = 0;
+
+    private WakeLock wakeLock;
+    private Recorder recorder;
+    private Timer timer;
+    private ToggleButton recordingButton;
+    private AutotalentTask autotalentTask;
+
+    /**
+     * Called when the activity is first created.
+     */
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.main);
+
+        Typeface timerFont = Typeface.createFromAsset(getAssets(),
+                "fonts/Clockopia.ttf");
+        recordingButton = ((ToggleButton) findViewById(R.id.recording_button));
+        Button libraryButton = ((Button) findViewById(R.id.library_button));
+        TextView timerDisplay = (TextView) findViewById(R.id.recording_timer);
+
+        recordingButton.setChecked(false);
+        recordingButton.setOnCheckedChangeListener(recordBtnListener);
+        libraryButton.setOnClickListener(this);
+
+        timerDisplay.setTypeface(timerFont);
+
+        timer = new Timer(timerDisplay);
+
+        autotalentTask = new AutotalentTask(Mic.this, postAutotalentTask);
+
+        if (PreferenceHelper.getScreenLock(Mic.this)) {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            wakeLock = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK,
+                    "recordingWakeLock");
+        }
+
+        if (UpdateHelper.isAppUpdated(Mic.this)) {
+            UpdateHelper.onAppUpdate(Mic.this);
+        } else {
+            AudioHelper.configureRecorder(Mic.this);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        Log.i(CLASS_MIC, "onStart()");
+        super.onStart();
+    }
+
+    @Override
+    protected void onResume() {
+        Log.i(CLASS_MIC, "onResume()");
+        super.onResume();
+        if (PreferenceHelper.getScreenLock(Mic.this)) {
+            wakeLock.acquire();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        Log.i(CLASS_MIC, "onPause()");
+        super.onPause();
+        if (PreferenceHelper.getScreenLock(Mic.this)) {
+            wakeLock.release();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        Log.i(CLASS_MIC, "onStop()");
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        Log.i(CLASS_MIC, "onDestroy()");
+
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
+
+        if (recorder != null) {
+            recorder.cleanup();
+        }
+        Autotalent.destroyAutotalent();
+
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle savedInstanceState) {
+        Log.i(CLASS_MIC, "onSaveInstanceState()");
+        super.onSaveInstanceState(savedInstanceState);
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Bundle savedInstanceState) {
+        Log.i(CLASS_MIC, "onRestoreInstanceState()");
+        super.onRestoreInstanceState(savedInstanceState);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        Log.i(CLASS_MIC, "onConfigurationChanged");
+        super.onConfigurationChanged(newConfig);
+
+        setContentView(R.layout.main);
+
+        boolean isRecording = recorder != null ? recorder.isRunning() : false;
+
+        ((Button) findViewById(R.id.library_button)).setOnClickListener(this);
+        ToggleButton micSwitch = (ToggleButton) findViewById(R.id.recording_button);
+        micSwitch.setChecked(isRecording);
+        micSwitch.setOnCheckedChangeListener(recordBtnListener);
+
+        Typeface timerFont = Typeface.createFromAsset(getAssets(),
+                "fonts/Clockopia.ttf");
+        TextView timerDisplay = (TextView) findViewById(R.id.recording_timer);
+        timerDisplay.setTypeface(timerFont);
+        timer.registerDisplay(timerDisplay);
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        super.onCreateOptionsMenu(menu);
+
+        MenuInflater inflater = getMenuInflater();
+        inflater.inflate(R.menu.menu, menu);
+
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.options:
+                Intent preferencesIntent = new Intent(getBaseContext(),
+                        SettingsActivity.class);
+                startActivityForResult(preferencesIntent,
+                        Constants.INTENT_PREFERENCES);
+                break;
+            case R.id.donate:
+                Intent marketSearchIntent = new Intent(Intent.ACTION_SEARCH);
+                marketSearchIntent.setPackage("com.android.vending");
+                marketSearchIntent.putExtra("query", "micdroid donate");
+                marketSearchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(marketSearchIntent);
+                break;
+            case R.id.help:
+                DialogHelper.showWarning(Mic.this, R.string.help_title,
+                        R.string.help_text);
+                break;
+            case R.id.about:
+                DialogHelper.showWarning(Mic.this, R.string.about_title,
+                        R.string.about_text);
+                break;
+            case R.id.quit:
+                finish();
+                break;
+        }
+        return true;
+    }
+
+    @Override
+    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        switch (requestCode) {
+            case Constants.INTENT_FILENAME_ENTRY:
+                if (resultCode == Activity.RESULT_OK) {
+                    String fileName = data.getStringExtra(
+                            Constants.INTENT_EXTRA_FILE_NAME).trim()
+                            + ".wav";
+                    updateAutoTalentPreferences();
+                    autotalentTask.runAutotalentTask(fileName);
+                } else if (resultCode == Activity.RESULT_CANCELED) {
+                    Toast.makeText(Mic.this, R.string.recording_save_canceled,
+                            Toast.LENGTH_SHORT).show();
+                }
+                break;
+            case Constants.INTENT_PREFERENCES:
+                if (recorder != null && !recorder.isRunning()) {
+                    recorder.cleanup();
+                    recorder = null;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    @Override
+    public void onClick(View v) {
+        switch (v.getId()) {
+            case R.id.library_button:
+                Intent libraryIntent = new Intent(getBaseContext(), RecordingLibrary.class);
+                startActivity(libraryIntent);
+                break;
+        }
+    }
+
+    private OnCheckedChangeListener recordBtnListener = new OnCheckedChangeListener() {
+        public void onCheckedChanged(CompoundButton btn, boolean isChecked) {
+            if (!hasWindowFocus()) {
+                return;
+            } else if (!canWriteToSdCard()) {
+                btn.setChecked(false);
+                DialogHelper.showWarning(Mic.this,
+                        R.string.no_external_storage_title,
+                        R.string.no_external_storage_warning);
+            } else if (!AudioHelper.isValidRecorderConfiguration(Mic.this)) {
+                btn.setChecked(false);
+                DialogHelper.showWarning(Mic.this,
+                        R.string.unconfigured_audio_title,
+                        R.string.unconfigured_audio_warning);
+            } else {
+                if (btn.isChecked()) {
+                    boolean isLiveMode = PreferenceHelper.getLiveMode(Mic.this);
+                    if (isLiveMode
+                            && !HeadsetHelper.isHeadsetPluggedIn(Mic.this)) {
+                        btn.setChecked(false);
+                        DialogHelper.showWarning(Mic.this,
+                                R.string.no_headset_plugged_in_title,
+                                R.string.no_headset_plugged_in_warning);
+                    } else {
+                        timer.reset();
+                        if (isLiveMode) {
+                            updateAutoTalentPreferences();
+                        }
+                        if (recorder == null) {
+                            recorder = new SipdroidRecorder(Mic.this, postRecordTask, isLiveMode);
+                        }
+                        recorder.start();
+                        timer.start();
+                    }
+                } else {
+                    if (recorder != null && recorder.isRunning()) {
+                        // only do this if it was running, otherwise an error
+                        // message triggered the check state change
+                        recorder.stop();
+                        timer.stop();
+                    }
+                }
+            }
+        }
+    };
+
+    DependentTask postAutotalentTask = new DependentTask() {
+        @Override
+        public void handleError() {
+            Autotalent.destroyAutotalent();
+        }
+
+        @Override
+        public void doTask() {
+            Autotalent.destroyAutotalent();
+            Toast.makeText(Mic.this, R.string.recording_save_success,
+                    Toast.LENGTH_SHORT).show();
+        }
+    };
+    DependentTask postRecordTask = new DependentTask() {
+        @Override
+        public void doTask() {
+            if (PreferenceHelper.getLiveMode(Mic.this)) {
+                Autotalent.destroyAutotalent();
+            }
+            Toast.makeText(getBaseContext(),
+                    R.string.recording_finished_toast,
+                    Toast.LENGTH_SHORT).show();
+            Intent saveFileIntent = new Intent(getBaseContext(),
+                    FileNameEntry.class);
+            startActivityForResult(saveFileIntent,
+                    Constants.INTENT_FILENAME_ENTRY);
+        }
+
+        @Override
+        public void handleError() {
+            if (PreferenceHelper.getLiveMode(Mic.this)) {
+                Autotalent.destroyAutotalent();
+            }
+            recordingButton.setOnCheckedChangeListener(null);
+            recordingButton.setChecked(false);
+            recordingButton.setOnCheckedChangeListener(recordBtnListener);
+        }
+    };
+
+    private void updateAutoTalentPreferences() {
+        char key = PreferenceHelper.getKey(Mic.this);
+        float fixedPull = PreferenceHelper.getPullToFixedPitch(Mic.this);
+        float pitchShift = PreferenceHelper.getPitchShift(Mic.this);
+        float strength = PreferenceHelper.getCorrectionStrength(Mic.this);
+        float smooth = PreferenceHelper.getCorrectionSmoothness(Mic.this);
+        int formantCorrection = PreferenceHelper.getFormantCorrection(Mic.this) ? 1 : 0;
+        float formantWarp = PreferenceHelper.getFormantWarp(Mic.this);
+        float mix = PreferenceHelper.getMix(Mic.this);
+
+        Autotalent.instantiateAutotalent(PreferenceHelper.getSampleRate(Mic.this));
+        Autotalent.setKey(key);
+        Autotalent.setConcertA(CONCERT_A);
+        Autotalent.setFixedPitch(DEFAULT_FIXED_PITCH);
+        Autotalent.setFixedPull(fixedPull);
+        Autotalent.setCorrectionStrength(strength);
+        Autotalent.setCorrectionSmoothness(smooth);
+        Autotalent.setPitchShift(pitchShift);
+        Autotalent.setScaleRotate(DEFAULT_SCALE_ROTATE);
+        Autotalent.setLfoDepth(DEFAULT_LFO_DEPTH);
+        Autotalent.setLfoRate(DEFAULT_LFO_RATE);
+        Autotalent.setLfoShape(DEFAULT_LFO_SHAPE);
+        Autotalent.setLfoSymmetric(DEFAULT_LFO_SYM);
+        Autotalent.setLfoQuantization(DEFAULT_LFO_QUANT);
+        Autotalent.setFormantCorrection(formantCorrection);
+        Autotalent.setFormantWarp(formantWarp);
+        Autotalent.setMix(mix);
+    }
+
+    private static boolean canWriteToSdCard() {
+        return Environment.getExternalStorageState().equals(Environment.MEDIA_MOUNTED);
+    }
+}
+
+
+    Identify any of these issues:
+    Recycle: Many resources, such as TypedArrays, VelocityTrackers, etc., should be recycled (with a recycle() call) after use. This lint check looks for missing recycle() calls.
+WakeLock: Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout. If an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+WakeLock, WakelockTimeout, UnclosedCloseable

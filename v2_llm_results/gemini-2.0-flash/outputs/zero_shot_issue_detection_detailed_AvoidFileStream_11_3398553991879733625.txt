@@ -1,0 +1,337 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.asynchronous.services;
+
+import static android.os.Build.VERSION_CODES.JELLY_BEAN;
+import static android.os.Build.VERSION_CODES.KITKAT;
+import static android.os.Build.VERSION_CODES.P;
+import static android.os.Looper.getMainLooper;
+import static org.awaitility.Awaitility.await;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.robolectric.Shadows.shadowOf;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.concurrent.TimeUnit;
+
+import org.apache.commons.compress.utils.IOUtils;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Ignore;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowEnvironment;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowToast;
+
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.shadows.ShadowMultiDex;
+
+import android.content.Intent;
+import android.os.Environment;
+
+import androidx.annotation.NonNull;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+
+@RunWith(AndroidJUnit4.class)
+@Config(
+    shadows = {ShadowMultiDex.class},
+    sdk = {JELLY_BEAN, KITKAT, P})
+public class ExtractServiceTest {
+
+  private File zipfile1 = new File(Environment.getExternalStorageDirectory(), "zip-slip.zip");
+  private File zipfile2 = new File(Environment.getExternalStorageDirectory(), "zip-slip-win.zip");
+  private File zipfile3 = new File(Environment.getExternalStorageDirectory(), "test-archive.zip");
+  private File rarfile = new File(Environment.getExternalStorageDirectory(), "test-archive.rar");
+  private File tarfile = new File(Environment.getExternalStorageDirectory(), "test-archive.tar");
+  private File tarballfile =
+      new File(Environment.getExternalStorageDirectory(), "test-archive.tar.gz");
+  private File tarLzmafile =
+      new File(Environment.getExternalStorageDirectory(), "test-archive.tar.lzma");
+  private File tarXzfile =
+      new File(Environment.getExternalStorageDirectory(), "test-archive.tar.xz");
+  private File tarBz2file =
+      new File(Environment.getExternalStorageDirectory(), "test-archive.tar.bz2");
+  private File sevenZipfile =
+      new File(Environment.getExternalStorageDirectory(), "test-archive.7z");
+  private File passwordProtectedZipfile =
+      new File(Environment.getExternalStorageDirectory(), "test-archive-encrypted.zip");
+  private File passwordProtected7Zipfile =
+      new File(Environment.getExternalStorageDirectory(), "test-archive-encrypted.7z");
+  private File listPasswordProtected7Zipfile =
+      new File(Environment.getExternalStorageDirectory(), "test-archive-encrypted-list.7z");
+  private File multiVolumeRarFile =
+      new File(Environment.getExternalStorageDirectory(), "test-multipart-archive-v4.part1.rar");
+  private File multiVolumeRarFileV5 =
+      new File(Environment.getExternalStorageDirectory(), "test-multipart-archive-v5.part1.rar");
+
+  private ExtractService service;
+
+  @Before
+  public void setUp() throws Exception {
+    ShadowEnvironment.setExternalStorageState(Environment.MEDIA_MOUNTED);
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("zip-slip.zip"),
+        new FileOutputStream(zipfile1));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("zip-slip-win.zip"),
+        new FileOutputStream(zipfile2));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.zip"),
+        new FileOutputStream(zipfile3));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.rar"),
+        new FileOutputStream(rarfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.tar"),
+        new FileOutputStream(tarfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.tar.gz"),
+        new FileOutputStream(tarballfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.tar.lzma"),
+        new FileOutputStream(tarLzmafile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.tar.xz"),
+        new FileOutputStream(tarXzfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.tar.bz2"),
+        new FileOutputStream(tarBz2file));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive.7z"),
+        new FileOutputStream(sevenZipfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive-encrypted.zip"),
+        new FileOutputStream(passwordProtectedZipfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive-encrypted.7z"),
+        new FileOutputStream(passwordProtected7Zipfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-archive-encrypted-list.7z"),
+        new FileOutputStream(listPasswordProtected7Zipfile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-multipart-archive-v4.part1.rar"),
+        new FileOutputStream(multiVolumeRarFile));
+    IOUtils.copy(
+        getClass().getClassLoader().getResourceAsStream("test-multipart-archive-v5.part1.rar"),
+        new FileOutputStream(multiVolumeRarFileV5));
+    service = Robolectric.setupService(ExtractService.class);
+  }
+
+  @After
+  public void tearDown() throws Exception {
+    File extractedArchiveRoot = new File(Environment.getExternalStorageDirectory(), "test-archive");
+    if (extractedArchiveRoot.exists() && extractedArchiveRoot.isDirectory()) {
+      Files.walk(Paths.get(extractedArchiveRoot.getAbsolutePath()))
+          .map(Path::toFile)
+          .forEach(File::delete);
+    }
+    service.stopSelf();
+    service.onDestroy();
+  }
+
+  @Test
+  public void testExtractZipSlip() {
+    performTest(zipfile1);
+    shadowOf(getMainLooper()).runToEndOfTasks();
+    shadowOf(getMainLooper()).idle();
+    await()
+        .atMost(50, TimeUnit.SECONDS)
+        .until(
+            () -> {
+              ShadowLooper.idleMainLooper();
+              return ShadowToast.getLatestToast() != null
+                  && ShadowLooper.shadowMainLooper().isIdle();
+            });
+    assertEquals(
+        ApplicationProvider.getApplicationContext()
+            .getString(R.string.multiple_invalid_archive_entries),
+        ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractZipSlipWin() {
+    performTest(zipfile2);
+    shadowOf(getMainLooper()).runToEndOfTasks();
+    shadowOf(getMainLooper()).idle();
+    await().atMost(50, TimeUnit.SECONDS).until(() -> ShadowToast.getLatestToast() != null);
+    assertEquals(
+        ApplicationProvider.getApplicationContext()
+            .getString(R.string.multiple_invalid_archive_entries),
+        ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractZipNormal() {
+    performTest(zipfile3);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractRar() {
+    performTest(rarfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractTar() {
+    performTest(tarfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractTarGz() {
+    performTest(tarballfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractTarLzma() {
+    performTest(tarLzmafile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractTarXz() {
+    performTest(tarXzfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractTarBz2() {
+    performTest(tarBz2file);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtract7z() {
+    performTest(sevenZipfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  @Ignore("Work isn't finished yet, skipping test")
+  public void testExtractPasswordProtectedZip() {
+    performTest(passwordProtectedZipfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  @Ignore("Work isn't finished yet, skipping test")
+  public void testExtractPasswordProtected7Zip() {
+    performTest(passwordProtected7Zipfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  @Ignore("Work isn't finished yet, skipping test")
+  public void testExtractListPasswordProtected7Zip() {
+    performTest(listPasswordProtected7Zipfile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractMultiVolumeRar() {
+    performTest(multiVolumeRarFile);
+    assertNull(ShadowToast.getLatestToast());
+    assertNull(ShadowToast.getTextOfLatestToast());
+  }
+
+  @Test
+  public void testExtractMultiVolumeRarV5() {
+    performTest(multiVolumeRarFileV5);
+    shadowOf(getMainLooper()).runToEndOfTasks();
+    shadowOf(getMainLooper()).idle();
+    await()
+        .atMost(50, TimeUnit.SECONDS)
+        .until(
+            () -> {
+              ShadowLooper.idleMainLooper();
+              return ShadowToast.getLatestToast() != null
+                  && ShadowLooper.shadowMainLooper().isIdle();
+            });
+  }
+
+  private void performTest(@NonNull File archiveFile) {
+    Intent intent =
+        new Intent(ApplicationProvider.getApplicationContext(), ExtractService.class)
+            .putExtra(ExtractService.KEY_PATH_ZIP, archiveFile.getAbsolutePath())
+            .putExtra(ExtractService.KEY_ENTRIES_ZIP, new String[0])
+            .putExtra(
+                ExtractService.KEY_PATH_EXTRACT,
+                new File(Environment.getExternalStorageDirectory(), "test-archive")
+                    .getAbsolutePath());
+    service.onStartCommand(intent, 0, 0);
+  }
+}
+
+
+    Identify any of these issues:
+    AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+AvoidFileStream

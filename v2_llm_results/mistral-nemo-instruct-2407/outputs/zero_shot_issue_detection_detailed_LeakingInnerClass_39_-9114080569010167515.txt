@@ -1,0 +1,340 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /* SeekBarPreference.java
+
+   Copyright (c) 2015 Pavel Sikun
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to
+   deal in the Software without restriction, including without limitation the
+   rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+   sell copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+   THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+   IN THE SOFTWARE.
+ */
+
+package com.pavelsikun.seekbarpreference;
+
+import android.content.Context;
+import android.content.res.TypedArray;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.preference.Preference;
+import android.support.v7.preference.PreferenceViewHolder;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.TextWatcher;
+import android.util.AttributeSet;
+import android.util.Log;
+import android.util.TypedValue;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.intervigil.micdroid.R;
+
+import org.adw.library.widgets.discreteseekbar.DiscreteSeekBar;
+
+public class SeekBarPreference extends Preference {
+
+    private static final String TAG = "SeekBarPreference";
+
+    private static final int DEFAULT_CURRENT_VALUE = 50;
+    private static final int DEFAULT_MIN_VALUE = 0;
+    private static final int DEFAULT_MAX_VALUE = 100;
+    private static final int DEFAULT_INTERVAL = 1;
+    private static final String DEFAULT_MEASUREMENT_UNIT = "";
+    private static final int DEFAULT_TEXT_SIZE = 12;
+
+    private int mDefaultValue;
+    private int mMaxValue;
+    private int mMinValue;
+    private int mInterval;
+    private String mMeasurementUnit;
+    private int mValueTextSize;
+
+    private class SeekBarListener implements DiscreteSeekBar.OnProgressChangeListener, TextWatcher {
+
+        private static final String TAG = "SeekBarListener";
+
+        private final DiscreteSeekBar mSeekBar;
+        private final EditText mSeekBarValue;
+
+        private boolean mIsTrackingTouch = false;
+        private boolean mIsChangingText = false;
+
+        public SeekBarListener(DiscreteSeekBar seekBar, EditText seekBarValue) {
+            mSeekBar = seekBar;
+            mSeekBarValue = seekBarValue;
+        }
+
+        @Override
+        public void onProgressChanged(DiscreteSeekBar seekBar, int value, boolean fromUser) {
+            setError(getContext(), mSeekBarValue, null);
+            persistInt(value);
+            mSeekBarValue.setText(String.valueOf(value));
+        }
+
+        @Override
+        public void onStartTrackingTouch(DiscreteSeekBar seekBar) {
+            if (mIsChangingText) {
+                return;
+            }
+            mIsTrackingTouch = true;
+        }
+
+        @Override
+        public void onStopTrackingTouch(DiscreteSeekBar seekBar) {
+            if (mIsChangingText) {
+                return;
+            }
+            mIsTrackingTouch = false;
+        }
+
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            if (mIsTrackingTouch) {
+                return;
+            }
+            mIsChangingText = true;
+        }
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {
+            // Do nothing
+        }
+
+        @Override
+        public void afterTextChanged(Editable s) {
+            if (mIsTrackingTouch) {
+                // Already dragging seekbar
+                return;
+            }
+
+            mIsChangingText = false;
+
+            int value = mMinValue;
+
+            try {
+                value = Integer.parseInt(s.toString());
+            } catch (NumberFormatException e) {
+                e.printStackTrace();
+            }
+
+            setError(getContext(), mSeekBarValue, null);
+
+            if (value <= mMaxValue && value >= mMinValue) {
+                persistInt(value);
+            } else {
+                String errorBuilder = getContext().getString(R.string.errors_must_be_between) +
+                        " " + mMinValue + " " + mMeasurementUnit +
+                        " " + getContext().getString(R.string.errors_and).toLowerCase() +
+                        " " + mMaxValue + " " + mMeasurementUnit;
+                setError(getContext(), mSeekBarValue, errorBuilder);
+            }
+            // Always show seekbar movement, even if it's wrong
+            mSeekBar.setProgress(value);
+        }
+    }
+
+    public SeekBarPreference(Context context) {
+        super(context);
+        init(null);
+    }
+
+    public SeekBarPreference(Context context, AttributeSet attrs) {
+        super(context, attrs);
+        init(attrs);
+    }
+
+    public SeekBarPreference(Context context, AttributeSet attrs, int defStyle) {
+        super(context, attrs, defStyle);
+        init(attrs);
+    }
+
+    public SeekBarPreference(Context context, AttributeSet attrs, int defStyleAttr,
+                             int defStyleRes) {
+        super(context, attrs, defStyleAttr, defStyleRes);
+        init(attrs);
+    }
+
+    private void init(AttributeSet attrs) {
+        setLayoutResource(R.layout.seekbar_preference);
+
+        if (attrs == null) {
+            mMinValue = DEFAULT_MIN_VALUE;
+            mMaxValue = DEFAULT_MAX_VALUE;
+            mInterval = DEFAULT_INTERVAL;
+            mMeasurementUnit = DEFAULT_MEASUREMENT_UNIT;
+            mValueTextSize = DEFAULT_TEXT_SIZE;
+        } else {
+            TypedArray ta = getContext().obtainStyledAttributes(attrs,
+                    R.styleable.SeekBarPreference);
+            try {
+                mMinValue = ta.getInt(R.styleable.SeekBarPreference_msbp_minValue,
+                        DEFAULT_MIN_VALUE);
+                mMaxValue = ta.getInt(R.styleable.SeekBarPreference_msbp_maxValue,
+                        DEFAULT_MAX_VALUE);
+                mInterval = ta.getInt(R.styleable.SeekBarPreference_msbp_interval,
+                        DEFAULT_INTERVAL);
+
+                mDefaultValue = attrs.getAttributeIntValue(android.R.attr.defaultValue,
+                        DEFAULT_CURRENT_VALUE);
+
+                mValueTextSize = ta.getDimensionPixelSize(
+                        R.styleable.SeekBarPreference_msbp_valueTextSize,
+                        (int) (getContext().getResources().getDisplayMetrics().density *
+                                DEFAULT_TEXT_SIZE));
+
+                if (mDefaultValue < mMinValue) {
+                    mDefaultValue = (mMaxValue - mMinValue) / 2;
+                }
+                mMeasurementUnit = ta.getString(R.styleable.SeekBarPreference_msbp_measurementUnit);
+                if (mMeasurementUnit == null) {
+                    mMeasurementUnit = DEFAULT_MEASUREMENT_UNIT;
+                }
+            } finally {
+                ta.recycle();
+            }
+        }
+    }
+
+    @Override
+    public void onBindViewHolder(PreferenceViewHolder holder) {
+        super.onBindViewHolder(holder);
+
+        /* HACK: v7 Preference seems to keep references to the recycled view's object somehow */
+        holder.setIsRecyclable(false);
+
+        final int currentValue = getPersistedInt(mDefaultValue);
+
+        final DiscreteSeekBar seekBar = (DiscreteSeekBar) holder.findViewById(R.id.seekbar);
+        final EditText seekBarValue = (EditText) holder.findViewById(R.id.seekbar_value);
+        final TextView measurementUnitView = (TextView) holder.findViewById(R.id.measurement_unit);
+        final SeekBarListener seekBarListener = new SeekBarListener(seekBar, seekBarValue);
+
+        seekBar.setMin(mMinValue);
+        seekBar.setMax(mMaxValue);
+        seekBar.setProgress(currentValue);
+        seekBar.setEnabled(isEnabled());
+        seekBar.setOnProgressChangeListener(seekBarListener);
+
+        seekBarValue.setText(String.valueOf(currentValue));
+        seekBarValue.setTextSize(TypedValue.COMPLEX_UNIT_PX, mValueTextSize);
+        seekBarValue.setFilters(new InputFilter[]{
+                new InputFilter.LengthFilter(String.valueOf(mMaxValue).length()),
+        });
+        seekBarValue.setEnabled(isEnabled());
+        seekBarValue.addTextChangedListener(seekBarListener);
+
+        measurementUnitView.setText(mMeasurementUnit);
+    }
+
+    @Override
+    protected Object onGetDefaultValue(TypedArray ta, int index) {
+        return ta.getInt(index, mDefaultValue);
+    }
+
+    @Override
+    protected void onSetInitialValue(boolean restoreValue, Object defaultValue) {
+        int average = (mMaxValue - mMinValue) / 2 + mMinValue;
+        int value;
+        if (restoreValue) {
+            value = getPersistedInt(average);
+        } else {
+            try {
+                value = (Integer) defaultValue;
+            } catch (Exception ex) {
+                Log.e(TAG, "Invalid default value: " + defaultValue.toString());
+                value = average;
+            }
+        }
+        mDefaultValue = value;
+        persistInt(value);
+    }
+
+    private static void setError(Context context, EditText textView, String error) {
+        textView.setError(error);
+        // android.R.color.holo_red_light: 0x01060016
+        int textColor = error == null ? android.R.color.black : 0x01060016;
+        textView.setTextColor(ContextCompat.getColor(context, textColor));
+    }
+
+    /* For interacting with preference */
+    public String getMeasurementUnit() {
+        return mMeasurementUnit;
+    }
+
+    public void setMeasurementUnit(String measurementUnit) {
+        mMeasurementUnit = measurementUnit;
+    }
+
+    public int getInterval() {
+        return mInterval;
+    }
+
+    public void setInterval(int interval) {
+        mInterval = interval;
+    }
+
+    public int getMinValue() {
+        return mMinValue;
+    }
+
+    public void setMinValue(int minValue) {
+        mMinValue = minValue;
+    }
+
+    public int getMaxValue() {
+        return mMaxValue;
+    }
+
+    public void setMaxValue(int maxValue) {
+        mMaxValue = maxValue;
+    }
+
+    public int getCurrentValue() {
+        return getPersistedInt(mDefaultValue);
+    }
+}
+
+
+    Identify any of these issues:
+    NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+NoLowMemoryResolver

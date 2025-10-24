@@ -1,0 +1,274 @@
+
+    Given the following performance issue:
+    When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Uses DOM parser, which loads entire XML into memory
+public class XmlParser {
+    public void parseXml(String filePath) {
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            DocumentBuilder builder = factory.newDocumentBuilder();
+            Document doc = builder.parse(filePath);
+            NodeList nodes = doc.getElementsByTagName("item"); 
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Uses XmlPullParser for incremental parsing
+public class XmlParser {
+    public void parseXml(String filePath) {
+        try {
+            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
+            XmlPullParser parser = factory.newPullParser();
+            parser.setInput(new FileReader(filePath));
+            
+            int eventType = parser.getEventType();
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                if (eventType == XmlPullParser.START_TAG && "item".equals(parser.getName())) {
+                    // Process item incrementally
+                }
+                eventType = parser.next();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+
+
+
+
+Example 2:
+// Inefficient: Uses DOM parser, which loads entire XML into memory
+DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+DocumentBuilder builder = factory.newDocumentBuilder();
+Document doc = builder.parse(xmlFile);
+
+NodeList nodes = doc.getElementsByTagName("product");
+for (int i=0; i<nodes.getLength(); i++) {
+    Element element = (Element) nodes.item(i);
+    String name = element.getAttribute("name");
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Uses XmlPullParser for incremental parsing
+XmlPullParser parser = Xml.newPullParser();
+parser.setInput(new FileReader(xmlFile));
+
+int eventType = parser.getEventType();
+while (eventType != XmlPullParser.END_DOCUMENT) {
+    if (eventType == XmlPullParser.START_TAG && "product".equals(parser.getName())) {
+        String name = parser.getAttributeValue(null, "name");
+    }
+    eventType = parser.next();
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /*******************************************************************************
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ ******************************************************************************/
+package the8472.utils;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.transform.Source;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamSource;
+import javax.xml.validation.Schema;
+import javax.xml.validation.SchemaFactory;
+import javax.xml.validation.Validator;
+import javax.xml.xpath.XPathConstants;
+import javax.xml.xpath.XPathExpression;
+import javax.xml.xpath.XPathExpressionException;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import org.xml.sax.SAXException;
+
+
+
+public class ConfigReader {
+	
+	public static class ParseException extends RuntimeException {
+		public ParseException(Exception cause) {
+			super(cause);
+		}
+	};
+	
+	FilesystemNotifications notifications;
+	Path configFile;
+	Schema schema;
+	Supplier<InputStream> defaults;
+	Document current;
+	
+	public ConfigReader(Path toRead, Supplier<InputStream> defaults, Supplier<InputStream> schemaSource) {
+		configFile = toRead;
+		this.defaults = defaults;
+		
+		try {
+			buildSchema(schemaSource.get());
+		} catch (SAXException e1) {
+			throw new RuntimeException(e1);
+		}
+		
+		if(!Files.exists(configFile)) {
+			try {
+				Files.copy(defaults.get(), configFile);
+			} catch (IOException e) {
+				// TODO Auto-generated catch block
+				e.printStackTrace();
+			}
+		}
+			
+	}
+	
+	private void buildSchema(InputStream source) throws SAXException {
+		// create a SchemaFactory capable of understanding WXS schemas
+		SchemaFactory schemaFactory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+
+		// load a WXS schema, represented by a Schema instance
+		Source schemaFile = new StreamSource(source);
+		schema = schemaFactory.newSchema(schemaFile);
+	}
+	
+	List<Runnable> callbacks = new ArrayList<>();
+	
+	public void addChangeCallback(Runnable callback) {
+		callbacks.add(callback);
+	}
+	
+	public void registerFsNotifications(FilesystemNotifications notifier) {
+		notifications = notifier;
+		notifier.addRegistration(configFile, (path, kind) -> {
+			if(path.equals(configFile)) {
+				current = readFile(configFile);
+				callbacks.forEach(Runnable::run);
+			}
+		});
+		
+	}
+	
+	
+	private void write(Path source) {
+		/*
+		JSONObject obj = new JSONObject(toWrite);
+		try {
+			Files.write(configFile, obj.toJSONString().getBytes(StandardCharsets.UTF_8));
+		} catch (IOException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		*/
+	}
+	
+	public Document read() {
+		if(current == null)
+			readConfig();
+		return current;
+	}
+	
+	void readConfig() {
+		current = readFile(configFile);
+		
+	}
+	
+	public Optional<String> get(XPathExpression expr) {
+		Node result;
+		try {
+			result = (Node) expr.evaluate(current, XPathConstants.NODE);
+		} catch (XPathExpressionException e) {
+			throw new RuntimeException(e);
+		}
+		
+		if(result == null)
+			return Optional.empty();
+		
+		return Optional.of(result.getTextContent());
+	}
+	
+	public Optional<Boolean> getBoolean(String path) {
+		return get(XMLUtils.buildXPath(path)).map(str -> str.equals("true") || str.equals("1"));
+	}
+	
+	public Optional<Long> getLong(String path) {
+		return get(XMLUtils.buildXPath(path)).map(Long::valueOf);
+	}
+	
+	public Stream<String> getAll(XPathExpression path) {
+		
+
+		NodeList result;
+		try {
+			result = (NodeList) path.evaluate(current, XPathConstants.NODESET);
+		} catch (XPathExpressionException e) {
+			throw new RuntimeException(e);
+		}
+		
+		if(result == null)
+			return Stream.empty();
+		
+		
+		
+		return IntStream.range(0, result.getLength()).mapToObj(result::item).map(Node::getTextContent);
+	}
+	
+	
+	Document readFile(Path p) {
+		Document document = null;
+		try {
+			// parse an XML document into a DOM tree
+			DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+			factory.setNamespaceAware(true);
+			DocumentBuilder parser = factory.newDocumentBuilder();
+			document = parser.parse(p.toFile());
+
+
+
+			// create a Validator instance, which can be used to validate an instance document
+			Validator validator = schema.newValidator();
+
+			// validate the DOM tree
+
+			validator.validate(new DOMSource(document));
+		} catch (SAXException | IOException | ParserConfigurationException e) {
+			throw new ParseException(e);
+		}
+
+		return document;
+	}
+
+	
+
+}
+
+Alright, let's tackle this problem step by step. So, the issue at hand is about identifying a performance problem in Android code related to XML parsing. Specifically, the concern is about using the TreeParser, which is inefficient because it loads the entire XML file into memory. Instead, it's recommended to use a StreamParser like XmlPullParser for better performance, especially with large files.  First, I need to understand what TreeParser and StreamParser do. From what I know, TreeParser parses the entire XML document and builds a tree structure in memory, which can be slow and memory-intensive for large files. On the other hand, StreamParser processes the XML incrementally, parsing it piece by piece, which is more efficient and uses less memory.  Now, looking at the provided code, I see that the ConfigReader class is responsible for reading and parsing XML configuration files. The key method here is readFile, which uses DocumentBuilderFactory and DocumentBuilder to parse the XML file into a Document object. This is a clear indication that it's using a DOM parser, which aligns with the TreeParser approach mentioned in the problem.  In the examples given, the inefficient code uses DocumentBuilderFactory and DocumentBuilder to parse the entire XML file into a Document object. The fix, however, uses XmlPullParserFactory and XmlPullParser to parse the XML incrementally. This suggests that the problem is about replacing the DOM parsing approach with a streaming approach.  So, in the ConfigReader class, the readFile method is using DocumentBuilderFactory and DocumentBuilder, which are part of the DOM parsing approach. This means that the code is indeed using an inefficient method for parsing XML files, especially for large files or performance-critical applications.  Moreover, the code has multiple places where it reads the XML file and processes it using the DOM approach. For example, in the readConfig method, it calls readFile, which uses the DOM parser. Similarly, in the get and getAll methods, it relies on the current Document object, which is built using the DOM parser.  Given that the problem specifically points out that using TreeParser (or DOM parser) should be avoided in favor of StreamParser, it's clear that the current implementation of ConfigReader has this performance issue.  To confirm, I'll look for any signs that the code might be using a streaming parser. Scanning through the imports and the code, I don't see any references to XmlPullParser or related classes. All the parsing is done through DocumentBuilderFactory and DocumentBuilder, which are part of the DOM parsing API.  Therefore, based on the analysis, the code does have the performance issue described. It uses the DOM parser, which is inefficient for large XML files, and should be replaced with a streaming parser like XmlPullParser for better performance.   Exists

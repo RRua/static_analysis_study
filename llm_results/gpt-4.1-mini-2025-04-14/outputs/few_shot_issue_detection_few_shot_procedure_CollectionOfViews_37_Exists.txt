@@ -1,0 +1,126 @@
+
+    Given the following performance issue:
+    CollectionOfViews
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Expected fix:
+
+
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.gianlu.aria2app.DownloadsListing;
+
+import android.app.Activity;
+import android.preference.PreferenceManager;
+import android.widget.ListView;
+
+import com.gianlu.aria2app.NetIO.JTA2.Download;
+import com.gianlu.aria2app.NetIO.JTA2.IDownloadList;
+import com.gianlu.aria2app.NetIO.JTA2.JTA2;
+import com.gianlu.aria2app.Utils;
+
+import java.io.IOException;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
+
+public class LoadDownloads implements Runnable {
+    private ListView listView;
+    private Activity context;
+    private ILoadDownloads handler;
+    private JTA2 jta2;
+    private boolean hideMetadata;
+
+    public LoadDownloads(Activity context, ListView listView, ILoadDownloads handler) {
+        this.listView = listView;
+        this.context = context;
+        this.handler = handler;
+
+        hideMetadata = PreferenceManager.getDefaultSharedPreferences(context).getBoolean("a2_hideMetadata", false);
+
+        try {
+            jta2 = Utils.readyJTA2(context);
+        } catch (IOException | NoSuchAlgorithmException ex) {
+            handler.onException(false, ex);
+            jta2 = null;
+        }
+    }
+
+    @Override
+    public void run() {
+        if (jta2 == null) return;
+
+        handler.onStart();
+        final List<DownloadItem> downloadsList = new ArrayList<>();
+
+        //Active
+        jta2.tellActive(new IDownloadList() {
+            @Override
+            public void onDownloads(List<Download> downloads) {
+                for (Download download : downloads) {
+                    if (hideMetadata && download.getName().startsWith("[METADATA]") && !download.followedBy.isEmpty())
+                        continue;
+                    downloadsList.add(new DownloadItem(download));
+                }
+
+                //Waiting
+                jta2.tellWaiting(new IDownloadList() {
+                    @Override
+                    public void onDownloads(List<Download> downloads) {
+                        for (Download download : downloads) {
+                            if (hideMetadata && download.getName().startsWith("[METADATA]") && !download.followedBy.isEmpty())
+                                continue;
+                            downloadsList.add(new DownloadItem(download));
+                        }
+
+                        //Stopped
+                        jta2.tellStopped(new IDownloadList() {
+                            @Override
+                            public void onDownloads(List<Download> downloads) {
+                                for (Download download : downloads) {
+                                    if (hideMetadata && download.getName().startsWith("[METADATA]") && !download.followedBy.isEmpty())
+                                        continue;
+                                    downloadsList.add(new DownloadItem(download));
+                                }
+                                final DownloadItemAdapter adapter = new DownloadItemAdapter(context, downloadsList);
+                                context.runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        listView.setAdapter(adapter);
+                                        handler.onEnd();
+                                    }
+                                });
+                            }
+
+                            @Override
+                            public void onException(boolean q, final Exception exception) {
+                                handler.onException(q, exception);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onException(boolean q, final Exception exception) {
+                        handler.onException(q, exception);
+                    }
+                });
+            }
+
+            @Override
+            public void onException(boolean q, final Exception exception) {
+                handler.onException(q, exception);
+            }
+        });
+    }
+}
+
+Exists

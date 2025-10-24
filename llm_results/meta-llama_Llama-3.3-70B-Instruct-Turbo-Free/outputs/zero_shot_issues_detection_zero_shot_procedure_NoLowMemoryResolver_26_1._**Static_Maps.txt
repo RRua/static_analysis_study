@@ -1,0 +1,175 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.github.axet.darknessimmunity;
+
+import android.content.ContentProvider;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.pm.ProviderInfo;
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.CancellationSignal;
+import android.provider.OpenableColumns;
+import android.support.annotation.Nullable;
+import android.webkit.MimeTypeMap;
+
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * <application>
+ * <provider
+ * android:name=".AssetsProvider"
+ * android:authorities="com.github.axet.appspace"
+ * android:exported="false"
+ * android:grantUriPermissions="true">
+ * </provider>
+ * </application>
+ */
+public class AssetsProvider extends ContentProvider {
+    static final String[] COLUMNS = {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
+
+    static Map<Uri, String> types = new HashMap<>();
+    static Map<Uri, String> names = new HashMap<>();
+    static Map<Uri, AssetFileDescriptor> files = new HashMap<>();
+
+    static ProviderInfo info;
+
+    @Override
+    public void attachInfo(Context context, ProviderInfo info) {
+        super.attachInfo(context, info);
+        this.info = info;
+        AssetManager am = getContext().getAssets();
+        try {
+            String[] a = am.list("");
+            for (String f : a) {
+                addFile(f, am.openFd(f));
+            }
+        } catch (IOException e) {
+        }
+    }
+
+    @Override
+    public boolean onCreate() {
+        return true;
+    }
+
+    @Override
+    public AssetFileDescriptor openAssetFile(Uri uri, String mode) throws FileNotFoundException {
+        AssetManager am = getContext().getAssets();
+        String file_name = uri.getLastPathSegment();
+        if (file_name == null)
+            throw new FileNotFoundException();
+        AssetFileDescriptor afd = null;
+        try {
+            afd = am.openFd(file_name);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return afd;
+    }
+
+    public static Uri addFile(String name, AssetFileDescriptor file) {
+        Uri u = Uri.parse(ContentResolver.SCHEME_CONTENT + "://" + info.authority + "/" + name);
+        String type = MimeTypeMap.getFileExtensionFromUrl(u.toString());
+        type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(type);
+        types.put(u, type);
+        names.put(u, name);
+        files.put(u, file);
+        return u;
+    }
+
+    @Override
+    public String getType(Uri p1) {
+        return types.get(p1);
+    }
+
+    @Nullable
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+        return null;
+    }
+
+    @Override
+    public int delete(Uri uri, String selection, String[] selectionArgs) {
+        return 0;
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
+        return 0;
+    }
+
+    @Override
+    public Cursor query(Uri p1, String[] p2, String p3, String[] p4, String p5) {
+        return null;
+    }
+
+    @Override
+    public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder, CancellationSignal cancellationSignal) {
+        if (projection == null) {
+            projection = COLUMNS;
+        }
+
+        String file_name = uri.getLastPathSegment();
+        if (file_name == null)
+            return null;
+
+        String[] cols = new String[projection.length];
+        Object[] values = new Object[projection.length];
+        int i = 0;
+        for (String col : projection) {
+            if (OpenableColumns.DISPLAY_NAME.equals(col)) {
+                cols[i] = OpenableColumns.DISPLAY_NAME;
+                values[i++] = names.get(uri);
+            } else if (OpenableColumns.SIZE.equals(col)) {
+                cols[i] = OpenableColumns.SIZE;
+                values[i++] = files.get(uri).getLength();
+            }
+        }
+        cols = copyOf(cols, i);
+        values = copyOf(values, i);
+        final MatrixCursor cursor = new MatrixCursor(cols, 1);
+        cursor.addRow(values);
+        return cursor;
+    }
+
+    private static String[] copyOf(String[] original, int newLength) {
+        final String[] result = new String[newLength];
+        System.arraycopy(original, 0, result, 0, newLength);
+        return result;
+    }
+
+    private static Object[] copyOf(Object[] original, int newLength) {
+        final Object[] result = new Object[newLength];
+        System.arraycopy(original, 0, result, 0, newLength);
+        return result;
+    }
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Static Maps**: The use of static maps (`types`, `names`, `files`) can lead to memory leaks if not properly cleared, as they will retain references to the data even after the provider is detached.
+
+2. **IOException Handling**: In the `attachInfo` method, the `IOException` is caught but not handled or logged, which can make it difficult to diagnose issues.
+
+3. **RuntimeException**: In the `openAssetFile` method, an `IOException` is caught and wrapped in a `RuntimeException`, which can make it difficult to handle the specific exception.
+
+4. **Null Pointer Exceptions**: In the `query` method, if `projection` is null, it is set to `COLUMNS`. However, if `uri` is null, a `NullPointerException` will be thrown when trying to access `uri.getLastPathSegment()`.
+
+5. **Unimplemented Methods**: The `insert`, `delete`, `update`, and `query` (with fewer parameters) methods are not implemented and will always return null or 0, which may not be the intended behavior.
+
+6. **Potential NPE in addFile**: If `info` is null when `addFile` is called, a `NullPointerException` will be thrown when trying to access `info.authority`.
+
+7. **MimeTypeMap**: The `MimeTypeMap` is used to get the MIME type from the file extension, but it may not always return the correct type, especially for files with unknown extensions.
+
+8. **AssetFileDescriptor**: The `AssetFileDescriptor` is stored in a static map, which can lead to file descriptor leaks if not properly closed.
+
+9. **Context**: The `Context` is obtained using `getContext()`, but it is not checked if the context is null before using it, which can lead to a `NullPointerException`.
+
+10. **ProviderInfo**: The `ProviderInfo` is stored in a static variable, which can lead to issues if the provider is used in a multi-process environment.

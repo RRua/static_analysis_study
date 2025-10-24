@@ -1,0 +1,387 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+*    This file is part of GPSLogger for Android.
+*
+*    GPSLogger for Android is free software: you can redistribute it and/or modify
+*    it under the terms of the GNU General Public License as published by
+*    the Free Software Foundation, either version 2 of the License, or
+*    (at your option) any later version.
+*
+*    GPSLogger for Android is distributed in the hope that it will be useful,
+*    but WITHOUT ANY WARRANTY; without even the implied warranty of
+*    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+*    GNU General Public License for more details.
+*
+*    You should have received a copy of the GNU General Public License
+*    along with GPSLogger for Android.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+package com.mendhak.gpslogger.loggers;
+
+import android.location.Location;
+import com.mendhak.gpslogger.common.RejectionHandler;
+import com.mendhak.gpslogger.common.Utilities;
+import org.slf4j.LoggerFactory;
+
+import java.io.*;
+import java.util.Date;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+
+public class Gpx10FileLogger implements IFileLogger
+{
+    protected final static Object lock = new Object();
+
+    private final static ThreadPoolExecutor EXECUTOR = new ThreadPoolExecutor(1, 1, 60, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(128), new RejectionHandler());
+    private File gpxFile = null;
+    private final boolean addNewTrackSegment;
+    private final int satelliteCount;
+    protected final String name = "GPX";
+    private static final org.slf4j.Logger tracer = LoggerFactory.getLogger(Gpx10FileLogger.class.getSimpleName());
+
+    Gpx10FileLogger(File gpxFile, boolean addNewTrackSegment, int satelliteCount)
+    {
+        this.gpxFile = gpxFile;
+        this.addNewTrackSegment = addNewTrackSegment;
+        this.satelliteCount = satelliteCount;
+    }
+
+
+    public void Write(Location loc) throws Exception
+    {
+        long time = loc.getTime();
+        if(time <= 0)
+        {
+            time = System.currentTimeMillis();
+        }
+        String dateTimeString = Utilities.GetIsoDateTime(new Date(time));
+
+        Gpx10WriteHandler writeHandler = new Gpx10WriteHandler(dateTimeString, gpxFile, loc, addNewTrackSegment, satelliteCount);
+        tracer.debug(String.format("There are currently %s tasks waiting on the GPX10 EXECUTOR.", EXECUTOR.getQueue().size()));
+        EXECUTOR.execute(writeHandler);
+    }
+
+    public void Annotate(String description, Location loc) throws Exception
+    {
+
+        long time = loc.getTime();
+        if(time <= 0)
+        {
+            time = System.currentTimeMillis();
+        }
+        String dateTimeString = Utilities.GetIsoDateTime(new Date(time));
+
+        Gpx10AnnotateHandler annotateHandler = new Gpx10AnnotateHandler(description, gpxFile, loc, dateTimeString);
+        tracer.debug(String.format("There are currently %s tasks waiting on the GPX10 EXECUTOR.", EXECUTOR.getQueue().size()));
+        EXECUTOR.execute(annotateHandler);
+
+    }
+
+    @Override
+    public String getName()
+    {
+        return name;
+    }
+
+
+}
+
+class Gpx10AnnotateHandler implements Runnable
+{
+    private static final org.slf4j.Logger tracer = LoggerFactory.getLogger(Gpx10AnnotateHandler.class.getSimpleName());
+    String description;
+    File gpxFile;
+    Location loc;
+    String dateTimeString;
+
+    public Gpx10AnnotateHandler(String description, File gpxFile, Location loc, String dateTimeString)
+    {
+        this.description = description;
+        this.gpxFile = gpxFile;
+        this.loc = loc;
+        this.dateTimeString = dateTimeString;
+    }
+
+    @Override
+    public void run()
+    {
+
+        synchronized (Gpx10FileLogger.lock)
+        {
+            if (!gpxFile.exists())
+            {
+                return;
+            }
+
+            if (!gpxFile.exists())
+            {
+                return;
+            }
+
+            int startPosition = 336;
+
+            String wpt = GetWaypointXml(loc, dateTimeString, description);
+
+            try
+            {
+
+                //Write to a temp file, delete original file, move temp to original
+                File gpxTempFile = new File(gpxFile.getAbsolutePath() + ".tmp");
+
+                BufferedInputStream bis = new BufferedInputStream(new FileInputStream(gpxFile));
+                BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(gpxTempFile));
+
+                int written = 0;
+                int readSize;
+                byte[] buffer = new byte[startPosition];
+                while ((readSize = bis.read(buffer)) > 0)
+                {
+                    bos.write(buffer, 0, readSize);
+                    written += readSize;
+
+                    System.out.println(written);
+
+                    if (written == startPosition)
+                    {
+                        bos.write(wpt.getBytes());
+                        buffer = new byte[20480];
+                    }
+
+                }
+
+                bis.close();
+                bos.close();
+
+                gpxFile.delete();
+                gpxTempFile.renameTo(gpxFile);
+
+                tracer.debug("Finished annotation to GPX10 File");
+            }
+            catch (Exception e)
+            {
+                tracer.error("Gpx10FileLogger.Annotate", e);
+            }
+
+        }
+    }
+
+    String GetWaypointXml(Location loc, String dateTimeString, String description)
+    {
+
+        StringBuilder waypoint = new StringBuilder();
+
+        waypoint.append("\n<wpt lat=\"")
+                .append(String.valueOf(loc.getLatitude()))
+                .append("\" lon=\"")
+                .append(String.valueOf(loc.getLongitude()))
+                .append("\">");
+
+        if (loc.hasAltitude())
+        {
+            waypoint.append("<ele>").append(String.valueOf(loc.getAltitude())).append("</ele>");
+        }
+
+        waypoint.append("<time>").append(dateTimeString).append("</time>");
+        waypoint.append("<name>").append(description).append("</name>");
+
+        waypoint.append("<src>").append(loc.getProvider()).append("</src>");
+        waypoint.append("</wpt>\n");
+
+        return waypoint.toString();
+    }
+}
+
+
+class Gpx10WriteHandler implements Runnable
+{
+    private static final org.slf4j.Logger tracer = LoggerFactory.getLogger(Gpx10WriteHandler.class.getSimpleName());
+    String dateTimeString;
+    Location loc;
+    private File gpxFile = null;
+    private boolean addNewTrackSegment;
+    private int satelliteCount;
+
+    public Gpx10WriteHandler(String dateTimeString, File gpxFile, Location loc, boolean addNewTrackSegment, int satelliteCount)
+    {
+        this.dateTimeString = dateTimeString;
+        this.addNewTrackSegment = addNewTrackSegment;
+        this.gpxFile = gpxFile;
+        this.loc = loc;
+        this.satelliteCount = satelliteCount;
+    }
+
+
+    @Override
+    public void run()
+    {
+        synchronized (Gpx10FileLogger.lock)
+        {
+
+            try
+            {
+                if (!gpxFile.exists())
+                {
+                    gpxFile.createNewFile();
+
+                    FileOutputStream initialWriter = new FileOutputStream(gpxFile, true);
+                    BufferedOutputStream initialOutput = new BufferedOutputStream(initialWriter);
+
+                    StringBuilder initialXml = new StringBuilder();
+                    initialXml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>");
+                    initialXml.append("<gpx version=\"1.0\" creator=\"GPSLogger - http://gpslogger.mendhak.com/\" ");
+                    initialXml.append("xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" ");
+                    initialXml.append("xmlns=\"http://www.topografix.com/GPX/1/0\" ");
+                    initialXml.append("xsi:schemaLocation=\"http://www.topografix.com/GPX/1/0 ");
+                    initialXml.append("http://www.topografix.com/GPX/1/0/gpx.xsd\">");
+                    initialXml.append("<time>").append(dateTimeString).append("</time>").append("<trk></trk></gpx>");
+                    initialOutput.write(initialXml.toString().getBytes());
+                    initialOutput.flush();
+                    initialOutput.close();
+
+                    //New file, so new segment.
+                    addNewTrackSegment = true;
+                }
+
+                int offsetFromEnd = (addNewTrackSegment) ? 12 : 21;
+                long startPosition = gpxFile.length() - offsetFromEnd;
+                String trackPoint = GetTrackPointXml(loc, dateTimeString);
+
+                RandomAccessFile raf = new RandomAccessFile(gpxFile, "rw");
+                raf.seek(startPosition);
+                raf.write(trackPoint.getBytes());
+                raf.close();
+                tracer.debug("Finished writing to GPX10 file");
+
+            }
+            catch (Exception e)
+            {
+                tracer.error("Gpx10FileLogger.Write", e);
+            }
+
+        }
+
+    }
+
+    String GetTrackPointXml(Location loc, String dateTimeString)
+    {
+
+        StringBuilder track = new StringBuilder();
+
+        if (addNewTrackSegment)
+        {
+            track.append("<trkseg>");
+        }
+
+        track.append("<trkpt lat=\"")
+                .append(String.valueOf(loc.getLatitude()))
+                .append("\" lon=\"")
+                .append(String.valueOf(loc.getLongitude()))
+                .append("\">");
+
+        if (loc.hasAltitude())
+        {
+            track.append("<ele>").append(String.valueOf(loc.getAltitude())).append("</ele>");
+        }
+
+        track.append("<time>").append(dateTimeString).append("</time>");
+
+        if (loc.hasBearing())
+        {
+            track.append("<course>").append(String.valueOf(loc.getBearing())).append("</course>");
+        }
+
+        if (loc.hasSpeed())
+        {
+            track.append("<speed>").append(String.valueOf(loc.getSpeed())).append("</speed>");
+        }
+
+        track.append("<src>").append(loc.getProvider()).append("</src>");
+
+        if (satelliteCount > 0)
+        {
+            track.append("<sat>").append(String.valueOf(satelliteCount)).append("</sat>");
+        }
+
+        if(loc.getExtras()!=null){
+            String hdop = loc.getExtras().getString("HDOP");
+            String pdop = loc.getExtras().getString("PDOP");
+            String vdop = loc.getExtras().getString("VDOP");
+            String geoidheight = loc.getExtras().getString("GEOIDHEIGHT");
+            String ageofdgpsdata = loc.getExtras().getString("AGEOFDGPSDATA");
+            String dgpsid = loc.getExtras().getString("DGPSID");
+
+            if(!Utilities.IsNullOrEmpty(hdop)){
+                track.append("<hdop>").append(hdop).append("</hdop>");
+            }
+
+            if(!Utilities.IsNullOrEmpty(vdop)){
+                track.append("<vdop>").append(vdop).append("</vdop>");
+            }
+
+            if(!Utilities.IsNullOrEmpty(pdop)){
+                track.append("<pdop>").append(pdop).append("</pdop>");
+            }
+
+            if(!Utilities.IsNullOrEmpty(geoidheight)){
+                track.append("<geoidheight>").append(geoidheight).append("</geoidheight>");
+            }
+
+            if(!Utilities.IsNullOrEmpty(ageofdgpsdata)){
+                track.append("<ageofdgpsdata>").append(ageofdgpsdata).append("</ageofdgpsdata>");
+            }
+
+            if(!Utilities.IsNullOrEmpty(dgpsid)){
+                track.append("<dgpsid>").append(dgpsid).append("</dgpsid>");
+            }
+        }
+
+
+
+
+        track.append("</trkpt>\n");
+
+        track.append("</trkseg></trk></gpx>");
+
+        return track.toString();
+    }
+
+}
+
+
+
+
+    Identify any of these issues:
+    InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseStringBufferForStringAppends

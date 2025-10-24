@@ -1,0 +1,215 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.example.formfun.graphics;
+
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Point;
+import android.graphics.PorterDuff.Mode;
+import android.graphics.Rect;
+import android.util.Log;
+import android.view.Display;
+import android.view.MotionEvent;
+import android.view.WindowManager;
+import java.util.ArrayList;
+
+/**
+ * Created by ROHIT on 23-05-2017.
+ */
+
+public class GraphicThread extends Thread {
+
+    private boolean running = false;
+    private final int refresh_rate=6;
+
+    static {
+        System.loadLibrary("process");
+    }
+
+    private GraphicSurface Gs;
+    private ArrayList<BoundaryPoints> mazesarraylist;
+    private ArrayList<BoundaryPoints> ballsarraylist;
+
+    private Canvas c = null;
+    private Createbox2d box2d;
+    private  ArrayList<Ball>balls=new ArrayList<Ball>();
+    private  ArrayList<Maze>mazes=new ArrayList<Maze>();
+    private Surface s1,s2,s3,s4;
+    private float screenheight,screenwidth;
+    private float MIN = -3.0f;
+    private float MAX = 3.0f;
+    private long objectaddress;
+
+
+    public GraphicThread(GraphicSurface Gs ,Context context) {
+        this.Gs = Gs;
+        box2d=new Createbox2d();// create box2d world
+        box2d.listenForCollisions(context); // box2d collision listener
+    }
+
+    public void setRunning(boolean run) {
+        running = run;
+    }
+
+    public void setAddressandScreenSize(long address,float screen_width, float screen_height ) {
+        objectaddress = address;
+        screenwidth = screen_width;
+        screenheight = screen_height;
+        box2d.setScreenSize(screen_width,screen_height);
+
+    }
+
+    public float limit(float value) {
+        return Math.max(MIN, Math.min(value, MAX));
+    }
+
+    @SuppressLint("NewApi")
+    public void run() {
+        long previousTime, currentTime;
+        previousTime = System.currentTimeMillis();
+
+        //border surfaces so that ball won't go out of the screen
+        s1=new Surface(0,0,screenwidth,0,box2d);
+        s2=new Surface(screenwidth,0,screenwidth,screenheight,box2d);
+        s3=new Surface(screenwidth,screenheight,0,screenheight,box2d);
+        s4=new Surface(0,screenheight,0,0,box2d);
+
+        mazesarraylist = getmazesarraylist(objectaddress); // jni call to get maze points
+
+        if(mazesarraylist!=null)
+            for(int i=0;i<mazesarraylist.size();i++)
+            {
+                mazes.add(new Maze(mazesarraylist.get(i),box2d)); //add maze points to maze for creating box2d body
+            }
+
+        ballsarraylist = getballsarraylist(objectaddress); // jni call to get ball points
+
+        if(ballsarraylist!=null)
+            for(int i=0;i<ballsarraylist.size();i++)
+            {
+                //add ball points to ball for creating box2d body
+                balls.add(new Ball(ballsarraylist.get(i).getPoints().get(0).x, ballsarraylist.get(i).getPoints().get(0).y,ballsarraylist.get(i).getPoints().get(1).x ,box2d));
+            }
+
+        while(running) {
+            //  Canvas c = null;
+
+            currentTime = System.currentTimeMillis();
+            while ((currentTime - previousTime) < refresh_rate) {
+                currentTime = System.currentTimeMillis();
+            }
+            previousTime = currentTime;
+
+            box2d.step(); //box2d step
+            for(Ball ball:balls)
+            {
+                Log.v("APP",String.valueOf("force gs roll "+limit(Gs.getRoll())+" , gs picth "+limit(Gs.getRoll())));
+                /// ball.addforce(Gs.getXvalue(), Gs.getYvalue());
+                ball.addforce(-limit(Gs.getRoll()), -limit(Gs.getPitch())); // add force on ball
+            }
+
+
+
+            try
+            {
+                c=Gs.getHolder().lockCanvas();
+                synchronized(Gs.getHolder())
+                {
+                    c.drawColor(Color.TRANSPARENT);
+                    c.drawColor(0,Mode.CLEAR);
+                    //display border
+                    s1.display(c);
+                    s2.display(c);
+                    s3.display(c);
+                    s4.display(c);
+                    for(Maze maze:mazes) {
+                        maze.display(c);  //display maze
+                    }
+
+                    for(Ball ball:balls)
+                    {
+                        ball.display(c); //bisplay balls
+                    }
+                }
+            }
+            finally
+            {
+                if (c != null) {
+                    Gs.getHolder().unlockCanvasAndPost(c);
+                }
+            }
+
+        }
+        try {
+            Thread.sleep(refresh_rate-5); // Wait some time till I need to display again
+        } catch (InterruptedException e) {
+            // TODO Auto-generated catch block
+            e.printStackTrace();
+        }
+
+    }
+
+    void destoryAll()
+    {
+        if(s1 != null)
+            s1.destory();
+        if(s2 != null)
+            s2.destory();
+        if(s3 != null)
+            s3.destory();
+        if(s4 != null)
+            s4.destory();
+
+        for(Maze maze:mazes) {
+            maze.destory();  //display maze
+        }
+
+        for(Ball ball:balls)
+        {
+            ball.destory(); //bisplay balls
+        }
+
+    }
+
+
+    private static native ArrayList<BoundaryPoints> getmazesarraylist(long selfAddr);
+    private static native ArrayList<BoundaryPoints> getballsarraylist(long selfAddr);
+}
+
+
+    Identify any of these issues:
+    SlowForLoop: The standard version of the for loop is slower than the for-each loop. Therefore, Android developers should always use an enhanced version of the loop to improve the efﬁciency of the app.
+DrawAllocation: You should avoid allocating objects during a drawing or layout operation. These are called frequently, so a smooth UI can be interrupted by garbage collection pauses caused by the object allocations. The way this is generally handled is to allocate the needed objects up front and to reuse them for each drawing operation. Some methods allocate memory on your behalf (such as Bitmap.create), and these should be handled in the same way.
+Recycle: Many resources, such as TypedArrays, VelocityTrackers, etc., should be recycled (with a recycle() call) after use. This lint check looks for missing recycle() calls.
+WakeLock: Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout. If an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+*: The code doesn't call `invalidate()` without specifying a rect, so this isn't applicable.  20. **UnsupportedHardwareAcceleration**: The drawing operations seem standard and don't use methods that bypass hardware acceleration.  21. **HeavyAsyncTask**: The code doesn't use `AsyncTask`, so this isn't relevant.  22. **HeavyServiceStart**: There's no `Service` involved here.  23. **HeavyBroadcastReceiver**: No `BroadcastReceiver` is used, so this isn't applicable.  24. **BitmapFormatUsage**: The code doesn't explicitly create or manipulate bitmaps in a way that's memory-intensive.  After this analysis, the main issues seem to be related to the class structure and method length. The `GraphicThread` class handles multiple responsibilities, which aligns with the **BLOBClass** issue. Additionally, the `run()` method is quite long and complex, fitting the **Longmethod** and contributing to a **ComplexClass** issue.   The identified issues in the provided Android code are:  BLOBClass, Longmethod, ComplexClass

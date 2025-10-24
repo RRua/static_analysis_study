@@ -1,0 +1,285 @@
+
+    Given the following performance issue:
+    CollectionOfBitmaps
+    The collection of bitmaps is a resource intensive process and should be avoided
+    and these Android code samples containing such issue:
+    Example 1:
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ *   Copyright (c) 2009 - 2015 Carmen Alvarez
+ *
+ *   This file is part of Nounours for Android.
+ *
+ *   Nounours for Android is free software: you can redistribute it and/or modify
+ *   it under the terms of the GNU General Public License as published by
+ *   the Free Software Foundation, either version 3 of the License, or
+ *   (at your option) any later version.
+ *
+ *   Nounours for Android is distributed in the hope that it will be useful,
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *   GNU General Public License for more details.
+ *
+ *   You should have received a copy of the GNU General Public License
+ *   along with Nounours for Android.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package ca.rmen.nounours.nounours;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import android.app.Activity;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.drawable.AnimationDrawable;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.util.Log;
+import android.widget.ImageView;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import ca.rmen.nounours.Constants;
+import ca.rmen.nounours.NounoursAnimationHandler;
+import ca.rmen.nounours.compat.BitmapCompat;
+import ca.rmen.nounours.data.Animation;
+import ca.rmen.nounours.data.AnimationImage;
+import ca.rmen.nounours.data.Image;
+
+/**
+ * Manages the Nounours animations displayed to the Android device.
+ *
+ * @author Carmen Alvarez
+ */
+class AnimationHandler implements NounoursAnimationHandler {
+    private static final String TAG = Constants.TAG + AnimationHandler.class.getSimpleName();
+
+    private final AndroidNounours mNounours;
+    private final Context mContext;
+    private final ImageView mImageView;
+    private final ImageCache mImageCache;
+
+    private final Map<String, AnimationDrawable> mAnimationCache = new HashMap<>();
+    private final Map<Bitmap, BitmapDrawable> mBitmapDrawables = new HashMap<>();
+
+    public AnimationHandler(Context context, AndroidNounours nounours, ImageView imageView, ImageCache imageCache) {
+        mContext = context;
+        mNounours = nounours;
+        mImageView = imageView;
+        mImageCache = imageCache;
+    }
+
+    public void reset() {
+        for (AnimationDrawable animationDrawable : mAnimationCache.values()) {
+            purgeAnimationDrawable(animationDrawable);
+        }
+        mAnimationCache.clear();
+        for (Bitmap bitmap : mBitmapDrawables.keySet()) {
+            if (bitmap != null && !bitmap.isRecycled())
+                bitmap.recycle();
+        }
+        mBitmapDrawables.clear();
+    }
+
+    private void purgeAnimationDrawable(AnimationDrawable animationDrawable) {
+        animationDrawable.stop();
+        for (int i = 0; i < animationDrawable.getNumberOfFrames(); i++) {
+            Drawable frame = animationDrawable.getFrame(i);
+            if (frame instanceof BitmapDrawable) {
+                BitmapDrawable bmDrawable = (BitmapDrawable) frame;
+                Bitmap bitmap = bmDrawable.getBitmap();
+                if (bitmap != null && !bitmap.isRecycled())
+                    bitmap.recycle();
+            }
+        }
+
+    }
+
+    /**
+     * @return true if an animation is currently active.
+     * @see ca.rmen.nounours.Nounours#isAnimationRunning()
+     */
+    public boolean isAnimationRunning() {
+        Log.v(TAG, "isAnimationRunning");
+        final AnimationDrawable currentAnimation = getCurrentAnimationDrawable();
+        if (currentAnimation == null) {
+            Log.v(TAG, "Not running any animation");
+            return false;
+
+        }
+        // It is not running
+        if (!currentAnimation.isRunning()) {
+            return false;
+        }
+        // For some reason, isRunning() can be true, even after the animation
+        // has completed. The animation is stuck
+        // on its last frame.
+        final Drawable currentImage = currentAnimation.getCurrent();
+        final Drawable lastImage = currentAnimation.getFrame(currentAnimation.getNumberOfFrames() - 1);
+        // If we're stuck on the last frame, close the animation.
+        if (currentImage == lastImage) {
+            Log.v(TAG, "isRunning true, yet on last image?");
+            currentAnimation.stop();
+            return false;
+        }
+        Log.v(TAG, "Currently running animation");
+        return true;
+    }
+
+    /**
+     * @return the currently running android animation, if any.
+     */
+    private AnimationDrawable getCurrentAnimationDrawable() {
+        final Drawable currentDrawable = mImageView.getDrawable();
+        // First see if an animation is visible on the screen.
+        if (currentDrawable instanceof AnimationDrawable) {
+            return (AnimationDrawable) currentDrawable;
+        }
+        return null;
+    }
+
+    /**
+     * The user selected an animation from the menu. Display the animation.
+     *
+     * @see ca.rmen.nounours.Nounours#doAnimation(Animation, boolean)
+     */
+    public void doAnimation(final Animation animation, final boolean isDynamicAnimation) {
+        Log.v(TAG, "doAnimation: " + animation);
+        final Runnable runnable = new Runnable() {
+            public void run() {
+                // Create an Android animation.
+                final AnimationDrawable animationDrawable = createAnimation(animation, !isDynamicAnimation);
+                if (animationDrawable == null) {
+                    Log.v(TAG, "No animation " + animation.getId());
+                    return;
+                }
+
+                // Display the Android animation.
+                mImageView.setImageDrawable(animationDrawable);
+
+                animationDrawable.start();
+                animationDrawable.setOneShot(true);
+                Log.v(TAG, "launched animation " + animation.getId());
+            }
+        };
+        mNounours.runTask(runnable);
+
+    }
+
+    /**
+     * Stop the currently running animation, if there is one.
+     *
+     * @see ca.rmen.nounours.Nounours#stopAnimation()
+     */
+    public void stopAnimation() {
+        final AnimationDrawable animation = getCurrentAnimationDrawable();
+        if (animation != null) {
+            animation.stop();
+        }
+    }
+
+    /**
+     * Create an Android animation given the nounours animation data.
+     *
+     * @param doCache if true, this image sequence will be stored in memory for future use.
+     */
+    private AnimationDrawable createAnimation(final Animation animation, boolean doCache) {
+        Log.v(TAG, "createAnimation " + animation + " doCache = " + doCache);
+        // First see if we have this stored in memory.
+        AnimationDrawable animationDrawable = mAnimationCache.get(animation.getId());
+        if (animationDrawable != null) {
+            return animationDrawable;
+        }
+
+        // Create the android animation.
+        animationDrawable = new AnimationDrawable();
+        if (doCache)
+            mAnimationCache.put(animation.getId(), animationDrawable);
+
+        // Go through the list of images in the nounours animation, "repeat"
+        // times.
+        for (int i = 0; i < animation.getRepeat(); i++) {
+            for (final AnimationImage animationImage : animation.getImages()) {
+                // Make sure the image exists.
+                final Image image = mNounours.getImages().get(animationImage.getImageId());
+                if (image == null) {
+                    Log.v(TAG, "No image " + animationImage);
+                    return null;
+                }
+                // Get the android image and add it to the android animation.
+                final Bitmap bitmap = mImageCache.getDrawableImage(image);
+                if (bitmap == null)
+                    return null;
+
+                BitmapDrawable drawable = getDrawable(bitmap);
+                if (drawable == null)
+                    return null;
+                animationDrawable.addFrame(drawable, (int) (animation.getInterval() * animationImage.getDuration()));
+
+            }
+        }
+        // Add the default image at the end.
+        final Bitmap bitmap = mImageCache.getDrawableImage(mNounours.getDefaultImage());
+        if (bitmap == null)
+            return null;
+        BitmapDrawable drawable = getDrawable(bitmap);
+        if (drawable == null)
+            return null;
+        animationDrawable.addFrame(drawable, animation.getInterval());
+        Log.v(TAG, "Loaded animation " + animation.getId());
+
+        return animationDrawable;
+    }
+
+    /**
+     * Store bitmap drawables for bitmaps in cache.
+     */
+    private BitmapDrawable getDrawable(Bitmap bitmap) {
+        BitmapDrawable result = mBitmapDrawables.get(bitmap);
+        if (result != null)
+            return result;
+        result = BitmapCompat.createBitmapDrawable(mContext, bitmap);
+        mBitmapDrawables.put(bitmap, result);
+        return result;
+    }
+
+    /**
+     * Store all animations in memory for performance.
+     */
+    boolean cacheAnimations() {
+        Log.v(TAG, "cacheAnimations");
+        final Map<String, Animation> animations = mNounours.getAnimations();
+        for (final String animationId : animations.keySet()) {
+            final Animation animation = animations.get(animationId);
+            AnimationDrawable animationDrawable = createAnimation(animation, true);
+            if (animationDrawable == null)
+                return false;
+        }
+        return true;
+    }
+
+    /**
+     * The implementing class may implement this to add the menu item for the
+     * animation, as it is read from the CSV file. If this must be handled
+     * later, the method {#link {@link ca.rmen.nounours.data.Theme#getAnimations()} may be used instead.
+     */
+    public void addAnimation(Animation animation) {
+        // Do nothing
+    }
+
+    public void onDestroy() {
+        mAnimationCache.clear();
+        mBitmapDrawables.clear();
+    }
+}
+
+Alright, I'm trying to figure out if the provided Android code has a performance issue related to a "CollectionOfBitmaps." From what I understand, the issue is about using a collection of bitmaps in a way that's resource-intensive and should be avoided.   Looking at the code, I see that there's a class called AnimationHandler. It has a few key components:  1. **mAnimationCache**: This is a Map that stores AnimationDrawable objects with animation IDs as keys. It's used to cache animations so they don't have to be recreated every time they're needed.  2. **mBitmapDrawables**: Another Map that stores BitmapDrawable objects with Bitmaps as keys. This seems to be a cache for bitmap drawables to avoid recreating them.  3. **createAnimation method**: This method builds an AnimationDrawable. It loops through images, gets their bitmaps from an ImageCache, converts them to BitmapDrawables using getDrawable(), and adds them as frames to the animation.  4. **getDrawable method**: This checks if a BitmapDrawable for a given bitmap already exists in mBitmapDrawables. If it does, it returns the cached one; otherwise, it creates a new one and stores it.  5. **reset method**: This clears the caches and recycles bitmaps that aren't null and haven't been recycled yet.  Now, the potential issue is whether collecting these bitmaps and drawables in maps (mAnimationCache and mBitmapDrawables) could cause memory problems.   - **mAnimationCache**: Storing AnimationDrawables could be memory-intensive because each AnimationDrawable contains multiple bitmaps. If many animations are cached, this could consume a lot of memory, especially on devices with limited resources.  - **mBitmapDrawables**: Storing BitmapDrawables for each bitmap might also take up significant memory. If the app deals with many large bitmaps, this cache could bloat the memory usage.  However, the code does have a reset() method that clears these caches and recycles bitmaps. This suggests that there's an attempt to manage memory by releasing resources when necessary. But if these caches are not properly managed—like not being cleared often enough or holding onto bitmaps longer than needed—it could still lead to performance issues.  Another thing to consider is the use of HashMaps for caching. While they're efficient for lookups, they don't automatically handle memory limits, so the app could be using more memory than intended if the caches grow too large.  In the createAnimation method, each frame is added to the AnimationDrawable, and each bitmap is cached. If the animations have many frames or are frequently created and not cleared, this could accumulate a lot of bitmaps in memory.  But the code does seem to have measures in place to recycle bitmaps when resetting. So, whether the issue exists might depend on how often reset() is called and whether there are scenarios where the caches grow without being cleared.  Overall, while there are mechanisms to manage memory, the use of these collections could still be a point of resource intensity if not carefully handled. Therefore, the performance issue related to CollectionOfBitmaps likely exists in this code.   The code provided does contain a potential performance issue related to the collection of bitmaps. The use of `mAnimationCache` and `mBitmapDrawables` as maps to cache animations and bitmap drawables can lead to memory-intensive operations, especially if not properly managed. While there are measures in place to recycle bitmaps and clear caches, the accumulation of these resources could still cause performance issues if not carefully handled.  **Answer:** Exists

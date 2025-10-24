@@ -1,0 +1,278 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.boardgamegeek.ui.dialog;
+
+import android.app.DatePickerDialog.OnDateSetListener;
+import android.app.Dialog;
+import android.content.DialogInterface;
+import android.os.Bundle;
+import android.support.annotation.NonNull;
+import android.support.annotation.Nullable;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.FragmentManager;
+import android.support.v7.app.AlertDialog;
+import android.text.TextUtils;
+import android.text.format.DateUtils;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.DatePicker;
+import android.widget.EditText;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import com.boardgamegeek.R;
+import com.boardgamegeek.provider.BggContract.Collection;
+import com.boardgamegeek.ui.adapter.AutoCompleteAdapter;
+import com.boardgamegeek.ui.model.PrivateInfo;
+import com.boardgamegeek.ui.widget.DatePickerDialogFragment;
+import com.boardgamegeek.ui.widget.TextInputAutoCompleteTextView;
+import com.boardgamegeek.util.DateTimeUtils;
+import com.boardgamegeek.util.DialogUtils;
+import com.boardgamegeek.util.PresentationUtils;
+import com.boardgamegeek.util.StringUtils;
+
+import java.text.DecimalFormat;
+import java.util.Calendar;
+
+import butterknife.BindView;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import hugo.weaving.DebugLog;
+import icepick.Icepick;
+import icepick.State;
+
+public class PrivateInfoDialogFragment extends DialogFragment {
+	private static final DecimalFormat CURRENCY_FORMAT = new DecimalFormat("0.00");
+	private static final String DATE_PICKER_DIALOG_TAG = "DATE_PICKER_DIALOG";
+
+	public interface PrivateInfoDialogListener {
+		void onFinishEditDialog(PrivateInfo privateInfo);
+	}
+
+	private ViewGroup root;
+	private PrivateInfoDialogListener listener;
+	@BindView(R.id.price_currency) Spinner priceCurrencyView;
+	@BindView(R.id.price) EditText priceView;
+	@BindView(R.id.current_value_currency) Spinner currentValueCurrencyView;
+	@BindView(R.id.current_value) EditText currentValueView;
+	@BindView(R.id.quantity) EditText quantityView;
+	@BindView(R.id.acquisition_date_label) TextView acquisitionDateLabelView;
+	@BindView(R.id.acquisition_date) TextView acquisitionDateView;
+	@BindView(R.id.acquired_from) TextInputAutoCompleteTextView acquiredFromView;
+	@BindView(R.id.inventory_location) TextInputAutoCompleteTextView inventoryLocationView;
+
+	private AutoCompleteAdapter acquiredFromAdapter;
+	private AutoCompleteAdapter inventoryLocationAdapter;
+
+	@State String priceCurrency;
+	@State double price;
+	@State String currentValueCurrency;
+	@State double currentValue;
+	@State String quantity;
+	@State String acquisitionDate;
+	@State String acquiredFrom;
+	@State String inventoryLocation;
+
+	@NonNull
+	public static PrivateInfoDialogFragment newInstance(@Nullable ViewGroup root, PrivateInfoDialogListener listener) {
+		PrivateInfoDialogFragment fragment = new PrivateInfoDialogFragment();
+		fragment.initialize(root, listener);
+		return fragment;
+	}
+
+	private void initialize(@Nullable ViewGroup root, PrivateInfoDialogListener listener) {
+		this.root = root;
+		this.listener = listener;
+	}
+
+	@Override
+	@NonNull
+	public Dialog onCreateDialog(Bundle savedInstanceState) {
+		LayoutInflater layoutInflater = LayoutInflater.from(getActivity());
+		View rootView = layoutInflater.inflate(R.layout.dialog_private_info, root, false);
+		ButterKnife.bind(this, rootView);
+
+		Icepick.restoreInstanceState(this, savedInstanceState);
+		populateUi();
+
+		AlertDialog.Builder builder = new AlertDialog.Builder(getContext(), R.style.Theme_bgglight_Dialog_Alert);
+		builder.setTitle(R.string.title_private_info);
+		builder.setView(rootView)
+			.setNegativeButton(R.string.cancel, null)
+			.setPositiveButton(R.string.ok, new DialogInterface.OnClickListener() {
+				@Override
+				public void onClick(DialogInterface dialog, int which) {
+					if (listener != null) {
+						PrivateInfo privateInfo = new PrivateInfo(
+							priceCurrencyView.getSelectedItem().toString(),
+							StringUtils.parseDouble(priceView.getText().toString().trim()),
+							currentValueCurrencyView.getSelectedItem().toString(),
+							StringUtils.parseDouble(currentValueView.getText().toString().trim()),
+							StringUtils.parseInt(quantityView.getText().toString().trim(), 1),
+							acquisitionDate,
+							acquiredFromView.getText().toString().trim(),
+							inventoryLocationView.getText().toString().trim());
+						listener.onFinishEditDialog(privateInfo);
+					}
+				}
+			});
+
+		final AlertDialog dialog = builder.create();
+		DialogUtils.requestFocus(dialog);
+		return dialog;
+	}
+
+	@Override
+	public void onResume() {
+		super.onResume();
+
+		acquiredFromAdapter = new AutoCompleteAdapter(getContext(), Collection.PRIVATE_INFO_ACQUIRED_FROM, Collection.buildAcquiredFromUri());
+		acquiredFromView.setAdapter(acquiredFromAdapter);
+
+		inventoryLocationAdapter = new AutoCompleteAdapter(getContext(), Collection.PRIVATE_INFO_INVENTORY_LOCATION, Collection.buildInventoryLocationUri());
+		inventoryLocationView.setAdapter(inventoryLocationAdapter);
+	}
+
+	@Override
+	public void onPause() {
+		super.onPause();
+		if (acquiredFromAdapter != null) acquiredFromAdapter.changeCursor(null);
+		if (inventoryLocationAdapter != null) inventoryLocationAdapter.changeCursor(null);
+	}
+
+	@Override
+	public void onSaveInstanceState(Bundle outState) {
+		super.onSaveInstanceState(outState);
+		Icepick.saveInstanceState(this, outState);
+	}
+
+	private void populateUi() {
+		setUpCurrencyView(priceCurrencyView, priceCurrency);
+		setUpValue(priceView, price);
+		setUpCurrencyView(currentValueCurrencyView, currentValueCurrency);
+		setUpValue(currentValueView, currentValue);
+		PresentationUtils.setAndSelectExistingText(quantityView, quantity);
+		showOrHideAcquisitionDateLabel();
+		acquisitionDateView.setText(DateTimeUtils.formatDateFromApi(getContext(), acquisitionDate));
+		PresentationUtils.setAndSelectExistingText(acquiredFromView, acquiredFrom);
+		PresentationUtils.setAndSelectExistingText(inventoryLocationView, inventoryLocation);
+	}
+
+	private void setUpCurrencyView(Spinner spinner, String item) {
+		ArrayAdapter<CharSequence> priceCurrencyAdapter = ArrayAdapter.createFromResource(getContext(), R.array.currency, android.R.layout.simple_spinner_item);
+		priceCurrencyAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+		spinner.setAdapter(priceCurrencyAdapter);
+		spinner.setSelection(priceCurrencyAdapter.getPosition(item));
+	}
+
+	private void setUpValue(EditText editText, double value) {
+		if (value == 0.0) {
+			editText.setText("");
+		} else {
+			PresentationUtils.setAndSelectExistingText(editText, CURRENCY_FORMAT.format(value));
+		}
+	}
+
+	private void showOrHideAcquisitionDateLabel() {
+		acquisitionDateLabelView.setVisibility(TextUtils.isEmpty(acquisitionDate) ? View.INVISIBLE : View.VISIBLE);
+	}
+
+	@DebugLog
+	@OnClick(R.id.acquisition_date)
+	public void onDateClick() {
+		final FragmentManager fragmentManager = getFragmentManager();
+		if (fragmentManager == null) return;
+		DatePickerDialogFragment datePickerDialogFragment = (DatePickerDialogFragment) fragmentManager.findFragmentByTag(DATE_PICKER_DIALOG_TAG);
+		if (datePickerDialogFragment == null) {
+			datePickerDialogFragment = new DatePickerDialogFragment();
+			datePickerDialogFragment.setOnDateSetListener(new OnDateSetListener() {
+				@Override
+				public void onDateSet(DatePicker view, int year, int monthOfYear, int dayOfMonth) {
+					acquisitionDate = DateTimeUtils.formatDateForApi(year, monthOfYear, dayOfMonth);
+					Calendar calendar = Calendar.getInstance();
+					calendar.set(year, monthOfYear, dayOfMonth);
+					acquisitionDateView.setText(DateUtils.formatDateTime(getContext(), calendar.getTimeInMillis(), DateUtils.FORMAT_SHOW_DATE));
+					showOrHideAcquisitionDateLabel();
+				}
+			});
+		}
+		fragmentManager.executePendingTransactions();
+		datePickerDialogFragment.setCurrentDateInMillis(DateTimeUtils.getMillisFromApiDate(acquisitionDate, System.currentTimeMillis()));
+		datePickerDialogFragment.show(fragmentManager, DATE_PICKER_DIALOG_TAG);
+	}
+
+	@DebugLog
+	@OnClick(R.id.clear_date)
+	public void onClearDateClick() {
+		acquisitionDate = "";
+		acquisitionDateView.setText("");
+		showOrHideAcquisitionDateLabel();
+	}
+
+	public void setPriceCurrency(String priceCurrency) {
+		this.priceCurrency = priceCurrency;
+	}
+
+	public void setPrice(double price) {
+		this.price = price;
+	}
+
+	public void setCurrentValueCurrency(String currentValueCurrency) {
+		this.currentValueCurrency = currentValueCurrency;
+	}
+
+	public void setCurrentValue(double currentValue) {
+		this.currentValue = currentValue;
+	}
+
+	public void setQuantity(int quantity) {
+		this.quantity = String.valueOf(quantity);
+	}
+
+	public void setAcquisitionDate(String acquisitionDate) {
+		this.acquisitionDate = acquisitionDate;
+	}
+
+	public void setAcquiredFrom(String acquiredFrom) {
+		this.acquiredFrom = acquiredFrom;
+	}
+
+	public void setInventoryLocation(String inventoryLocation) {
+		this.inventoryLocation = inventoryLocation;
+	}
+}
+
+
+    Identify any of these issues:
+    Recycle: Many resources, such as TypedArrays, VelocityTrackers, etc., should be recycled (with a recycle() call) after use. This lint check looks for missing recycle() calls.
+WakeLock: Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout. If an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+ViewHolder, Overdraw

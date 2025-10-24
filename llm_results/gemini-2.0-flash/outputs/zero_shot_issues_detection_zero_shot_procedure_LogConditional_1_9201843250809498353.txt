@@ -1,0 +1,117 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.sanad.gemini_2_dot_5_pro_preview.todonotes
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount
+import com.google.api.client.extensions.android.http.AndroidHttp
+import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
+import com.google.api.client.json.gson.GsonFactory
+import com.google.api.client.util.ExponentialBackOff
+import com.google.api.services.drive.Drive
+import com.google.api.services.drive.DriveScopes
+import com.google.api.services.drive.model.File
+import com.google.api.services.drive.model.FileList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
+import java.io.IOException
+import java.util.*
+import com.google.api.client.http.InputStreamContent
+
+
+object DriveServiceHelper {
+    private const val TAG = "DriveServiceHelper"
+    private var driveService: Drive? = null
+
+    // Initialize the Drive service using the signed-in account
+    fun initialize(context: Context, account: GoogleSignInAccount) {
+        val credential = GoogleAccountCredential.usingOAuth2(
+            context, Collections.singleton(DriveScopes.DRIVE_FILE) // Scope for app-created files
+        ).setBackOff(ExponentialBackOff()) // Recommended for handling transient errors
+        credential.selectedAccount = account.account // Use the specific signed-in account
+
+        driveService = Drive.Builder(
+            AndroidHttp.newCompatibleTransport(),
+            GsonFactory.getDefaultInstance(),
+            credential
+        )
+            .setApplicationName(context.getString(R.string.app_name)) // Your app name
+            .build()
+        Log.i(TAG, "Drive Service Initialized")
+    }
+
+    fun isInitialized(): Boolean = driveService != null
+
+    fun reset() {
+        driveService = null // Reset when signed out
+        Log.i(TAG,"Drive Service Reset")
+    }
+
+    // --- Upload Function (Basic Example) ---
+    // Needs to run on a background thread (using Coroutines here)
+    suspend fun uploadFile(
+        localFilePath: String,
+        fileName: String, // e.g., noteId + ".md"
+        mimeType: String = "text/markdown"
+    ): String? = withContext(Dispatchers.IO) { // Switch to IO dispatcher for network/file ops
+        val service = driveService ?: run {
+            Log.e(TAG, "Drive service not initialized before upload attempt.")
+            return@withContext null
+        }
+
+        val fileMetadata = File().apply {
+            name = fileName
+            // Optionally set parents to upload to a specific folder
+            // parents = listOf("FOLDER_ID")
+        }
+
+        val localFile = java.io.File(localFilePath)
+        if (!localFile.exists()) {
+            Log.e(TAG, "Local file does not exist: $localFilePath")
+            return@withContext null
+        }
+
+        val mediaContent = InputStreamContent(mimeType, FileInputStream(localFile))
+
+        try {
+            val uploadedFile: File = service.files().create(fileMetadata, mediaContent)
+                .setFields("id") // Request only the file ID back
+                .execute()
+            Log.i(TAG, "File uploaded successfully. Drive ID: ${uploadedFile.id}")
+            return@withContext uploadedFile.id // Return the Drive File ID
+        } catch (e: IOException) {
+            Log.e(TAG, "Error uploading file to Drive", e)
+            return@withContext null
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error during Drive upload", e)
+            return@withContext null
+        }
+    }
+
+    // --- TODO: Implement other Drive functions as needed ---
+    // suspend fun updateFile(driveFileId: String, localFilePath: String, ...)
+    // suspend fun downloadFile(driveFileId: String, ...)
+    // suspend fun listFiles(...)
+    // suspend fun findOrCreateAppFolder(...)
+
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+*   **Initialization on Main Thread (Potentially):** While `initialize` itself might not do heavy work, it's crucial to ensure this function isn't called directly on the main thread, especially if the `GoogleAccountCredential` creation or `Drive.Builder` does significant initialization work internally. If it's called on the main thread and causes delays, it can lead to ANRs (Application Not Responding).
+
+*   **No Retry Logic for Uploads:** While the `GoogleAccountCredential` uses exponential backoff, there's no retry logic explicitly implemented around the `service.files().create()` call itself. Network requests can fail intermittently, and retrying the upload a few times (with delays) can improve robustness.
+
+*   **Missing Error Handling for FileInputStream:** The `FileInputStream` creation could fail if the file is being used by another process, or if the app lacks permissions to read the file. The code should handle `FileNotFoundException`. Although the parent function catches `IOException`, a specific catch for `FileNotFoundException` around the `FileInputStream` would be cleaner.
+
+*   **File Size Limit:** The code doesn't consider potential file size limits imposed by Google Drive or the network connection. Uploading very large files without chunking can lead to OutOfMemoryErrors or connection timeouts.
+
+*   **No Progress Indication:** Users have no feedback during uploads, which can be frustrating for larger files. Implementing a way to track and display upload progress is beneficial.
+
+*   **Lack of Pagination/Rate Limiting Handling:** Although not explicitly demonstrated in the provided code, any future implementations of functions like `listFiles()` should implement proper pagination to avoid fetching excessive data at once and respect Google Drive's rate limits to prevent being throttled.
+
+*   **MIME Type Handling:** While a default MIME type is provided, it would be more robust to dynamically determine the MIME type based on the file extension or content, offering flexibility for different file types.

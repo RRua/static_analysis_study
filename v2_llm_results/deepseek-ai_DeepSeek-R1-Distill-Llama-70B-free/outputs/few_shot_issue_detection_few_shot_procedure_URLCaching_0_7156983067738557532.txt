@@ -1,0 +1,188 @@
+
+    Given the following performance issue:
+    URLCaching
+    This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+HttpURLConnection conn = (HttpURLConnection) new URL("https://api.example.com/data").openConnection();
+InputStream is = conn.getInputStream();
+
+
+
+
+Expected fix:
+
+
+HttpURLConnection conn = (HttpURLConnection) new URL("https://api.example.com/data").openConnection();
+String cachedETag = getCachedETag("data"); // Retrieve stored ETag
+if (cachedETag != null) {
+    conn.setRequestProperty("If-None-Match", cachedETag);
+}
+if (conn.getResponseCode() == HttpURLConnection.HTTP_NOT_MODIFIED) {
+    reuseCachedData(); 
+} else {
+    String newETag = conn.getHeaderField("ETag");
+    saveCachedETag("data", newETag); 
+    processData(conn.getInputStream());
+}
+
+
+    And the following code to be analyzed:
+    
+    package com.example.booklistingapk;
+
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.List;
+
+public class QueryUtils {
+    private static final String LOG_TAG = QueryUtils.class.getSimpleName();
+
+    private QueryUtils() {
+    }
+
+    private static List<BookClass> extractFeatureFromJson(String BooksJSON) {
+        List<BookClass> Books = new ArrayList<BookClass>();
+
+        try {
+            JSONObject baseJsonResponse = new JSONObject(BooksJSON);
+            JSONArray ItemsArray = baseJsonResponse.getJSONArray("items");
+            for (int i = 0; i < ItemsArray.length(); i++) {
+                JSONObject firstFeature = ItemsArray.getJSONObject(i);
+                JSONObject VolumeInfo = firstFeature.getJSONObject("volumeInfo");
+                String title = null;
+                title = VolumeInfo.getString("title");
+                String publisher = null;
+                if (VolumeInfo.has("publisher"))
+                    publisher = VolumeInfo.getString("publisher");
+                else
+                    publisher = "**Unknown Publisher**";
+                // String description = VolumeInfo.getString("description");
+                String date = null;
+                if (VolumeInfo.has("publishedDate"))
+                    date = VolumeInfo.getString("publishedDate");
+                else
+                    date = "**Unknown Date**";
+                String Link = VolumeInfo.getString("infoLink");
+                JSONObject ImageInfo = VolumeInfo.getJSONObject("imageLinks");
+                String Thumbnail = ImageInfo.getString("smallThumbnail");
+                Log.v("MAIN", Thumbnail);
+                Books.add(new BookClass(title, publisher, date, Link, Thumbnail));
+            }
+            return Books;
+        } catch (Exception e) {
+            Log.e(LOG_TAG, "Error in extarcting json", e);
+            return Books;
+        }
+    }
+    private static String makeHttpRequest(URL url) throws IOException {
+        String jsonResponse = "";
+
+        // If the URL is null, then return early.
+        if (url == null) {
+            return jsonResponse;
+        }
+
+        HttpURLConnection urlConnection = null;
+        InputStream inputStream = null;
+        try {
+            urlConnection = (HttpURLConnection) url.openConnection();
+            urlConnection.setReadTimeout(10000 /* milliseconds */);
+            urlConnection.setConnectTimeout(15000 /* milliseconds */);
+            urlConnection.setRequestMethod("GET");
+            urlConnection.connect();
+
+            // If the request was successful (response code 200),
+            // then read the input stream and parse the response.
+            if (urlConnection.getResponseCode() == 200) {
+                inputStream = urlConnection.getInputStream();
+                jsonResponse = readFromStream(inputStream);
+            } else {
+                Log.e(LOG_TAG, "Error response code: " + urlConnection.getResponseCode());
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        } finally {
+            if (urlConnection != null) {
+                urlConnection.disconnect();
+            }
+            if (inputStream != null) {
+                // Closing the input stream could throw an IOException, which is why
+                // the makeHttpRequest(URL url) method signature specifies than an IOException
+                // could be thrown.
+                inputStream.close();
+            }
+        }
+        return jsonResponse;
+    }
+    //To make Http Request
+    //TO read from input stream
+    private  static String readFromStream(InputStream inputStream) throws IOException {
+        StringBuilder output = new StringBuilder();
+        if (inputStream != null) {
+            InputStreamReader inputStreamReader = new InputStreamReader(inputStream, Charset.forName("UTF-8"));
+            BufferedReader reader = new BufferedReader(inputStreamReader);
+            String line = reader.readLine();
+            while (line != null) {
+                output.append(line);
+                line = reader.readLine();
+            }
+        }
+        return output.toString();
+    }
+    private static URL createUrl(String stringUrl) {
+        URL url = null;
+        try {
+            url = new URL(stringUrl);
+        } catch (MalformedURLException e) {
+            Log.e(LOG_TAG, "Problem building the URL ", e);
+        }
+        return url;
+    }
+
+    static List<BookClass> fetchBookData(String requestUrl) {
+
+        final int SLEEP_TIME_MILLIS = 2000;
+
+        // This action with sleeping is required for displaying circle progress bar
+        try {
+            Thread.sleep(SLEEP_TIME_MILLIS);
+        } catch (InterruptedException e) {
+            e.printStackTrace();
+        }
+
+        // Create URL object
+        URL url = createUrl(requestUrl);
+
+        // Perform HTTP request to the URL and receive a JSON response back
+        String jsonResponse = null;
+        try {
+            jsonResponse = makeHttpRequest(url);
+            Log.i(LOG_TAG, "HTTP request: OK");
+        } catch (IOException e) {
+            Log.e(LOG_TAG, "Problem making the HTTP request.", e);
+        }
+
+        // Extract relevant fields from the JSON response and create a list of {@link Book}s
+        List<BookClass> listBooks = extractFeatureFromJson(jsonResponse);
+
+        // Return the list of {@link Book}s
+        return listBooks;
+    }
+}
+    
+    Analyze the code above and evaluate if the URLCaching issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm looking at the code provided in the `QueryUtils` class, specifically focusing on the `makeHttpRequest` method. The goal is to determine whether the URLCaching issue exists in this code.  First, I need to understand what the URLCaching issue is. From the description, it seems that this issue arises when there's no caching mechanism implemented for HTTP requests. Specifically, the code doesn't check if the data from the URL has changed since the last request. Without caching, the app might be repeatedly downloading the same data, which is inefficient and could waste network resources.  Looking at the `makeHttpRequest` method, I see that it's responsible for making an HTTP GET request to a specified URL. It sets up the connection, reads the response, and handles some basic error checking. However, I don't see any implementation of caching here. There's no attempt to store the ETag from the server response or to send an `If-None-Match` header in subsequent requests.  In the example provided, the fix involves retrieving a cached ETag, setting the `If-None-Match` header, and checking if the response code is `HTTP_NOT_MODIFIED` (304). If it is, the cached data is reused; otherwise, the new data is processed and the ETag is saved for future requests.  In the given code, there's no such logic. The `makeHttpRequest` method always proceeds to download the data without checking if it's necessary. This means that every request will result in fetching fresh data, even if it hasn't changed on the server.  Additionally, there's no mechanism to store or retrieve ETags from previous requests. The code doesn't interact with any cache storage, which is a clear indication that caching isn't implemented.  Therefore, based on the analysis, the URLCaching issue does exist in the provided code because there's no caching mechanism to avoid unnecessary data downloads.   Exists

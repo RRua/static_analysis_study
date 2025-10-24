@@ -1,0 +1,544 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (c) 2020 Hemanth Savarala.
+ *
+ * Licensed under the GNU General Public License v3
+ *
+ * This is free software: you can redistribute it and/or modify it under
+ * the terms of the GNU General Public License as published by
+ *  the Free Software Foundation either version 3 of the License, or (at your option) any later version.
+ *
+ * This software is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the GNU General Public License for more details.
+ */
+package code.name.monkey.retromusic.views;
+
+import android.content.Context;
+import android.content.res.Resources;
+import android.content.res.TypedArray;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.util.AttributeSet;
+import android.util.Log;
+import android.view.MotionEvent;
+import android.view.View;
+
+import code.name.monkey.retromusic.R;
+
+/**
+ * SeekArc.java
+ *
+ * <p>This is a class that functions much like a SeekBar but follows a circle path instead of a
+ * straight line.
+ *
+ * @author Neil Davies
+ */
+public class SeekArc extends View {
+
+  private static final String TAG = SeekArc.class.getSimpleName();
+  private static final int INVALID_PROGRESS_VALUE = -1;
+    private Paint mArcPaint;
+  // Internal variables
+  private int mArcRadius = 0;
+  private final RectF mArcRect = new RectF();
+  /**
+   * The Width of the background arc for the SeekArc
+   */
+  private int mArcWidth = 2;
+  /** Will the progress increase clockwise or anti-clockwise */
+  private boolean mClockwise = true;
+  /** is the control enabled/touchable */
+  private boolean mEnabled = true;
+  /** The Maximum value that this SeekArc can be set to */
+  private int mMax = 100;
+
+  private OnSeekArcChangeListener mOnSeekArcChangeListener;
+  /** The Current value that the SeekArc is set to */
+  private int mProgress = 0;
+
+  private Paint mProgressPaint;
+  private float mProgressSweep = 0;
+  /** The width of the progress line for this SeekArc */
+  private int mProgressWidth = 4;
+  /** The rotation of the SeekArc- 0 is twelve o'clock */
+  private int mRotation = 0;
+  /** Give the SeekArc rounded edges */
+  private boolean mRoundedEdges = false;
+  /** The Angle to start drawing this Arc from */
+  private int mStartAngle = 0;
+  /** The Angle through which to draw the arc (Max is 360) */
+  private int mSweepAngle = 360;
+  /** The Drawable for the seek arc thumbnail */
+  private Drawable mThumb;
+
+  private int mThumbXPos;
+  private int mThumbYPos;
+    private float mTouchIgnoreRadius;
+  /** Enable touch inside the SeekArc */
+  private boolean mTouchInside = true;
+
+  private int mTranslateX;
+  private int mTranslateY;
+
+  public SeekArc(Context context) {
+    super(context);
+    init(context, null, 0);
+  }
+
+  public SeekArc(Context context, AttributeSet attrs) {
+    super(context, attrs);
+    init(context, attrs, R.attr.seekArcStyle);
+  }
+
+  public SeekArc(Context context, AttributeSet attrs, int defStyle) {
+    super(context, attrs, defStyle);
+    init(context, attrs, defStyle);
+  }
+
+  public int getArcColor() {
+    return mArcPaint.getColor();
+  }
+
+  public void setArcColor(int color) {
+    mArcPaint.setColor(color);
+    invalidate();
+  }
+
+  public int getArcRotation() {
+    return mRotation;
+  }
+
+  public void setArcRotation(int mRotation) {
+    this.mRotation = mRotation;
+    updateThumbPosition();
+  }
+
+  public int getArcWidth() {
+    return mArcWidth;
+  }
+
+  public void setArcWidth(int mArcWidth) {
+    this.mArcWidth = mArcWidth;
+    mArcPaint.setStrokeWidth(mArcWidth);
+  }
+
+  public int getMax() {
+    return mMax;
+  }
+
+  public void setMax(int mMax) {
+    this.mMax = mMax;
+  }
+
+  public int getProgress() {
+    return mProgress;
+  }
+
+  public void setProgress(int progress) {
+    updateProgress(progress, false);
+  }
+
+  public int getProgressColor() {
+    return mProgressPaint.getColor();
+  }
+
+  public void setProgressColor(int color) {
+    mProgressPaint.setColor(color);
+    invalidate();
+  }
+
+  public int getProgressWidth() {
+    return mProgressWidth;
+  }
+
+  public void setProgressWidth(int mProgressWidth) {
+    this.mProgressWidth = mProgressWidth;
+    mProgressPaint.setStrokeWidth(mProgressWidth);
+  }
+
+  public int getStartAngle() {
+    return mStartAngle;
+  }
+
+  public void setStartAngle(int mStartAngle) {
+    this.mStartAngle = mStartAngle;
+    updateThumbPosition();
+  }
+
+  public int getSweepAngle() {
+    return mSweepAngle;
+  }
+
+  public void setSweepAngle(int mSweepAngle) {
+    this.mSweepAngle = mSweepAngle;
+    updateThumbPosition();
+  }
+
+  public boolean isClockwise() {
+    return mClockwise;
+  }
+
+  public void setClockwise(boolean isClockwise) {
+    mClockwise = isClockwise;
+  }
+
+  public boolean isEnabled() {
+    return mEnabled;
+  }
+
+  public void setEnabled(boolean enabled) {
+    this.mEnabled = enabled;
+  }
+
+  @Override
+  public boolean onTouchEvent(MotionEvent event) {
+    if (mEnabled) {
+      this.getParent().requestDisallowInterceptTouchEvent(true);
+
+      switch (event.getAction()) {
+        case MotionEvent.ACTION_DOWN:
+          onStartTrackingTouch();
+          updateOnTouch(event);
+          break;
+        case MotionEvent.ACTION_MOVE:
+          updateOnTouch(event);
+          break;
+        case MotionEvent.ACTION_UP:
+        case MotionEvent.ACTION_CANCEL:
+          onStopTrackingTouch();
+          setPressed(false);
+          this.getParent().requestDisallowInterceptTouchEvent(false);
+          break;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Sets a listener to receive notifications of changes to the SeekArc's progress level. Also
+   * provides notifications of when the user starts and stops a touch gesture within the SeekArc.
+   *
+   * @param l The seek bar notification listener
+   * @see SeekArc.OnSeekArcChangeListener
+   */
+  public void setOnSeekArcChangeListener(OnSeekArcChangeListener l) {
+    mOnSeekArcChangeListener = l;
+  }
+
+  public void setRoundedEdges(boolean isEnabled) {
+    mRoundedEdges = isEnabled;
+    if (mRoundedEdges) {
+      mArcPaint.setStrokeCap(Paint.Cap.ROUND);
+      mProgressPaint.setStrokeCap(Paint.Cap.ROUND);
+    } else {
+      mArcPaint.setStrokeCap(Paint.Cap.SQUARE);
+      mProgressPaint.setStrokeCap(Paint.Cap.SQUARE);
+    }
+  }
+
+  public void setTouchInSide(boolean isEnabled) {
+    int thumbHalfheight = mThumb.getIntrinsicHeight() / 2;
+    int thumbHalfWidth = mThumb.getIntrinsicWidth() / 2;
+    mTouchInside = isEnabled;
+    if (mTouchInside) {
+      mTouchIgnoreRadius = (float) mArcRadius / 4;
+    } else {
+      // Don't use the exact radius makes interaction too tricky
+      mTouchIgnoreRadius = mArcRadius - Math.min(thumbHalfWidth, thumbHalfheight);
+    }
+  }
+
+  @Override
+  protected void drawableStateChanged() {
+    super.drawableStateChanged();
+    if (mThumb != null && mThumb.isStateful()) {
+      int[] state = getDrawableState();
+      mThumb.setState(state);
+    }
+    invalidate();
+  }
+
+  @Override
+  protected void onDraw(Canvas canvas) {
+    if (!mClockwise) {
+      canvas.scale(-1, 1, mArcRect.centerX(), mArcRect.centerY());
+    }
+
+    // Draw the arcs
+      // The initial rotational offset -90 means we start at 12 o'clock
+      int mAngleOffset = -90;
+      final int arcStart = mStartAngle + mAngleOffset + mRotation;
+    final int arcSweep = mSweepAngle;
+    canvas.drawArc(mArcRect, arcStart, arcSweep, false, mArcPaint);
+    canvas.drawArc(mArcRect, arcStart, mProgressSweep, false, mProgressPaint);
+
+    if (mEnabled) {
+      // Draw the thumb nail
+      canvas.translate(mTranslateX - mThumbXPos, mTranslateY - mThumbYPos);
+      mThumb.draw(canvas);
+    }
+  }
+
+  @Override
+  protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+
+    final int height = getDefaultSize(getSuggestedMinimumHeight(), heightMeasureSpec);
+    final int width = getDefaultSize(getSuggestedMinimumWidth(), widthMeasureSpec);
+    final int min = Math.min(width, height);
+    float top = 0;
+    float left = 0;
+    int arcDiameter = 0;
+
+    mTranslateX = (int) (width * 0.5f);
+    mTranslateY = (int) (height * 0.5f);
+
+    arcDiameter = min - getPaddingLeft();
+    mArcRadius = arcDiameter / 2;
+    top = height / 2 - (arcDiameter / 2);
+    left = width / 2 - (arcDiameter / 2);
+    mArcRect.set(left, top, left + arcDiameter, top + arcDiameter);
+
+    int arcStart = (int) mProgressSweep + mStartAngle + mRotation + 90;
+    mThumbXPos = (int) (mArcRadius * Math.cos(Math.toRadians(arcStart)));
+    mThumbYPos = (int) (mArcRadius * Math.sin(Math.toRadians(arcStart)));
+
+    setTouchInSide(mTouchInside);
+    super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+  }
+
+  private int getProgressForAngle(double angle) {
+    int touchProgress = (int) Math.round(valuePerDegree() * angle);
+
+    touchProgress = (touchProgress < 0) ? INVALID_PROGRESS_VALUE : touchProgress;
+    touchProgress = (touchProgress > mMax) ? INVALID_PROGRESS_VALUE : touchProgress;
+    return touchProgress;
+  }
+
+  private double getTouchDegrees(float xPos, float yPos) {
+    float x = xPos - mTranslateX;
+    float y = yPos - mTranslateY;
+    // invert the x-coord if we are rotating anti-clockwise
+    x = (mClockwise) ? x : -x;
+    // convert to arc Angle
+    double angle = Math.toDegrees(Math.atan2(y, x) + (Math.PI / 2) - Math.toRadians(mRotation));
+    if (angle < 0) {
+      angle = 360 + angle;
+    }
+    angle -= mStartAngle;
+    return angle;
+  }
+
+  private boolean ignoreTouch(float xPos, float yPos) {
+    boolean ignore = false;
+    float x = xPos - mTranslateX;
+    float y = yPos - mTranslateY;
+
+    float touchRadius = (float) Math.sqrt(((x * x) + (y * y)));
+    if (touchRadius < mTouchIgnoreRadius) {
+      ignore = true;
+    }
+    return ignore;
+  }
+
+  private void init(Context context, AttributeSet attrs, int defStyle) {
+
+    Log.d(TAG, "Initialising SeekArc");
+    final Resources res = getResources();
+    float density = context.getResources().getDisplayMetrics().density;
+
+    // Defaults, may need to link this into theme settings
+    int arcColor = res.getColor(R.color.progress_gray);
+    int progressColor = res.getColor(R.color.default_blue_light);
+    int thumbHalfheight = 0;
+    int thumbHalfWidth = 0;
+    mThumb = res.getDrawable(R.drawable.switch_thumb_material);
+    // Convert progress width to pixels for current density
+    mProgressWidth = (int) (mProgressWidth * density);
+
+    if (attrs != null) {
+      // Attribute initialization
+      final TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.SeekArc, defStyle, 0);
+
+      Drawable thumb = a.getDrawable(R.styleable.SeekArc_thumb);
+      if (thumb != null) {
+        mThumb = thumb;
+      }
+
+      thumbHalfheight = mThumb.getIntrinsicHeight() / 2;
+      thumbHalfWidth = mThumb.getIntrinsicWidth() / 2;
+      mThumb.setBounds(-thumbHalfWidth, -thumbHalfheight, thumbHalfWidth, thumbHalfheight);
+
+      mMax = a.getInteger(R.styleable.SeekArc_max, mMax);
+      mProgress = a.getInteger(R.styleable.SeekArc_seekProgress, mProgress);
+      mProgressWidth = (int) a.getDimension(R.styleable.SeekArc_progressWidth, mProgressWidth);
+      mArcWidth = (int) a.getDimension(R.styleable.SeekArc_arcWidth, mArcWidth);
+      mStartAngle = a.getInt(R.styleable.SeekArc_startAngle, mStartAngle);
+      mSweepAngle = a.getInt(R.styleable.SeekArc_sweepAngle, mSweepAngle);
+      mRotation = a.getInt(R.styleable.SeekArc_rotation, mRotation);
+      mRoundedEdges = a.getBoolean(R.styleable.SeekArc_roundEdges, mRoundedEdges);
+      mTouchInside = a.getBoolean(R.styleable.SeekArc_touchInside, mTouchInside);
+      mClockwise = a.getBoolean(R.styleable.SeekArc_clockwise, mClockwise);
+      mEnabled = a.getBoolean(R.styleable.SeekArc_enabled, mEnabled);
+
+      arcColor = a.getColor(R.styleable.SeekArc_arcColor, arcColor);
+      progressColor = a.getColor(R.styleable.SeekArc_progressColor, progressColor);
+
+      a.recycle();
+    }
+
+    mProgress = Math.min(mProgress, mMax);
+    mProgress = Math.max(mProgress, 0);
+
+    mSweepAngle = Math.min(mSweepAngle, 360);
+    mSweepAngle = Math.max(mSweepAngle, 0);
+
+    mProgressSweep = (float) mProgress / mMax * mSweepAngle;
+
+    mStartAngle = (mStartAngle > 360) ? 0 : mStartAngle;
+    mStartAngle = Math.max(mStartAngle, 0);
+
+    mArcPaint = new Paint();
+    mArcPaint.setColor(arcColor);
+    mArcPaint.setAntiAlias(true);
+    mArcPaint.setStyle(Paint.Style.STROKE);
+    mArcPaint.setStrokeWidth(mArcWidth);
+    // mArcPaint.setAlpha(45);
+
+    mProgressPaint = new Paint();
+    mProgressPaint.setColor(progressColor);
+    mProgressPaint.setAntiAlias(true);
+    mProgressPaint.setStyle(Paint.Style.STROKE);
+    mProgressPaint.setStrokeWidth(mProgressWidth);
+
+    if (mRoundedEdges) {
+      mArcPaint.setStrokeCap(Paint.Cap.ROUND);
+      mProgressPaint.setStrokeCap(Paint.Cap.ROUND);
+    }
+  }
+
+  private void onProgressRefresh(int progress, boolean fromUser) {
+    updateProgress(progress, fromUser);
+  }
+
+  private void onStartTrackingTouch() {
+    if (mOnSeekArcChangeListener != null) {
+      mOnSeekArcChangeListener.onStartTrackingTouch(this);
+    }
+  }
+
+  private void onStopTrackingTouch() {
+    if (mOnSeekArcChangeListener != null) {
+      mOnSeekArcChangeListener.onStopTrackingTouch(this);
+    }
+  }
+
+  private void updateOnTouch(MotionEvent event) {
+    boolean ignoreTouch = ignoreTouch(event.getX(), event.getY());
+    if (ignoreTouch) {
+      return;
+    }
+    setPressed(true);
+      double mTouchAngle = getTouchDegrees(event.getX(), event.getY());
+    int progress = getProgressForAngle(mTouchAngle);
+    onProgressRefresh(progress, true);
+  }
+
+  private void updateProgress(int progress, boolean fromUser) {
+
+    if (progress == INVALID_PROGRESS_VALUE) {
+      return;
+    }
+
+    progress = Math.min(progress, mMax);
+    progress = Math.max(progress, 0);
+    mProgress = progress;
+
+    if (mOnSeekArcChangeListener != null) {
+      mOnSeekArcChangeListener.onProgressChanged(this, progress, fromUser);
+    }
+
+    mProgressSweep = (float) progress / mMax * mSweepAngle;
+
+    updateThumbPosition();
+
+    invalidate();
+  }
+
+  private void updateThumbPosition() {
+    int thumbAngle = (int) (mStartAngle + mProgressSweep + mRotation + 90);
+    mThumbXPos = (int) (mArcRadius * Math.cos(Math.toRadians(thumbAngle)));
+    mThumbYPos = (int) (mArcRadius * Math.sin(Math.toRadians(thumbAngle)));
+  }
+
+  private float valuePerDegree() {
+    return (float) mMax / mSweepAngle;
+  }
+
+  public interface OnSeekArcChangeListener {
+
+    /**
+     * Notification that the progress level has changed. Clients can use the fromUser parameter to
+     * distinguish user-initiated changes from those that occurred programmatically.
+     *
+     * @param seekArc The SeekArc whose progress has changed
+     * @param progress The current progress level. This will be in the range 0..max where max was
+     *     set by {@link ProgressArc#setMax(int)}. (The default value for max is 100.)
+     * @param fromUser True if the progress change was initiated by the user.
+     */
+    void onProgressChanged(SeekArc seekArc, int progress, boolean fromUser);
+
+    /**
+     * Notification that the user has started a touch gesture. Clients may want to use this to
+     * disable advancing the seekbar.
+     *
+     * @param seekArc The SeekArc in which the touch gesture began
+     */
+    void onStartTrackingTouch(SeekArc seekArc);
+
+    /**
+     * Notification that the user has finished a touch gesture. Clients may want to use this to
+     * re-enable advancing the seekarc.
+     *
+     * @param seekArc The SeekArc in which the touch gesture began
+     */
+    void onStopTrackingTouch(SeekArc seekArc);
+  }
+}
+
+
+    Identify any of these issues:
+    OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+OptimizableToArrayCall, RedundantFieldInitializer, StringInstantiation, StringToString

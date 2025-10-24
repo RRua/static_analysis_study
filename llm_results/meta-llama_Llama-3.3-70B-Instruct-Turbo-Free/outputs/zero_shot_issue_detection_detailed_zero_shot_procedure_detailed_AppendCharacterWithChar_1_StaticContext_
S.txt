@@ -1,0 +1,464 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package de.danoeh.antennapod.ui.screen.feed;
+
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.LightingColorFilter;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.TextUtils;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Toast;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.content.res.AppCompatResources;
+import androidx.documentfile.provider.DocumentFile;
+import androidx.fragment.app.Fragment;
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.request.RequestOptions;
+import com.google.android.material.appbar.MaterialToolbar;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
+import de.danoeh.antennapod.R;
+import de.danoeh.antennapod.activity.MainActivity;
+import de.danoeh.antennapod.databinding.FeedinfoBinding;
+import de.danoeh.antennapod.ui.TransitionEffect;
+import de.danoeh.antennapod.storage.database.DBReader;
+import de.danoeh.antennapod.storage.database.FeedDatabaseWriter;
+import de.danoeh.antennapod.ui.common.IntentUtils;
+import de.danoeh.antennapod.ui.share.ShareUtils;
+import de.danoeh.antennapod.ui.cleaner.HtmlToPlainText;
+import de.danoeh.antennapod.model.feed.Feed;
+import de.danoeh.antennapod.model.feed.FeedFunding;
+import de.danoeh.antennapod.ui.glide.FastBlurTransformation;
+import de.danoeh.antennapod.ui.screen.feed.preferences.EditUrlSettingsDialog;
+import de.danoeh.antennapod.ui.statistics.StatisticsFragment;
+import de.danoeh.antennapod.ui.statistics.feed.FeedStatisticsFragment;
+import io.reactivex.Completable;
+import io.reactivex.Maybe;
+import io.reactivex.MaybeOnSubscribe;
+import io.reactivex.android.schedulers.AndroidSchedulers;
+import io.reactivex.disposables.Disposable;
+import io.reactivex.schedulers.Schedulers;
+import org.apache.commons.lang3.StringUtils;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+
+/**
+ * Displays information about a feed.
+ */
+public class FeedInfoFragment extends Fragment implements MaterialToolbar.OnMenuItemClickListener {
+
+    private static final String EXTRA_FEED_ID = "de.danoeh.antennapod.extra.feedId";
+    private static final String TAG = "FeedInfoActivity";
+    private final ActivityResultLauncher<Uri> addLocalFolderLauncher =
+            registerForActivityResult(new AddLocalFolder(), this::addLocalFolderResult);
+
+    private Feed feed;
+    private Disposable disposable;
+    private FeedinfoBinding viewBinding;
+
+    public static FeedInfoFragment newInstance(Feed feed) {
+        FeedInfoFragment fragment = new FeedInfoFragment();
+        Bundle arguments = new Bundle();
+        arguments.putLong(EXTRA_FEED_ID, feed.getId());
+        fragment.setArguments(arguments);
+        return fragment;
+    }
+
+    private final View.OnClickListener copyUrlToClipboard = new View.OnClickListener() {
+        @Override
+        public void onClick(View v) {
+            if (feed != null && feed.getDownloadUrl() != null) {
+                String url = feed.getDownloadUrl();
+                ClipData clipData = ClipData.newPlainText(url, url);
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getContext()
+                        .getSystemService(Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(clipData);
+                if (Build.VERSION.SDK_INT <= 32) {
+                    ((MainActivity) getActivity()).showSnackbarAbovePlayer(R.string.copied_to_clipboard,
+                            Snackbar.LENGTH_SHORT);
+                }
+            }
+        }
+    };
+
+    @Nullable
+    @Override
+    public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
+                             @Nullable Bundle savedInstanceState) {
+        viewBinding = FeedinfoBinding.inflate(inflater);
+        viewBinding.toolbar.setTitle("");
+        viewBinding.toolbar.inflateMenu(R.menu.feedinfo);
+        viewBinding.toolbar.setNavigationOnClickListener(v -> getParentFragmentManager().popBackStack());
+        viewBinding.toolbar.setOnMenuItemClickListener(this);
+        refreshToolbarState();
+
+        ToolbarIconTintManager iconTintManager = new ToolbarIconTintManager(getContext(),
+                viewBinding.toolbar, viewBinding.collapsingToolbar) {
+            @Override
+            protected void doTint(Context themedContext) {
+                viewBinding.toolbar.getMenu().findItem(R.id.visit_website_item)
+                        .setIcon(AppCompatResources.getDrawable(themedContext, R.drawable.ic_web));
+                viewBinding.toolbar.getMenu().findItem(R.id.share_item)
+                        .setIcon(AppCompatResources.getDrawable(themedContext, R.drawable.ic_share));
+            }
+        };
+        iconTintManager.updateTint();
+        viewBinding.appBar.addOnOffsetChangedListener(iconTintManager);
+
+        viewBinding.header.butShowInfo.setVisibility(View.INVISIBLE);
+        viewBinding.header.butShowSettings.setVisibility(View.INVISIBLE);
+        viewBinding.header.butFilter.setVisibility(View.INVISIBLE);
+        // https://github.com/bumptech/glide/issues/529
+        viewBinding.imgvBackground.setColorFilter(new LightingColorFilter(0xff828282, 0x000000));
+        viewBinding.urlLabel.setOnClickListener(copyUrlToClipboard);
+
+        long feedId = getArguments().getLong(EXTRA_FEED_ID);
+        getParentFragmentManager().beginTransaction().replace(R.id.statisticsFragmentContainer,
+                        FeedStatisticsFragment.newInstance(feedId, false), "feed_statistics_fragment")
+                .commitAllowingStateLoss();
+
+        viewBinding.statisticsButton.setOnClickListener(view -> {
+            StatisticsFragment fragment = new StatisticsFragment();
+            ((MainActivity) getActivity()).loadChildFragment(fragment, TransitionEffect.SLIDE);
+        });
+
+        return viewBinding.getRoot();
+    }
+
+    @Override
+    public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+        long feedId = getArguments().getLong(EXTRA_FEED_ID);
+        disposable = Maybe.create((MaybeOnSubscribe<Feed>) emitter -> {
+            Feed feed = DBReader.getFeed(feedId, false, 0, 0);
+            if (feed != null) {
+                emitter.onSuccess(feed);
+            } else {
+                emitter.onComplete();
+            }
+        })
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(result -> {
+                    feed = result;
+                    showFeed();
+                }, error -> Log.d(TAG, Log.getStackTraceString(error)), () -> { });
+    }
+
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (viewBinding == null) {
+            return;
+        }
+        int horizontalSpacing = (int) getResources().getDimension(R.dimen.additional_horizontal_spacing);
+        viewBinding.header.getRoot().setPadding(horizontalSpacing, viewBinding.header.getRoot().getPaddingTop(),
+                horizontalSpacing, viewBinding.header.getRoot().getPaddingBottom());
+        viewBinding.infoContainer.setPadding(horizontalSpacing, viewBinding.infoContainer.getPaddingTop(),
+                horizontalSpacing, viewBinding.infoContainer.getPaddingBottom());
+    }
+
+    private void showFeed() {
+        Log.d(TAG, "Language is " + feed.getLanguage());
+        Log.d(TAG, "Author is " + feed.getAuthor());
+        Log.d(TAG, "URL is " + feed.getDownloadUrl());
+        Glide.with(this)
+                .load(feed.getImageUrl())
+                .apply(new RequestOptions()
+                        .placeholder(R.color.light_gray)
+                        .error(R.color.light_gray)
+                        .fitCenter()
+                        .dontAnimate())
+                .into(viewBinding.header.imgvCover);
+        Glide.with(this)
+                .load(feed.getImageUrl())
+                .apply(new RequestOptions()
+                        .placeholder(R.color.image_readability_tint)
+                        .error(R.color.image_readability_tint)
+                        .transform(new FastBlurTransformation())
+                        .dontAnimate())
+                .into(viewBinding.imgvBackground);
+
+        viewBinding.header.txtvTitle.setText(feed.getTitle());
+        viewBinding.header.txtvTitle.setMaxLines(6);
+
+        String description = HtmlToPlainText.getPlainText(feed.getDescription());
+
+        viewBinding.descriptionLabel.setText(description);
+
+        if (!TextUtils.isEmpty(feed.getAuthor())) {
+            viewBinding.header.txtvAuthor.setText(feed.getAuthor());
+        }
+
+        viewBinding.urlLabel.setText(feed.getDownloadUrl());
+        viewBinding.urlLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_paperclip, 0);
+
+        if (feed.getPaymentLinks() == null || feed.getPaymentLinks().size() == 0) {
+            viewBinding.supportHeadingLabel.setVisibility(View.GONE);
+            viewBinding.supportUrl.setVisibility(View.GONE);
+        } else {
+            ArrayList<FeedFunding> fundingList = feed.getPaymentLinks();
+
+            // Filter for duplicates, but keep items in the order that they have in the feed.
+            Iterator<FeedFunding> i = fundingList.iterator();
+            while (i.hasNext()) {
+                FeedFunding funding = i.next();
+                for (FeedFunding other : fundingList) {
+                    if (TextUtils.equals(other.url, funding.url)) {
+                        if (other.content != null && funding.content != null
+                                && other.content.length() > funding.content.length()) {
+                            i.remove();
+                            break;
+                        }
+                    }
+                }
+            }
+
+            StringBuilder str = new StringBuilder();
+            for (FeedFunding funding : fundingList) {
+                str.append(funding.content.isEmpty()
+                        ? getContext().getResources().getString(R.string.support_podcast)
+                        : funding.content).append(" ").append(funding.url);
+                str.append("\n");
+            }
+            str = new StringBuilder(StringUtils.trim(str.toString()));
+            viewBinding.supportUrl.setText(str.toString());
+        }
+
+        if (feed.getState() == Feed.STATE_SUBSCRIBED) {
+            long feedId = getArguments().getLong(EXTRA_FEED_ID);
+            getParentFragmentManager().beginTransaction().replace(R.id.statisticsFragmentContainer,
+                            FeedStatisticsFragment.newInstance(feedId, false), "feed_statistics_fragment")
+                    .commitAllowingStateLoss();
+
+            viewBinding.statisticsButton.setOnClickListener(view -> {
+                StatisticsFragment fragment = new StatisticsFragment();
+                ((MainActivity) getActivity()).loadChildFragment(fragment, TransitionEffect.SLIDE);
+            });
+        } else {
+            viewBinding.statisticsButton.setVisibility(View.GONE);
+            viewBinding.statisticsFragmentContainer.setVisibility(View.GONE);
+            viewBinding.statisticsHeadingLabel.setVisibility(View.GONE);
+            viewBinding.supportHeadingLabel.setVisibility(View.GONE);
+            viewBinding.supportUrl.setVisibility(View.GONE);
+            viewBinding.descriptionHeadingLabel.setVisibility(View.GONE);
+        }
+
+        refreshToolbarState();
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        if (disposable != null) {
+            disposable.dispose();
+        }
+    }
+
+    private void refreshToolbarState() {
+        boolean isSubscribed = feed != null && feed.getState() == Feed.STATE_SUBSCRIBED;
+        viewBinding.toolbar.getMenu().findItem(R.id.reconnect_local_folder).setVisible(
+                isSubscribed && feed.isLocalFeed());
+        viewBinding.toolbar.getMenu().findItem(R.id.share_item).setVisible(isSubscribed && !feed.isLocalFeed());
+        viewBinding.toolbar.getMenu().findItem(R.id.visit_website_item).setVisible(isSubscribed
+                && feed.getLink() != null
+                && IntentUtils.isCallable(getContext(), new Intent(Intent.ACTION_VIEW, Uri.parse(feed.getLink()))));
+        viewBinding.toolbar.getMenu().findItem(R.id.edit_feed_url_item).setVisible(isSubscribed && !feed.isLocalFeed());
+    }
+
+    @Override
+    public boolean onMenuItemClick(MenuItem item) {
+        if (feed == null) {
+            ((MainActivity) getActivity()).showSnackbarAbovePlayer(
+                    R.string.please_wait_for_data, Toast.LENGTH_LONG);
+            return false;
+        }
+        if (item.getItemId() == R.id.visit_website_item) {
+            IntentUtils.openInBrowser(getContext(), feed.getLink());
+        } else if (item.getItemId() == R.id.share_item) {
+            ShareUtils.shareFeedLink(getContext(), feed);
+        } else if (item.getItemId() == R.id.reconnect_local_folder) {
+            MaterialAlertDialogBuilder alert = new MaterialAlertDialogBuilder(getContext());
+            alert.setMessage(R.string.reconnect_local_folder_warning);
+            alert.setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                try {
+                    addLocalFolderLauncher.launch(null);
+                } catch (ActivityNotFoundException e) {
+                    Log.e(TAG, "No activity found. Should never happen...");
+                }
+            });
+            alert.setNegativeButton(android.R.string.cancel, null);
+            alert.show();
+        } else if (item.getItemId() == R.id.edit_feed_url_item) {
+            new EditUrlSettingsDialog(getActivity(), feed) {
+                @Override
+                protected void setUrl(String url) {
+                    feed.setDownloadUrl(url);
+                    viewBinding.urlLabel.setText(feed.getDownloadUrl());
+                    viewBinding.urlLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                            0, 0, R.drawable.ic_paperclip, 0);
+                }
+            }.show();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    private void addLocalFolderResult(final Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        reconnectLocalFolder(uri);
+    }
+
+    private void reconnectLocalFolder(Uri uri) {
+        if (feed == null) {
+            return;
+        }
+
+        Completable.fromAction(() -> {
+            getActivity().getContentResolver()
+                    .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            DocumentFile documentFile = DocumentFile.fromTreeUri(getContext(), uri);
+            if (documentFile == null) {
+                throw new IllegalArgumentException("Unable to retrieve document tree");
+            }
+            feed.setDownloadUrl(Feed.PREFIX_LOCAL_FOLDER + uri.toString());
+            FeedDatabaseWriter.updateFeed(getContext(), feed, true);
+        })
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(
+                        () -> ((MainActivity) getActivity())
+                                .showSnackbarAbovePlayer(android.R.string.ok, Snackbar.LENGTH_SHORT),
+                        error -> ((MainActivity) getActivity())
+                                .showSnackbarAbovePlayer(error.getLocalizedMessage(), Snackbar.LENGTH_LONG));
+    }
+
+    private static class AddLocalFolder extends ActivityResultContracts.OpenDocumentTree {
+        @NonNull
+        @Override
+        public Intent createIntent(@NonNull final Context context, @Nullable final Uri input) {
+            return super.createIntent(context, input)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class; In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler; Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext 
+StaticFieldLeak 
+EarlyResourceBinding 
+LifecycleContainment 
+InefficientStringBuffering 
+InefficientEmptyStringCheck 
+AvoidInstantiatingObjectsInLoops 
+StringInstantiation 
+RedundantFieldInitializer 
+ConsecutiveLiteralAppends 
+InsufficientStringBufferDeclaration 
+AvoidArrayLoops 
+AppendCharacterWithChar 
+CollectionOfBitmaps 
+CollectionOfViews 
+StaticBitmap 
+StaticView 
+LeakingThread 
+NestedWeight 
+DroppedData 
+ConfigChanges 
+MemoizationChance 
+DynamicWaitTime 
+InfoWarningFCM 
+PassiveProviderLocation 
+SSLSessionCaching 
+URLCaching 
+CheckLayoutSize 
+CheckMetadata 
+CheckNetwork 
+DirtyRendering 
+TooFewBranchesForSwitch 
+UseArrayListInsteadOfVector 
+UseArraysAsList 
+UseIndexOfChar 
+UseIOStreamsWithApacheCommonsFileItem 
+AvoidCalendarDateCreation 
+AvoidFileStream 
+BigIntegerInstantiation 
+ConsecutiveAppendsShouldReuse 
+InefficientSQLQuery 
+DataTransmissionWithoutCompression 
+VacuousBackgroundService 
+ImmortalityBug 
+RigidAlarmManager 
+DebuggableRelease 
+InefficientDataFormatAndParser

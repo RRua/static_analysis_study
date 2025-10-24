@@ -1,0 +1,364 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package ch.bailu.aat.views;
+
+import android.content.Context;
+import android.database.DataSetObserver;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.text.Html;
+import android.text.Spanned;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ListAdapter;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.caverock.androidsvg.SVG;
+import com.caverock.androidsvg.SVGParseException;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+
+import ch.bailu.aat.activities.ActivitySwitcher;
+import ch.bailu.aat.activities.HtmlViewActivity;
+import ch.bailu.aat.activities.MapFeatureListActivity;
+import ch.bailu.aat.util.AppBroadcaster;
+import ch.bailu.aat.util.fs.AppDirectory;
+import ch.bailu.aat.util.AppHtml;
+import ch.bailu.aat.util.graphic.SyncTileBitmap;
+import ch.bailu.aat.util.ui.AppDensity;
+import ch.bailu.aat.util.ui.AppLog;
+import ch.bailu.aat.util.ui.AppTheme;
+import ch.bailu.aat.util.fs.FileAccess;
+import ch.bailu.aat.osm_features.MapFeaturesParser;
+import ch.bailu.aat.osm_features.MapFeaturesParser.OnHaveFeature;
+import ch.bailu.aat.services.icons.IconMapService;
+
+public class FeaturesList extends ListView  {
+
+    private DataSetObserver observer=null;
+
+    private final int icon_size;//, sicon_size;
+
+    private final Drawable way, node, area, relation;
+
+    private static class ListData {
+        public String name, key, value;
+        public Spanned paragraph;
+    }
+
+    private final ArrayList<ListData> data = new ArrayList<>();
+
+
+    public FeaturesList(Context context) {
+        super(context);
+
+        icon_size = new AppDensity(context).toDPi(64);
+        int sicon_size = new AppDensity(context).toDPi(24);
+
+        way = toDrawable("symbols/way.svg", sicon_size, Color.WHITE);
+        node = toDrawable("symbols/node.svg", sicon_size, Color.WHITE);
+        area = toDrawable("symbols/area.svg", sicon_size, Color.WHITE);
+        relation = toDrawable("symbols/relation.svg", sicon_size, Color.WHITE);
+
+        final Adapter listAdapter = new Adapter();
+
+        AppTheme.themify(this, AppTheme.getHighlightColor());
+
+        setAdapter(listAdapter);
+        setOnItemClickListener(listAdapter);
+        setOnItemLongClickListener(listAdapter);
+
+    }
+
+
+
+
+
+    public class ListLoader implements OnHaveFeature {
+        private final IconMapService map;
+
+        public ListLoader(IconMapService m) {
+            map = m;
+        }
+
+
+        public void loadList() throws IOException {
+            File[] files = AppDirectory.getDataDirectory(getContext(), AppDirectory.DIR_OSM_FEATURES_PREPARSED).listFiles();
+
+            if (files != null) {
+                Arrays.sort(files, new Comparator<File>() {
+                    public int compare(File a, File b) {
+                        return a.getName().compareTo(b.getName());
+                    }
+                });
+
+                new MapFeaturesParser(this, files);
+            }
+        }
+
+        public void loadList(FileAccess file) throws IOException {
+            new MapFeaturesParser(this, file);
+        }
+
+
+        @Override
+        public void onHaveFeature(MapFeaturesParser parser) {
+            ListData d = new ListData();
+
+            d.name = parser.getName();
+            d.key = parser.getKey();
+            d.value = parser.getValue();
+
+            StringBuilder html=new StringBuilder();
+            map.iconify(html,parser.getKey(), parser.getValue());
+            parser.toHtml(html);
+
+            d.paragraph = AppHtml.fromHtml(html.toString(), new Html.ImageGetter() {
+
+                @Override
+                public Drawable getDrawable(String source) {
+
+                    if (source.endsWith(".svg")) {
+                        return toDrawable(source, icon_size, Color.TRANSPARENT);
+
+                    } else if (source.contains("way")) {
+                        return way;
+
+                    } else if (source.contains("node")) {
+                        return node;
+
+                    } else if (source.contains("area")) {
+                        return area;
+
+                    } else if (source.contains("relation")) {
+                        return relation;
+
+                    } else {
+                        AppLog.d(this, source);
+                    }
+
+
+                    return null;
+                }
+            });
+
+            data.add(d);
+        }
+
+    }
+
+    private Drawable toDrawable(String asset, int size, int color) {
+        try {
+            SVG svg = SVG.getFromAsset(getContext().getAssets(), asset);
+            return SyncTileBitmap.toDrawable(svg, size, getResources(), color);
+
+        } catch (SVGParseException | IOException e) {
+            AppLog.d(this, asset);
+        }
+        return null;
+    }
+
+    public void loadList(IconMapService map) {
+        try {
+            new ListLoader(map).loadList();
+            if (observer != null) observer.onChanged();
+        } catch (IOException e) {
+            AppLog.e(getContext(), this, e);
+        }
+    }
+
+
+
+    public void loadList(FileAccess file, IconMapService map) {
+        try {
+            new ListLoader(map).loadList(file);
+            if (observer != null) observer.onChanged();
+        } catch (IOException e) {
+            AppLog.e(getContext(), this, e);
+        }
+
+    }
+
+
+
+
+
+
+
+
+
+    private void broadcastKeyValue(CharSequence key, CharSequence value) {
+        String text = "["+key+"="+value+"]";
+        AppBroadcaster.broadcast(getContext(), AppBroadcaster.SELECT_MAP_FEATURE, text);
+    }
+
+
+    private void startFeatureListActivity(CharSequence name) {
+        try {
+            File file = new File(AppDirectory.getDataDirectory(getContext(), AppDirectory.DIR_OSM_FEATURES_PREPARSED),name.toString());
+
+            if (file.exists()) {
+                ActivitySwitcher.start(getContext(), MapFeatureListActivity.class, file);
+            }
+
+        } catch (Exception e) {
+            AppLog.e(getContext(), this, e);
+        }
+
+    }
+
+
+    private class Adapter implements ListAdapter, android.widget.AdapterView.OnItemClickListener,
+            android.widget.AdapterView.OnItemLongClickListener{
+
+
+        @Override
+        public int getCount() {
+            return data.size();
+        }
+
+
+        @Override
+        public View getView(int index, View v, ViewGroup p) {
+            TextView text = (TextView) v;
+            if (text==null) {
+                text = new TextView(getContext());
+            }
+            text.setText(data.get(index).paragraph);
+            return text;
+        }
+
+        @Override
+        public void registerDataSetObserver(DataSetObserver o) {
+            observer=o;
+        }
+
+        @Override
+        public void unregisterDataSetObserver(DataSetObserver o) {
+            observer = null;
+        }
+
+
+
+        @Override
+        public boolean onItemLongClick(AdapterView<?> v, View v1, int index,
+                                       long id) {
+            ListData d = data.get(index);
+
+            if (d.name.length()>1) {
+
+                File file;
+                try {
+                    file = new File(AppDirectory.getDataDirectory(getContext(), AppDirectory.DIR_OSM_FEATURES_PREPARSED), d.name);
+                    String content = new FileAccess(file).contentToString();
+                    ActivitySwitcher.start(getContext(), HtmlViewActivity.class, content);
+
+                } catch (Exception e) {
+                    AppLog.e(getContext(), this, e);
+                }
+            }
+
+            return false;
+        }
+
+        @Override
+        public void onItemClick(AdapterView<?> arg0, View arg1, int index, long arg3) {
+            ListData d = data.get(index);
+
+            if (d.name.length()>1) {
+                startFeatureListActivity(d.name);
+
+            } else if (d.key.length()>1
+                    && d.value.length()>1) {
+                broadcastKeyValue(d.key, d.value);
+            }
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return null;
+        }
+
+
+        @Override
+        public long getItemId(int position) {
+            return 0;
+        }
+
+
+        @Override
+        public int getItemViewType(int position) {
+            return 0;
+        }
+
+
+        @Override
+        public int getViewTypeCount() {
+            return 1;
+        }
+
+
+        @Override
+        public boolean hasStableIds() {
+            return false;
+        }
+
+
+        @Override
+        public boolean isEmpty() {
+            return getCount()==0;
+        }
+
+
+        @Override
+        public boolean areAllItemsEnabled() {
+            return true;
+        }
+
+
+        @Override
+        public boolean isEnabled(int index) {
+            return true;
+        }
+
+    }
+}
+
+
+    Identify any of these issues:
+    LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+ExcessiveLoopCallsDetector, CollectionOfBitmaps

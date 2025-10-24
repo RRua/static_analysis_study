@@ -1,0 +1,135 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.gulshansingh.hackerlivewallpaper;
+
+import java.util.LinkedList;
+import java.util.List;
+
+import android.graphics.Canvas;
+import android.os.Handler;
+import android.service.wallpaper.WallpaperService;
+import android.util.Log;
+import android.view.SurfaceHolder;
+
+public class HackerWallpaperService extends WallpaperService {
+    
+	@Override
+	public Engine onCreateEngine() {
+		return new HackerWallpaperEngine();
+	}
+	
+	public class HackerWallpaperEngine extends Engine {
+
+		private Handler handler = new Handler();
+		private boolean visible = true;
+		
+		/** The sequences to draw on the screen */
+		private List<BitSequence> sequences = new LinkedList<BitSequence>();
+
+		/**
+		 * The main runnable that is given to the Handler to draw the animation
+		 */
+		private Runnable drawRunnable = new Runnable() {
+			public void run() {
+				Log.d("TAG", "Running");
+				draw();
+			}
+		};
+		
+		/** Draws all of the bit sequences on the screen */
+		private void draw() {
+			SurfaceHolder holder = getSurfaceHolder();
+			Canvas c = holder.lockCanvas();
+			try {
+				if (c != null) {
+					c.drawARGB(255, 0, 0, 0);
+
+					for (BitSequence sequence : sequences) {
+						sequence.draw(c);
+					}
+				}
+			} finally {
+				if (c != null) {
+					holder.unlockCanvasAndPost(c);
+				}
+			}
+
+			// Remove the runnable, and only schedule the next run if visible
+			handler.removeCallbacks(drawRunnable);
+			if (visible) {
+				handler.post(drawRunnable);
+			}
+		}
+
+		@Override
+		public void onSurfaceCreated(SurfaceHolder holder) {
+			super.onSurfaceCreated(holder);
+		}
+
+		@Override
+		public void onSurfaceDestroyed(SurfaceHolder holder) {
+			super.onSurfaceDestroyed(holder);
+			handler.removeCallbacks(drawRunnable);
+		}
+
+		@Override
+		public void onSurfaceChanged(SurfaceHolder holder, int format,
+				int width, int height) {
+			super.onSurfaceChanged(holder, format, width, height);
+
+			handler.removeCallbacks(drawRunnable);
+			BitSequence.configure(width, height);
+
+			int numSequences = (int) (width / BitSequence.getWidth());
+
+			// Initialize BitSequences
+			sequences.clear();
+			for (int i = 0; i < numSequences; i++) {
+				sequences.add(new BitSequence(
+						(int) (i * BitSequence.getWidth())));
+			}
+
+			handler.post(drawRunnable);
+		}
+
+		@Override
+		public void onVisibilityChanged(boolean visible) {
+			super.onVisibilityChanged(visible);
+			if (visible) {
+				handler.post(drawRunnable);
+			} else {
+				handler.removeCallbacks(drawRunnable);
+			}
+			this.visible = visible;
+		}
+	}
+}
+Okay, so I'm trying to figure out if the given Android code has a performance issue called "LeakingThread." From what I understand, a LeakingThread happens when a thread is started in an Activity's method but isn't properly stopped, causing it to stay in memory and waste resources. The example provided shows starting a thread in onCreate() without stopping it, which is a problem. The fix uses a HandlerThread and stops it in onDestroy().  Looking at the code provided, it's a WallpaperService, not an Activity, but the concept might still apply. The service has an Engine class with a Handler and a Runnable. The Runnable is used to draw animations on the wallpaper.  In the Engine's methods like onSurfaceChanged(), onVisibilityChanged(), and onSurfaceDestroyed(), the handler posts or removes the drawRunnable. The draw() method itself is called by the Runnable, and after drawing, it removes the Runnable and posts it again if the wallpaper is visible.  I'm thinking, does this code start a thread that isn't properly stopped? The Handler uses the main thread's looper by default, so it's not creating a new thread. But wait, in the example, the problem was with explicitly starting a new Thread. Here, the Handler is using the main thread, so maybe it's not the same issue.  But wait, the Handler is an instance variable, and the Runnable is posted multiple times. Could this lead to the Runnable not being properly cleaned up when the service is destroyed? In onSurfaceDestroyed(), it removes the callbacks, which should prevent the Runnable from running again. So when the service is destroyed, the handler's callbacks are cleared.  I'm not sure if this counts as a LeakingThread because it's using the main thread's Handler, not a separate thread. The example used a new Thread(), which is different. So maybe this code doesn't have the LeakingThread issue because it's managed within the main thread's Handler, and the callbacks are properly removed when the surface is destroyed.  But I'm a bit confused because the Handler is an instance variable, and if the service is destroyed, does the Handler get garbage collected? I think so, as long as there are no references to it. Since the callbacks are removed in onSurfaceDestroyed(), the Runnable shouldn't be holding any references that prevent garbage collection.  So, putting it all together, I don't think this code has a LeakingThread issue because it's using the main thread's Handler correctly and cleaning up the callbacks when the surface is destroyed. The example with the fix uses a HandlerThread, which is a different approach, but in this case, the code doesn't start a new thread that isn't stopped.   Does not exist.

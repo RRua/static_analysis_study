@@ -1,0 +1,185 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.sanad.gemini_2_dot_5_pro_preview.todonotes;
+
+import android.content.Context;
+import android.os.Environment;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public class FileUtils {
+
+    private static final String TAG = "FileUtils";
+    private static final String NOTES_DIR_NAME = "MyNotes"; // Subdirectory name
+
+    // Get the dedicated notes directory within external files dir
+    public static File getNotesDirectory(Context context) {
+        File externalFilesDir = context.getExternalFilesDir(null); // App-specific external storage
+        if (externalFilesDir == null) {
+            Log.e(TAG, "External storage not available or writable.");
+            // Fallback to internal storage? Depends on requirements.
+            // For simplicity, we'll assume external is available here.
+            // You might want to return context.getFilesDir() as a fallback.
+            return new File(context.getFilesDir(), NOTES_DIR_NAME); // Internal fallback example
+        }
+        File notesDir = new File(externalFilesDir, NOTES_DIR_NAME);
+        if (!notesDir.exists()) {
+            if (!notesDir.mkdirs()) {
+                Log.e(TAG, "Failed to create notes directory: " + notesDir.getAbsolutePath());
+            } else {
+                Log.d(TAG, "Created notes directory: " + notesDir.getAbsolutePath());
+            }
+        }
+        return notesDir;
+    }
+
+    public static String saveNoteToFile(Context context, String noteId, String content) {
+        File notesDir = getNotesDirectory(context);
+        // Use noteId as filename, ensure it's file-system safe if needed
+        File noteFile = new File(notesDir, noteId + ".md"); // Save as Markdown
+
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(noteFile);
+            fos.write(content.getBytes());
+            Log.i(TAG, "Note saved successfully to: " + noteFile.getAbsolutePath());
+            return noteFile.getAbsolutePath(); // Return the path where it was saved
+        } catch (IOException e) {
+            Log.e(TAG, "Error saving note to file: " + noteFile.getAbsolutePath(), e);
+            return null; // Indicate failure
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (IOException e) {
+                    // Ignore
+                }
+            }
+        }
+    }
+
+    public static String loadNoteContent(String filePath) {
+        File noteFile = new File(filePath);
+        if (!noteFile.exists()) {
+            Log.w(TAG, "Note file not found: " + filePath);
+            return null;
+        }
+
+        FileInputStream fis = null;
+        BufferedReader reader = null;
+        StringBuilder stringBuilder = new StringBuilder();
+
+        try {
+            fis = new FileInputStream(noteFile);
+            reader = new BufferedReader(new InputStreamReader(fis));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                stringBuilder.append(line).append('\n');
+            }
+            // Remove the last newline if the file wasn't empty
+            if (stringBuilder.length() > 0) {
+                stringBuilder.setLength(stringBuilder.length() - 1);
+            }
+            return stringBuilder.toString();
+        } catch (IOException e) {
+            Log.e(TAG, "Error loading note content from: " + filePath, e);
+            return null;
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (IOException e) { /* Ignore */ }
+            }
+            if (fis != null) {
+                try { fis.close(); } catch (IOException e) { /* Ignore */ }
+            }
+        }
+    }
+
+    public static List<Note> loadNotesFromDirectory(Context context) {
+        File notesDir = getNotesDirectory(context);
+        List<Note> notes = new ArrayList<>();
+        File[] files = notesDir.listFiles((dir, name) -> name.toLowerCase().endsWith(".md")); // Load only .md files
+
+        if (files != null) {
+            for (File file : files) {
+                try {
+                    String id = file.getName().replace(".md", ""); // Extract ID from filename
+                    String content = loadNoteContent(file.getAbsolutePath()); // Load full content
+                    if (content == null) continue; // Skip if loading failed
+
+                    // Extract title (e.g., first line) - Crude example
+                    String title = content.isEmpty() ? "Untitled" : content.split("\n", 2)[0];
+                    if (title.length() > 50) title = title.substring(0, 50) + "..."; // Truncate long titles
+
+                    Note note = new Note(
+                            id,
+                            title,
+                            content, // Store full content for editing
+                            file.getAbsolutePath(),
+                            file.lastModified(),
+                            null
+                    );
+                    notes.add(note);
+                } catch (Exception e) {
+                    Log.e(TAG, "Error processing note file: " + file.getName(), e);
+                }
+            }
+            // Sort notes by last modified date, newest first
+            Collections.sort(notes, (n1, n2) -> Long.compare(n2.getLastModified(), n1.getLastModified()));
+        } else {
+            Log.w(TAG, "listFiles returned null for directory: " + notesDir.getAbsolutePath());
+        }
+        return notes;
+    }
+
+    public static boolean deleteNoteFile(String filePath) {
+        File noteFile = new File(filePath);
+        if (noteFile.exists()) {
+            if (noteFile.delete()) {
+                Log.i(TAG, "Deleted note file: " + filePath);
+                return true;
+            } else {
+                Log.e(TAG, "Failed to delete note file: " + filePath);
+                return false;
+            }
+        } else {
+            Log.w(TAG, "Attempted to delete non-existent file: " + filePath);
+            return false; // File didn't exist anyway
+        }
+    }
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Inefficient multiple file reads in `loadNotesFromDirectory`**:  
+   Each note file is fully read to extract its content and the title (first line). If there are many or large note files, this can lead to performance issues due to repeated IO operations and loading entire file content in memory just to extract a potentially small piece of information (title).
+
+2. **Using `String.split("\n", 2)` repeatedly for title extraction**:  
+   This uses a regex-based split which can be less efficient than other methods for simply extracting the first line (e.g., using `indexOf('\n')` and `substring`).
+
+3. **Creating unnecessary new Strings in `saveNoteToFile` via `content.getBytes()`**:  
+   By default, `getBytes()` uses the platform's default charset which can lead to inconsistent encoding and can be inefficient if not specified explicitly. It's better to specify charset explicitly.
+
+4. **Missing charset specification in `InputStreamReader` in `loadNoteContent`**:  
+   `new InputStreamReader(fis)` uses default charset, which can cause performance hits or data corruption if not matching the file encoding. Specifying the charset explicitly improves performance and correctness.
+
+5. **Potentially costly log messages inside loops**:  
+   While logging errors/exceptions is essential, excessive logging within loops (e.g., in `loadNotesFromDirectory`) when processing many files may affect performance and clutter logs.
+
+6. **List filtering and sorting could be optimized**:  
+   Currently, filtering of files via `listFiles` is OK, but if the number of files grows large, consider caching or more efficient listing strategies.
+
+7. **`noteId` usage as filename without validation**:  
+   Although a comment suggests ensuring filesystem-safe IDs, there's no validation or sanitization on `noteId` used as filename, which might cause unexpected IO errors or performance issues if invalid filenames are passed.
+
+8. **Redundant closing of both `BufferedReader` and `FileInputStream` in finally block of `loadNoteContent`**:  
+   Closing the `BufferedReader` also closes the underlying `FileInputStream`, so closing both is redundant. It’s a minor performance inefficiency.
+
+Overall, the major performance concern is the full reading of note contents in `loadNotesFromDirectory` even if only the title is needed for list display, which can negatively impact performance with large data.

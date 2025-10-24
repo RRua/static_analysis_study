@@ -1,0 +1,157 @@
+
+    Given the following performance issue:
+    AvoidCalendarDateCreation
+    java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creating a Calendar instance just to get current date
+private Date getTime() {
+    return Calendar.get
+    Instance().getTime(); // now
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Directly creating a Date object for current time
+private Date getTime() {
+    return new Date(); // now
+}
+
+
+Example 2:
+// Inefficient: Creating a Calendar instance just to get current time
+private long getTime() {
+    return Calendar.getInstance().getTimeInMillis();
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Directly getting current time in milliseconds
+private long getTime() {
+    return System.currentTimeMillis();
+}
+
+
+    And the following code to be analyzed:
+    
+    package allen.town.focus.twitter.services;
+/*
+ *
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import android.content.Context;
+import android.database.Cursor;
+import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
+import androidx.work.Worker;
+import androidx.work.WorkerParameters;
+
+import com.bumptech.glide.Glide;
+import allen.town.focus.twitter.data.sq_lite.HomeDataSource;
+import allen.town.focus.twitter.data.sq_lite.HomeSQLiteHelper;
+import allen.town.focus.twitter.settings.AppSettings;
+
+import java.util.Calendar;
+import java.util.concurrent.TimeUnit;
+
+public class PreCacheService extends Worker {
+
+    private final Context context;
+    public PreCacheService(
+            @NonNull Context context,
+            @NonNull WorkerParameters params) {
+        super(context, params);
+        this.context = context;
+    }
+
+    public static final String JOB_TAG = "pre-cache-service";
+    public static boolean isRunning = false;
+
+    @NonNull
+    @Override
+    public Result doWork() {
+        cache(context);
+        return Result.success();
+    }
+
+    public static void scheduleRefresh(Context context) {
+        AppSettings settings = AppSettings.getInstance(context);
+        int refreshInterval = 60 * 60 * 2; // 2 hours, as seconds
+
+        PeriodicWorkRequest request =
+                new PeriodicWorkRequest.Builder(PreCacheService.class, refreshInterval, TimeUnit.SECONDS)
+                        .setConstraints(new Constraints.Builder()
+                                .setRequiredNetworkType(settings.syncMobile ? NetworkType.UNMETERED : NetworkType.CONNECTED)
+                                .build())
+                        .build();
+        WorkManager.getInstance(context)
+                .enqueueUniquePeriodicWork(JOB_TAG, ExistingPeriodicWorkPolicy.KEEP, request);
+    }
+    private static final boolean DEBUG = false;
+
+    public static void cache(Context context) {
+        if (!AppSettings.getInstance(context).preCacheImages) {
+            return;
+        }
+
+        if (DEBUG) {
+            Log.v("Focus_for_Mastodon_pre_cache", "starting the service, current time: " + Calendar.getInstance().getTime().toString());
+        }
+
+        AppSettings settings = AppSettings.getInstance(context);
+        Cursor cursor = HomeDataSource.getInstance(context).getUnreadCursor(settings.currentAccount);
+
+        try {
+            if (cursor.moveToFirst()) {
+                if (DEBUG) {
+                    Log.v("Focus_for_Mastodon_pre_cache", "found database and moved to first picture. cursor size: " + cursor.getCount());
+                }
+                boolean cont = true;
+                do {
+                    String profilePic = cursor.getString(cursor.getColumnIndex(HomeSQLiteHelper.COLUMN_PRO_PIC));
+                    String imageUrl = cursor.getString(cursor.getColumnIndex(HomeSQLiteHelper.COLUMN_PIC_URL));
+                    // image url can contain spaces, which means there are multiple pictures
+
+                    Glide.with(context).load(profilePic).downloadOnly(1000, 1000);
+                    Glide.with(context).load(imageUrl).downloadOnly(1000, 1000);
+
+                } while (cursor.moveToNext() && cont);
+
+                if (DEBUG) {
+                    Log.v("Focus_for_Mastodon_pre_cache", "done with service. time: " + Calendar.getInstance().getTime().toString());
+                }
+            }
+        } catch (Exception e) {
+
+        }
+    }
+
+}
+
+    
+    Analyze the code above and evaluate if the AvoidCalendarDateCreation issue exists. Answer only with "Exists" or "Does not exist".
+Okay, so I'm trying to figure out if the code provided has the AvoidCalendarDateCreation issue. From what I understand, this issue is about using java.util.Calendar when it's not necessary, especially if the only thing needed is the current time. Creating a Calendar instance can be expensive because it's a heavyweight object, so it's better to use simpler methods when possible.  Looking at the code, I see that in the cache method, there are a couple of places where Calendar.getInstance().getTime().toString() is used. Specifically, these are inside the if (DEBUG) blocks. The first one is when the service starts, and the second is when it's done.   In both cases, the code is using Calendar just to get the current time and convert it to a string for logging. This seems like an inefficient use because the only purpose here is to log the current time. Instead of creating a Calendar object, which involves more overhead, it would be better to use a lighter method to get the current time.  I remember from the examples given that using new Date() or System.currentTimeMillis() is more efficient for getting the current time. So, in the first example, replacing Calendar.getInstance().getTime() with new Date() would be better. Similarly, in the second example, using System.currentTimeMillis() is more efficient than using Calendar.  In the provided code, since the purpose is just to log the current time, using Calendar is unnecessary. Therefore, the AvoidCalendarDateCreation issue does exist in this code because it's creating Calendar instances when simpler and more efficient methods are available.  I should also check if there are any other instances where Calendar is used inappropriately. Scanning through the code, I don't see any other uses of Calendar beyond those two debug logs. So, the issue is present in those specific lines.  To fix this, I would replace the Calendar.getInstance().getTime().toString() with something like new Date().toString() or System.currentTimeMillis(). However, since the examples provided in the initial problem use new Date() and System.currentTimeMillis(), I think using new Date() would be appropriate here because it directly gives the current time as a Date object, which can then be converted to a string.  So, in summary, the code does have the AvoidCalendarDateCreation issue because it's using Calendar unnecessarily for getting the current time in the debug logs.   The code provided does have the AvoidCalendarDateCreation issue. It uses `Calendar.getInstance().getTime().toString()` in debug logs, which is inefficient for simply obtaining the current time. Instead, using `new Date().toString()` or `System.currentTimeMillis()` would be more efficient.  **Answer:** Exists

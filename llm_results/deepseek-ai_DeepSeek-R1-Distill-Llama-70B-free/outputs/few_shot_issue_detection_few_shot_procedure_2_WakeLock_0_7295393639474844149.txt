@@ -1,0 +1,117 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+Example 2:
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+Expected fix:
+
+
+
+
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    //  long-running operations
+    wakeLock.release();
+
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2007 The Android Open Source Project
+ * Copyright (C) 2012 Yuriy Kulikov yuriy.kulikov.87@gmail.com
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.better.alarm.presenter;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+import com.better.alarm.model.Intents;
+import com.github.androidutils.wakelock.WakeLockManager;
+
+/**
+ * Dispatches intents to the KlaxonService
+ */
+public class AlarmKlaxonReceiver extends BroadcastReceiver {
+
+    @Override
+    public void onReceive(final Context context, final Intent intent) {
+        int id = intent.getIntExtra(Intents.EXTRA_ID, -1);
+
+        // Dispatch intent to the service
+        Intent playAlarm = new Intent(intent.getAction());
+        playAlarm.putExtra(Intents.EXTRA_ID, id);
+        WakeLockManager.getWakeLockManager().acquirePartialWakeLock(playAlarm, "ForAlarmKlaxonService");
+        context.startService(playAlarm);
+    }
+}
+
+Okay, so I'm trying to figure out if the given code has a WakeLock performance issue. Let me start by understanding what the problem is. From the initial description, I know that failing to release a WakeLock properly can drain the battery because the device stays in a high power mode. Common issues include releasing the lock in onDestroy() instead of onPause(), or not releasing it in all possible code paths after acquiring it. Also, using FLAG_KEEP_SCREEN_ON is suggested as a better alternative if the only purpose is to keep the screen on.  Looking at the code provided, it's a BroadcastReceiver called AlarmKlaxonReceiver. In the onReceive method, it gets an intent, extracts an ID, creates a new intent to play an alarm, and then acquires a partial WakeLock using WakeLockManager. After that, it starts the service with context.startService(playAlarm).  Now, I need to check if the WakeLock is being released properly. In the code, I see that WakeLockManager.getWakeLockManager().acquirePartialWakeLock(playAlarm, "ForAlarmKlaxonService"); is called. But I don't see any corresponding release() method being called after that.   Wait, maybe the release happens somewhere else. Since it's using a WakeLockManager, perhaps the manager handles the releasing automatically. But I'm not sure. In the examples given, the correct approach was to release the WakeLock in onPause() or onDestroy(), or immediately after the long operation. Here, the WakeLock is acquired but not released within this method.  So, the problem is that once the WakeLock is acquired, it's not being released. This could cause the device to stay awake longer than necessary, leading to battery drain. The code doesn't show any release() call, so it's likely that the WakeLock remains held, causing the performance issue.  Therefore, the answer should be that the issue exists because the WakeLock is not being released after it's acquired.   Exists

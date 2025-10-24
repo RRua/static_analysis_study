@@ -1,0 +1,168 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+Example 2:
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package at.flausch_productions.amsprung;
+
+import android.os.AsyncTask;
+import android.os.Bundle;
+import android.support.design.widget.FloatingActionButton;
+import android.support.design.widget.Snackbar;
+import android.support.v7.app.AppCompatActivity;
+import android.support.v7.widget.LinearLayoutManager;
+import android.support.v7.widget.RecyclerView;
+import android.support.v7.widget.Toolbar;
+import android.view.View;
+import android.webkit.WebView;
+import android.widget.TextView;
+
+import com.google.gson.Gson;
+import com.koushikdutta.async.future.FutureCallback;
+import com.koushikdutta.ion.Ion;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.StairModel;
+import at.flausch_productions.amsprung.persistance.StopModel;
+import at.flausch_productions.amsprung.persistance.StopsHelper;
+import at.flausch_productions.amsprung.wienerlinienapi.MonitorInfoAsyncTask;
+import timber.log.Timber;
+
+public class StopActivity extends AppCompatActivity {
+
+    public static final String EXTRA_STOP = "extra_stop";
+    private StopModel stop;
+    private StopsHelper.Cache cache;
+
+    private RecyclerView recycler;
+    private LinearLayoutManager layoutManager;
+    private DeparturesAdapter adapter;
+
+    private WebView webView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_stop);
+        Toolbar toolbar = (Toolbar) findViewById(R.id.toolbar);
+        setSupportActionBar(toolbar);
+
+        FloatingActionButton fab = (FloatingActionButton) findViewById(R.id.fab);
+        fab.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Snackbar.make(view, "Replace with your own action", Snackbar.LENGTH_LONG)
+                        .setAction("Action", null).show();
+            }
+        });
+
+        stop = new Gson().fromJson(getIntent().getStringExtra(EXTRA_STOP), StopModel.class);
+
+        /*
+        webView = (WebView) findViewById(R.id.webview);
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.loadUrl(String.format("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=17/%.6f/%.6f", stop.getLat(), stop.getLng(), stop.getLat(), stop.getLng()));
+        */
+
+        recycler = (RecyclerView) findViewById(R.id.recycler);
+        layoutManager = new LinearLayoutManager(this);
+        recycler.setLayoutManager(layoutManager);
+
+        new AsyncTask<Void,Void,Void>() {
+            @Override
+            protected Void doInBackground(Void... params) {
+
+                cache = new StopsHelper.Cache(StopActivity.this);
+                final List<StairModel> stairs = StopsHelper.findStairsForStop(cache, stop);
+
+                final List<MonitorInfoAsyncTask.MonitorInfo> monitorInfos = Collections.synchronizedList(new ArrayList<MonitorInfoAsyncTask.MonitorInfo>());
+
+                if(stairs != null) {
+                    for (StairModel stairModel : stairs) {
+                        if (stairModel.getRbl() != 0) {
+                            String url = "http://www.wienerlinien.at/ogd_realtime/monitor?rbl="
+                                    + stairModel.getRbl()
+                                    + "&activateTrafficInfo=stoerungkurz&activateTrafficInfo=stoerunglang&activateTrafficInfo=aufzugsinfo&sender=dKC5HXuVrj";
+                            Ion.with(StopActivity.this).load(url).as(MonitorInfoAsyncTask.MonitorInfo.class).setCallback(new FutureCallback<MonitorInfoAsyncTask.MonitorInfo>() {
+                                @Override
+                                public void onCompleted(Exception e, MonitorInfoAsyncTask.MonitorInfo result) {
+                                    if (e != null) {
+                                        Timber.d(e, "could not get monitor info from server");
+                                        monitorInfos.add(new MonitorInfoAsyncTask.MonitorInfo());
+                                    } else {
+                                        monitorInfos.add(result);
+                                        Timber.d(new Gson().toJson(result));
+                                    }
+
+                                    if (adapter == null) {
+                                        adapter = new DeparturesAdapter(monitorInfos);
+                                        recycler.setAdapter(adapter);
+                                    } else {
+                                        adapter = new DeparturesAdapter(monitorInfos);
+                                        recycler.swapAdapter(adapter, true);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+
+                return null;
+            }
+        }.execute();
+
+        setTitle(stop.getName());
+        ((TextView)findViewById(R.id.stopCommune)).setText(stop.getCommuneName());
+    }
+
+}
+
+Alright, I'm trying to figure out if the provided Android code has the performance issue called "AvoidInstantiatingObjectsInLoops." From what I understand, this issue occurs when new objects are created inside loops, which can be inefficient because it can lead to unnecessary memory allocations and garbage collection overhead. The examples given showed moving object creation outside the loop to reuse them, which is a good practice.  Looking at the code, I see an AsyncTask being used in the StopActivity class. Inside the doInBackground method, there's a loop iterating over a list of StairModel objects. For each stairModel, it constructs a URL and then uses Ion to load the URL asynchronously, converting the response into a MonitorInfo object. Each time Ion.with(StopActivity.this) is called inside the loop, it's creating a new instance of the Ion request.   Wait, does Ion.with() create a new object each time it's called? I'm not entirely sure, but I think it might. If that's the case, then every iteration of the loop is creating a new Ion instance, which could be inefficient. Instead, it would be better to create the Ion instance once before the loop and reuse it inside the loop.  Additionally, inside the loop, when adding the result to monitorInfos, there's a check if the adapter is null. If it is, a new DeparturesAdapter is created and set on the RecyclerView. If not, a new adapter is created again and swapped. Creating a new adapter each time might not be necessary. Perhaps the adapter could be created once outside the loop and updated with new data as it arrives.  So, the main issues I see are: 1. Ion.with() is called inside the loop, potentially creating new instances each time. 2. The DeparturesAdapter is being instantiated multiple times inside the loop.  To fix this, I should move the Ion instance creation outside the loop and reuse it. Also, the adapter should be created once, perhaps before the loop starts, and then updated within the loop as needed. This would reduce the number of object instantiations inside the loop, improving performance.  I should also check if there are any other objects being created inside the loop that could be moved outside. For example, the URL string is built each time, but that's necessary since each iteration uses a different stairModel. So that's probably fine.  In summary, the code does have the AvoidInstantiatingObjectsInLoops issue because Ion and the adapter are being created inside the loop. Moving their instantiation outside the loop would resolve this issue.   The code provided does exhibit the "AvoidInstantiatingObjectsInLoops" performance issue. Specifically, the Ion instance and the DeparturesAdapter are being created inside the loop, leading to unnecessary object instantiations. To optimize, these should be instantiated outside the loop and reused.  **Answer: Exists**

@@ -1,0 +1,370 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    
+package com.fsck.k9.mail;
+
+import android.support.annotation.VisibleForTesting;
+
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+
+import org.apache.james.mime4j.MimeException;
+import org.apache.james.mime4j.codec.DecodeMonitor;
+import org.apache.james.mime4j.codec.EncoderUtil;
+import org.apache.james.mime4j.dom.address.Mailbox;
+import org.apache.james.mime4j.dom.address.MailboxList;
+import org.apache.james.mime4j.field.address.DefaultAddressParser;
+import timber.log.Timber;
+
+import android.text.TextUtils;
+import android.text.util.Rfc822Token;
+import android.text.util.Rfc822Tokenizer;
+
+public class Address implements Serializable {
+    private static final Pattern ATOM = Pattern.compile("^(?:[a-zA-Z0-9!#$%&'*+\\-/=?^_`{|}~]|\\s)+$");
+
+    /**
+     * Immutable empty {@link Address} array
+     */
+    private static final Address[] EMPTY_ADDRESS_ARRAY = new Address[0];
+
+    private String mAddress;
+
+    private String mPersonal;
+
+    public Address(Address address) {
+        mAddress = address.mAddress;
+        mPersonal = address.mPersonal;
+    }
+
+    public Address(String address, String personal) {
+        this(address, personal, true);
+    }
+
+    public Address(String address) {
+        this(address, null, true);
+    }
+
+    private Address(String address, String personal, boolean parse) {
+        if (parse) {
+            Rfc822Token[] tokens =  Rfc822Tokenizer.tokenize(address);
+            if (tokens.length > 0) {
+                Rfc822Token token = tokens[0];
+                mAddress = token.getAddress();
+                String name = token.getName();
+                if (!TextUtils.isEmpty(name)) {
+                    /*
+                     * Don't use the "personal" argument if "address" is of the form:
+                     * James Bond <james.bond@mi6.uk>
+                     *
+                     * See issue 2920
+                     */
+                    mPersonal = name;
+                } else {
+                    mPersonal = (personal == null) ? null : personal.trim();
+                }
+            } else {
+                Timber.e("Invalid address: %s", address);
+            }
+        } else {
+            mAddress = address;
+            mPersonal = personal;
+        }
+    }
+
+    public String getAddress() {
+        return mAddress;
+    }
+
+    public String getHostname() {
+        if (mAddress == null) {
+            return null;
+        }
+
+        int hostIdx = mAddress.lastIndexOf("@");
+
+        if (hostIdx == -1) {
+            return null;
+        }
+
+        return mAddress.substring(hostIdx + 1);
+    }
+
+    public void setAddress(String address) {
+        this.mAddress = address;
+    }
+
+    public String getPersonal() {
+        return mPersonal;
+    }
+
+    public void setPersonal(String newPersonal) {
+        String personal = newPersonal;
+        if ("".equals(personal)) {
+            personal = null;
+        }
+        if (personal != null) {
+            personal = personal.trim();
+        }
+        this.mPersonal = personal;
+    }
+
+    /**
+     * Parse a comma separated list of email addresses in human readable format and return an
+     * array of Address objects, RFC-822 encoded.
+     *
+     * @param addressList
+     * @return An array of 0 or more Addresses.
+     */
+    public static Address[] parseUnencoded(String addressList) {
+        List<Address> addresses = new ArrayList<Address>();
+        if (!TextUtils.isEmpty(addressList)) {
+            Rfc822Token[] tokens = Rfc822Tokenizer.tokenize(addressList);
+            for (Rfc822Token token : tokens) {
+                String address = token.getAddress();
+                if (!TextUtils.isEmpty(address)) {
+                    addresses.add(new Address(token.getAddress(), token.getName(), false));
+                }
+            }
+        }
+        return addresses.toArray(EMPTY_ADDRESS_ARRAY);
+    }
+
+    /**
+     * Parse a comma separated list of addresses in RFC-822 format and return an
+     * array of Address objects.
+     *
+     * @param addressList
+     * @return An array of 0 or more Addresses.
+     */
+    public static Address[] parse(String addressList) {
+        if (TextUtils.isEmpty(addressList)) {
+            return EMPTY_ADDRESS_ARRAY;
+        }
+        List<Address> addresses = new ArrayList<>();
+        try {
+            MailboxList parsedList =  DefaultAddressParser.DEFAULT.parseAddressList(addressList, DecodeMonitor.SILENT).flatten();
+
+            for (int i = 0, count = parsedList.size(); i < count; i++) {
+                Mailbox mailbox = parsedList.get(i);
+                addresses.add(new Address(mailbox.getLocalPart() + "@" + mailbox.getDomain(), mailbox.getName(), false));
+            }
+        } catch (MimeException pe) {
+            Timber.e(pe, "MimeException in Address.parse()");
+            //but we do an silent failover : we just use the given string as name with empty address
+            addresses.add(new Address(null, addressList, false));
+        }
+        return addresses.toArray(EMPTY_ADDRESS_ARRAY);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+
+        if (o == null || getClass() != o.getClass()) {
+            return false;
+        }
+
+        Address address = (Address) o;
+
+        if (mAddress != null ? !mAddress.equals(address.mAddress) : address.mAddress != null) {
+            return false;
+        }
+
+        return mPersonal != null ? mPersonal.equals(address.mPersonal) : address.mPersonal == null;
+    }
+
+    @Override
+    public int hashCode() {
+        int hash = 0;
+        if (mAddress != null) {
+            hash += mAddress.hashCode();
+        }
+        if (mPersonal != null) {
+            hash += 3 * mPersonal.hashCode();
+        }
+        return hash;
+    }
+
+    @Override
+    public String toString() {
+        if (!TextUtils.isEmpty(mPersonal)) {
+            return quoteAtoms(mPersonal) + " <" + mAddress + ">";
+        } else {
+            return mAddress;
+        }
+    }
+
+    public static String toString(Address[] addresses) {
+        if (addresses == null) {
+            return null;
+        }
+        return TextUtils.join(", ", addresses);
+    }
+
+    public String toEncodedString() {
+        if (!TextUtils.isEmpty(mPersonal)) {
+            return EncoderUtil.encodeAddressDisplayName(mPersonal) + " <" + mAddress + ">";
+        } else {
+            return mAddress;
+        }
+    }
+
+    public static String toEncodedString(Address[] addresses) {
+        if (addresses == null) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < addresses.length; i++) {
+            sb.append(addresses[i].toEncodedString());
+            if (i < addresses.length - 1) {
+                sb.append(',');
+            }
+        }
+        return sb.toString();
+    }
+
+
+    /**
+     * Unpacks an address list previously packed with packAddressList()
+     * @param addressList Packed address list.
+     * @return Unpacked list.
+     */
+    public static Address[] unpack(String addressList) {
+        if (addressList == null) {
+            return new Address[] { };
+        }
+        List<Address> addresses = new ArrayList<Address>();
+        int length = addressList.length();
+        int pairStartIndex = 0;
+        int pairEndIndex = 0;
+        int addressEndIndex = 0;
+        while (pairStartIndex < length) {
+            pairEndIndex = addressList.indexOf(",\u0000", pairStartIndex);
+            if (pairEndIndex == -1) {
+                pairEndIndex = length;
+            }
+            addressEndIndex = addressList.indexOf(";\u0000", pairStartIndex);
+            String address = null;
+            String personal = null;
+            if (addressEndIndex == -1 || addressEndIndex > pairEndIndex) {
+                address = addressList.substring(pairStartIndex, pairEndIndex);
+            } else {
+                address = addressList.substring(pairStartIndex, addressEndIndex);
+                personal = addressList.substring(addressEndIndex + 2, pairEndIndex);
+            }
+            addresses.add(new Address(address, personal, false));
+            pairStartIndex = pairEndIndex + 2;
+        }
+        return addresses.toArray(new Address[addresses.size()]);
+    }
+
+    /**
+     * Packs an address list into a String that is very quick to read
+     * and parse. Packed lists can be unpacked with unpackAddressList()
+     * The packed list is a ",\u0000" separated list of:
+     * address;\u0000personal
+     * @param addresses Array of addresses to pack.
+     * @return Packed addresses.
+     */
+    public static String pack(Address[] addresses) {
+        if (addresses == null) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0, count = addresses.length; i < count; i++) {
+            Address address = addresses[i];
+            sb.append(address.getAddress());
+            String personal = address.getPersonal();
+            if (personal != null) {
+                sb.append(";\u0000");
+                // Escape quotes in the address part on the way in
+                personal = personal.replaceAll("\"", "\\\"");
+                sb.append(personal);
+            }
+            if (i < count - 1) {
+                sb.append(",\u0000");
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Quote a string, if necessary, based upon the definition of an "atom," as defined by RFC2822
+     * (http://tools.ietf.org/html/rfc2822#section-3.2.4). Strings that consist purely of atoms are
+     * left unquoted; anything else is returned as a quoted string.
+     * @param text String to quote.
+     * @return Possibly quoted string.
+     */
+    public static String quoteAtoms(final String text) {
+        if (ATOM.matcher(text).matches()) {
+            return text;
+        } else {
+            return quoteString(text);
+        }
+    }
+
+    /**
+     * Ensures that the given string starts and ends with the double quote character.
+     * The string is not modified in any way except to add the double quote character to start
+     * and end if it's not already there.
+     * sample -> "sample"
+     * "sample" -> "sample"
+     * ""sample"" -> ""sample""
+     * "sample"" -> "sample"
+     * sa"mp"le -> "sa"mp"le"
+     * "sa"mp"le" -> "sa"mp"le"
+     * (empty string) -> ""
+     * " -> """
+     * @param s
+     * @return
+     */
+    @VisibleForTesting
+    static String quoteString(String s) {
+        if (s == null) {
+            return null;
+        }
+        if (!s.matches("^\".*\"$")) {
+            return "\"" + s + "\"";
+        } else {
+            return s;
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+InsufficientStringBufferDeclaration, OptimizableToArrayCall

@@ -1,0 +1,530 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.faltenreich.diaguard.database;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+
+import com.faltenreich.diaguard.helpers.Helper;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.List;
+
+/**
+ * Created by Filip on 20.10.13.
+ */
+public class DatabaseDataSource {
+    public static final String DB_FORMAT_DATE = "yyyy-MM-dd";
+    public static final String DB_FORMAT_DATE_AND_TIME = "yyyy-MM-dd HH:mm:ss";
+    public static final String DB_FORMAT_TIME = "HH:mm";
+
+    public static final String FIRST_SECOND_OF_DAY = "00:00:00";
+    public static final String LAST_SECOND_OF_DAY = "23:59:59";
+
+    private SQLiteDatabase db;
+    private DatabaseHelper dbHelper;
+
+    public DatabaseDataSource(Context context) {
+        dbHelper = new DatabaseHelper(context);
+    }
+
+    //region Database
+
+    public void open() {
+        db = dbHelper.getWritableDatabase();
+    }
+
+    public void close() {
+        dbHelper.close();
+    }
+
+    public boolean isOpen() {
+        return dbHelper.getWritableDatabase() != null &&
+                dbHelper.getWritableDatabase().isOpen();
+    }
+
+    // endregion
+
+    // region Entry
+
+    public long insertEntry(Entry entry) {
+        ContentValues values = new ContentValues();
+        values.put(DatabaseHelper.DATE,
+                Helper.getDateDatabaseFormat().format(entry.getDate().getTime()));
+        values.put(DatabaseHelper.NOTE, entry.getNote());
+        return db.insertOrThrow(DatabaseHelper.ENTRY, null, values);
+    }
+
+    public List<Entry> getEntries() {
+        String query = "SELECT * FROM " + DatabaseHelper.ENTRY + " ORDER BY " + DatabaseHelper.DATE;
+        Cursor cursor = db.rawQuery(query, null);
+
+        List<Entry> entries = new ArrayList<Entry>();
+        if (cursor.moveToFirst()) {
+            while(!cursor.isAfterLast()) {
+                Entry entry = new Entry();
+                entry.setId(Integer.parseInt(cursor.getString(0)));
+                entry.setDate(cursor.getString(1));
+                entry.setNote(cursor.getString(2));
+                entries.add(entry);
+
+                cursor.moveToNext();
+            }
+        }
+        return entries;
+    }
+
+    // endregion
+
+    // region Measurement
+
+    public long insertMeasurement(Measurement measurement) {
+        ContentValues values = new ContentValues();
+        values.put(DatabaseHelper.VALUE, measurement.getValue());
+        values.put(DatabaseHelper.CATEGORY, measurement.getCategory().toString());
+        values.put(DatabaseHelper.ENTRY_ID, measurement.getEntryId());
+        return db.insertOrThrow(DatabaseHelper.ENTRY, null, values);
+    }
+
+    public List<Measurement> getMeasurementsOfEntry(Entry entry) {
+        String query = "SELECT * FROM " + DatabaseHelper.MEASUREMENT + " WHERE " +
+        DatabaseHelper.ENTRY_ID + " = " + entry.getId() + " ";
+        Cursor cursor = db.rawQuery(query, null);
+
+        List<Measurement> measurements = new ArrayList<Measurement>();
+        if (cursor.moveToFirst()) {
+            while(!cursor.isAfterLast()) {
+                Measurement measurement = new Measurement();
+                measurement.setId(Integer.parseInt(cursor.getString(0)));
+                measurement.setValue(Float.parseFloat(cursor.getString(1)));
+                measurement.setCategory(Measurement.Category.valueOf(cursor.getString(2)));
+                measurement.setEntryId(Integer.parseInt(cursor.getString(3)));
+                measurements.add(measurement);
+
+                cursor.moveToNext();
+            }
+        }
+        return measurements;
+    }
+
+    // endregion
+
+    // region Events
+
+    public long insertEvent(Event event) {
+        ContentValues values = new ContentValues();
+        values.put(DatabaseHelper.VALUE, event.getValue());
+        values.put(DatabaseHelper.DATE,
+                Helper.getDateDatabaseFormat().format(event.getDate().getTime()));
+        values.put(DatabaseHelper.NOTES, event.getNotes());
+        values.put(DatabaseHelper.CATEGORY, event.getCategory().toString());
+
+        return db.insertOrThrow(DatabaseHelper.EVENTS, null, values);
+    }
+
+    public long[] insertEvents(List<Event> events) {
+        long[] ids = new long[events.size()];
+        for(int position = 0; position < events.size(); position++) {
+            ids[position] = insertEvent(events.get(position));
+        }
+        return ids;
+    }
+
+    public long updateEvent(Event event) {
+        ContentValues values = new ContentValues();
+        values.put(DatabaseHelper.VALUE, event.getValue());
+        values.put(DatabaseHelper.DATE, Helper.getDateDatabaseFormat().
+                format(event.getDate().getTime()));
+        values.put(DatabaseHelper.NOTES, event.getNotes());
+        values.put(DatabaseHelper.CATEGORY, event.getCategory().toString());
+
+        return db.update(DatabaseHelper.EVENTS,
+                values,
+                DatabaseHelper.ID + " = " + event.getId(),
+                null);
+    }
+
+    public int deleteEvent(Event event) {
+        return db.delete(DatabaseHelper.EVENTS,
+                DatabaseHelper.ID + " = " + event.getId(),
+                null);
+    }
+
+    public int deleteEventById(Long id) {
+        return db.delete(DatabaseHelper.EVENTS,
+                DatabaseHelper.ID + " = " + id,
+                null);
+    }
+
+    public int deleteEventsBefore(Calendar calendar) {
+        SimpleDateFormat format = new SimpleDateFormat(DB_FORMAT_DATE);
+        String date = format.format(calendar.getTime());
+
+        return db.delete(DatabaseHelper.EVENTS,
+                DatabaseHelper.DATE + " <= Datetime('" + date + " " + LAST_SECOND_OF_DAY + "')",
+                null);
+    }
+
+    public int countEvents() {
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS;
+        Cursor cursor = db.rawQuery(query, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    public int countEvents(Event.Category category) {
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.CATEGORY + " = '" + category.name() + "' ";
+        Cursor cursor = db.rawQuery(query, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    public int countEvents(Event.Category category, Calendar day) {
+        SimpleDateFormat format = new SimpleDateFormat(DB_FORMAT_DATE);
+        String date = format.format(day.getTime());
+
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.DATE + " >= Datetime('" + date + " " + FIRST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.DATE + " <= Datetime('" + date + " " + LAST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.CATEGORY + " = '" + category.name() + "' ";
+        Cursor cursor = db.rawQuery(query, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    public int countEventsBefore(Calendar calendar) {
+        SimpleDateFormat format = new SimpleDateFormat(DB_FORMAT_DATE);
+        String date = format.format(calendar.getTime());
+
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.DATE + " <= Datetime('" + date + " " + LAST_SECOND_OF_DAY + "')";
+        Cursor cursor = db.rawQuery(query, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    public int countEventsAboveValue(Event.Category category, Calendar day, float limit) {
+        SimpleDateFormat format = new SimpleDateFormat(DB_FORMAT_DATE);
+        String date = format.format(day.getTime());
+
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.VALUE + " > " + limit + " AND " +
+                DatabaseHelper.DATE + " >= Datetime('" + date + " " + FIRST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.DATE + " <= Datetime('" + date + " " + LAST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.CATEGORY + " = '" + category.name() + "' ";
+        Cursor cursor = db.rawQuery(query, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    public int countEventsBelowValue(Event.Category category, Calendar day, float limit) {
+        SimpleDateFormat format = new SimpleDateFormat(DB_FORMAT_DATE);
+        String date = format.format(day.getTime());
+
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.VALUE + " < " + limit + " AND " +
+                DatabaseHelper.DATE + " >= Datetime('" + date + " " + FIRST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.DATE + " <= Datetime('" + date + " " + LAST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.CATEGORY + " = '" + category.name() + "' ";
+        Cursor cursor = db.rawQuery(query, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    public Event getEventById(long id) {
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.ID + " = " + id;
+        Cursor cursor = db.rawQuery(query, null);
+
+        Event event = new Event();
+
+        if (cursor.moveToFirst()) {
+            event.setId(Integer.parseInt(cursor.getString(0)));
+            event.setValue(Float.parseFloat(cursor.getString(1)));
+            event.setDate(cursor.getString(2));
+            event.setNotes(cursor.getString(3));
+            event.setCategory(Event.Category.valueOf(cursor.getString(4)));
+        }
+        return event;
+    }
+
+    public List<Event> getEvents() {
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " ORDER BY " + DatabaseHelper.DATE;
+        Cursor cursor = db.rawQuery(query, null);
+
+        List<Event> events = new ArrayList<Event>();
+        if (cursor.moveToFirst()) {
+            while(!cursor.isAfterLast()) {
+                Event event = new Event();
+                event.setId(Integer.parseInt(cursor.getString(0)));
+                event.setValue(Float.parseFloat(cursor.getString(1)));
+                event.setDate(cursor.getString(2));
+                event.setNotes(cursor.getString(3));
+                event.setCategory(Event.Category.valueOf(cursor.getString(4)));
+                events.add(event);
+
+                cursor.moveToNext();
+            }
+        }
+        return events;
+    }
+
+    public Event getLatestEvent(Event.Category category) {
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.CATEGORY + " = '" + category.name() + "' " +
+                "ORDER BY " + DatabaseHelper.DATE + " DESC LIMIT 1;";
+        Cursor cursor = db.rawQuery(query, null);
+
+        if (cursor.moveToLast()) {
+            Event event = new Event();
+            event.setId(Integer.parseInt(cursor.getString(0)));
+            event.setValue(Float.parseFloat(cursor.getString(1)));
+            event.setDate(cursor.getString(2));
+            event.setNotes(cursor.getString(3));
+            event.setCategory(Event.Category.valueOf(cursor.getString(4)));
+            return event;
+        }
+        else
+            return null;
+    }
+
+    public List<Event> getEventsOfDay(Calendar date) {
+        String dateString = new SimpleDateFormat(DB_FORMAT_DATE).format(date.getTime());
+
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.DATE + " >= Datetime('" + dateString + " " + FIRST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.DATE + " <= Datetime('" + dateString + " " + LAST_SECOND_OF_DAY + "') " +
+                "ORDER BY " + DatabaseHelper.DATE + ";";
+        Cursor cursor = db.rawQuery(query, null);
+
+        List<Event> events = new ArrayList<Event>();
+
+        if (cursor.moveToFirst()) {
+            while(!cursor.isAfterLast()) {
+
+                Event event = new Event();
+                event.setId(Integer.parseInt(cursor.getString(0)));
+                event.setValue(Float.parseFloat(cursor.getString(1)));
+                event.setDate(cursor.getString(2));
+                event.setNotes(cursor.getString(3));
+                event.setCategory(Event.Category.valueOf(cursor.getString(4)));
+
+                events.add(event);
+
+                cursor.moveToNext();
+            }
+        }
+        return events;
+    }
+
+    public List<Event> getEventsOfDay(Calendar date, Event.Category category) {
+
+        String dateString = new SimpleDateFormat(DB_FORMAT_DATE).format(date.getTime());
+
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.DATE + " >= Datetime('" + dateString + " " + FIRST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.DATE + " <= Datetime('" + dateString + " " + LAST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.CATEGORY + " = '" + category.name() + "' " +
+                " ORDER BY " + DatabaseHelper.DATE;
+        Cursor cursor = db.rawQuery(query, null);
+
+        List<Event> events = new ArrayList<Event>();
+
+        if (cursor.moveToFirst()) {
+
+            while(!cursor.isAfterLast()) {
+
+                Event event = new Event();
+                event.setId(Integer.parseInt(cursor.getString(0)));
+                event.setValue(Float.parseFloat(cursor.getString(1)));
+                event.setDate(cursor.getString(2));
+                event.setNotes(cursor.getString(3));
+                event.setCategory(Event.Category.valueOf(cursor.getString(4)));
+
+                events.add(event);
+
+                cursor.moveToNext();
+            }
+        }
+        return events;
+    }
+
+    public List<Event> getEventsOfDay(Calendar date, Event.Category[] categories) {
+
+        String dateString = new SimpleDateFormat(DB_FORMAT_DATE).format(date.getTime());
+
+        String whereCategory = "";
+        for(Event.Category category : categories) {
+            whereCategory = whereCategory + ",'" + category.name() + "'";
+        }
+        whereCategory = whereCategory.substring(1);
+
+        String query = "SELECT * FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.DATE + " >= Datetime('" + dateString + " " + FIRST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.DATE + " <= Datetime('" + dateString + " " + LAST_SECOND_OF_DAY + "') AND " +
+                DatabaseHelper.CATEGORY + " in (" + whereCategory + ") " +
+                " ORDER BY " + DatabaseHelper.DATE;
+        Cursor cursor = db.rawQuery(query, null);
+
+        List<Event> events = new ArrayList<Event>();
+
+        if (cursor.moveToFirst()) {
+
+            while(!cursor.isAfterLast()) {
+
+                Event event = new Event();
+                event.setId(Integer.parseInt(cursor.getString(0)));
+                event.setValue(Float.parseFloat(cursor.getString(1)));
+                event.setDate(cursor.getString(2));
+                event.setNotes(cursor.getString(3));
+                event.setCategory(Event.Category.valueOf(cursor.getString(4)));
+
+                events.add(event);
+
+                cursor.moveToNext();
+            }
+        }
+        return events;
+    }
+
+    public float getBloodSugarAverage(int rangeInDays) {
+        SimpleDateFormat format = new SimpleDateFormat(DB_FORMAT_DATE_AND_TIME);
+        Calendar now = Calendar.getInstance();
+        Calendar dateBefore = Calendar.getInstance();
+        dateBefore.set(Calendar.HOUR_OF_DAY, now.get(Calendar.HOUR_OF_DAY) - (rangeInDays * 24));
+
+        String query = "SELECT AVG(" + DatabaseHelper.VALUE + ") FROM " + DatabaseHelper.EVENTS + " WHERE " +
+                DatabaseHelper.DATE + " >= Datetime('" + format.format(dateBefore.getTime()) + "') AND " +
+                DatabaseHelper.DATE + " <= Datetime('" + format.format(now.getTime()) + "') AND " +
+                DatabaseHelper.CATEGORY + " = '" + Event.Category.BloodSugar.toString() + "' ";
+        Cursor cursor = db.rawQuery(query, null);
+
+        float average = 0;
+        if(cursor.moveToFirst())
+            average = cursor.getFloat(0);
+
+        return average;
+    }
+
+    public float[][] getAverageDataTable(Calendar date, Event.Category[] categories, int columns) {
+        float[][] values = new float[categories.length][columns];
+        List<Event> events = getEventsOfDay(date, categories);
+
+        int counter = 1;
+        for(Event event : events) {
+            int category = Arrays.asList(categories).indexOf(event.getCategory());
+            int hour = event.getDate().get(Calendar.HOUR_OF_DAY) / 2;
+            float oldValue = values[category][hour];
+            float newValue;
+
+            // Sum of everything but Blood Sugar (average)
+            if(event.getCategory() == Event.Category.BloodSugar ||
+                    event.getCategory() == Event.Category.HbA1c ||
+                    event.getCategory() == Event.Category.Weight ||
+                    event.getCategory() == Event.Category.Pulse) {
+                if(oldValue > 0) {
+                    // Calculate Average per hour
+                    newValue = ((oldValue * counter) + (event.getValue())) / (counter + 1);
+                    counter++;
+                }
+                else {
+                    newValue = event.getValue();
+                    counter = 1;
+                }
+            }
+            else
+                newValue = oldValue + event.getValue();
+
+            values[category][hour] = newValue;
+        }
+        return values;
+    }
+
+    // endregion
+
+    // region Food
+
+    public long insertFood(Food food) {
+        ContentValues values = new ContentValues();
+        values.put(DatabaseHelper.CARBOHYDRATES, food.getCarbohydrates());
+        values.put(DatabaseHelper.NAME, food.getName());
+        values.put(DatabaseHelper.DATE,
+                Helper.getDateDatabaseFormat().format(food.getDate().getTime()));
+        values.put(DatabaseHelper.ENTRY_ID, food.getEventId());
+        return db.insertOrThrow(DatabaseHelper.FOOD, null, values);
+    }
+
+    public List<Food> getFood() {
+        String query = "SELECT * FROM " + DatabaseHelper.FOOD + " ORDER BY " + DatabaseHelper.DATE;
+        Cursor cursor = db.rawQuery(query, null);
+
+        List<Food> foodList = new ArrayList<Food>();
+        if (cursor.moveToFirst()) {
+            while(!cursor.isAfterLast()) {
+                Food food = new Food();
+                food.setId(Integer.parseInt(cursor.getString(0)));
+                food.setCarbohydrates(Float.parseFloat(cursor.getString(1)));
+                food.setName(cursor.getString(2));
+                food.setDate(cursor.getString(3));
+                food.setEventId(Integer.parseInt(cursor.getString(4)));
+                foodList.add(food);
+
+                cursor.moveToNext();
+            }
+        }
+        return foodList;
+    }
+
+    // endregion
+}
+
+
+    Identify any of these issues:
+    AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+. 12. **RedundantFieldInitializer**: No redundant initializations are evident. 13. **StringInstantiation**: No unnecessary `String` instantiations. 14. **StringToString**: No calls to `toString()` on `String` objects. 15. **TooFewBranchesForSwitch**: No switches with too few branches. 16. **UseArrayListInsteadOfVector**: `ArrayList` is used, which is correct. 17. **UseArraysAsList**: Not applicable. 18. **UseIndexOfChar**: Not relevant. 19. **UseIOStreamsWithApacheCommonsFileItem**: Not applicable. 20. **UseStringBufferForStringAppends**: No excessive string concatenation. 21. **UseStringBufferLength**: Not applicable. 22. **AddEmptyString**: No unnecessary empty string concatenations. 23. **UselessParent**: Not applicable to this code. 24. **UselessLeaf**: Not applicable. 25. **AnimatorKeep**: Not relevant here.  From this analysis, the primary issues seem to be related to `AvoidCalendarDateCreation` and `AvoidInstantiatingObjectsInLoops`.   AvoidCalendarDateCreation, AvoidInstantiatingObjectsInLoops

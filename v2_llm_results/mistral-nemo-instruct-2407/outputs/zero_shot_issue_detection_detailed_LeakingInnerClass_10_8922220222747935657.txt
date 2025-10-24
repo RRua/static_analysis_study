@@ -1,0 +1,197 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.github.ympavlov.minidoro;
+
+import android.app.AlertDialog;
+import android.content.*;
+import android.os.Build;
+import android.os.Bundle;
+import android.preference.EditTextPreference;
+import android.preference.Preference;
+import android.preference.PreferenceActivity;
+import android.text.Editable;
+import android.text.TextWatcher;
+import com.github.ympavlov.minidoro.dnd.DndServiceStrategy;
+
+@SuppressWarnings("deprecation") // Using PreferenceActivity for compatibility with APIs 4–11. Not PreferenceFragment. It's too small to Fragment would be useful
+public class PreferencesActivity extends PreferenceActivity implements SharedPreferences.OnSharedPreferenceChangeListener
+{
+	private SharedPreferences prefs;
+	private AppPreferences appPrefs;
+	private DndServiceStrategy dndServiceConnection;
+	@Override
+	protected void onCreate(Bundle savedInstanceState)
+	{
+		super.onCreate(savedInstanceState);
+
+		addPreferencesFromResource(R.xml.preferences);
+
+		prefs = getPreferenceScreen().getSharedPreferences();
+		appPrefs = new AppPreferences(getPackageName(), prefs);
+
+		TrimLeadingZerosTextWatcher w = new TrimLeadingZerosTextWatcher();
+		w.assignToPreference(Stage.WORK.durationPref);
+		w.assignToPreference(Stage.BREAK.durationPref);
+		w.assignToPreference(Stage.LONG_BREAK.durationPref);
+		w.assignToPreference(appPrefs.LONG_BREAK_PERIODICITY_KEY);
+
+		Class<?> dndServiceClass = DndServiceStrategy.getServiceClass();
+		if (dndServiceClass != null) {
+			dndServiceConnection = new DndServiceStrategy();
+			bindService(new Intent(this, dndServiceClass), dndServiceConnection, Context.BIND_AUTO_CREATE);
+		}
+	}
+
+	@Override
+	protected void onResume() {
+		super.onResume();
+		prefs.registerOnSharedPreferenceChangeListener(this);
+
+		onSharedPreferenceChanged(prefs, appPrefs.USE_MINIDORO_RINGTONE_KEY + appPrefs.OVERRIDE_SILENT_MODE_KEY);
+	}
+
+	@Override
+	protected void onPause() {
+		super.onPause();
+		prefs.unregisterOnSharedPreferenceChangeListener(this);
+	}
+
+	private void checkAndSetDurationSummary(Stage stage) {
+		int d = appPrefs.getDuration(stage);
+		findPreference(stage.durationPref).setSummary(getResources().getQuantityString(R.plurals.prefMin, d, d));
+	}
+
+	@Override
+	public void onSharedPreferenceChanged(SharedPreferences prefs, String keys)
+	{
+		if (keys.contains(appPrefs.USE_MINIDORO_RINGTONE_KEY)) {
+			boolean minidoroRingtone = prefs.getBoolean(appPrefs.USE_MINIDORO_RINGTONE_KEY, true);
+
+			findPreference(appPrefs.USE_MINIDORO_RINGTONE_KEY).setSummary(
+					getString(minidoroRingtone ?
+					          R.string.prefMinidoroRingtoneOn : R.string.prefMinidoroRingtoneOff));
+
+			findPreference(appPrefs.RINGTONE_KEY).setEnabled(!minidoroRingtone);
+		}
+
+		// [4a]
+		if (keys.contains(appPrefs.OVERRIDE_SILENT_MODE_KEY)) {
+			findPreference(appPrefs.OVERRIDE_SILENT_MODE_KEY).setSummary(
+					getString(appPrefs.overrideSilent() ?
+					          R.string.prefOverrideSilentOn : R.string.prefOverrideSilentOff));
+		}
+
+		// Update always. For simplicity
+
+		checkAndSetDurationSummary(Stage.WORK);
+		checkAndSetDurationSummary(Stage.BREAK);
+		checkAndSetDurationSummary(Stage.LONG_BREAK);
+
+		Preference longBreakPref = findPreference(appPrefs.LONG_BREAK_PERIODICITY_KEY);
+
+		if (appPrefs.isLongBreaksOn()) {
+			longBreakPref.setEnabled(true);
+			int p = appPrefs.getLongBreaksPeriodicity();
+			longBreakPref.setSummary(getResources().getQuantityString(R.plurals.prefPomodoros, p, p));
+		} else {
+			longBreakPref.setEnabled(false);
+		}
+
+		if (dndServiceConnection != null){
+			String summary = getString(R.string.prefDndModeComment);
+
+			if (dndServiceConnection.isReady()) {
+				if (dndServiceConnection.isEnabled()) {
+					summary = "";
+				} else if (appPrefs.DND_MODE_KEY.contains(keys) && appPrefs.isDndModeOn()) {
+					Intent intent = new Intent(dndServiceConnection.accessSettings());
+					try {
+						startActivity(intent);
+					} catch (ActivityNotFoundException e) {
+						new AlertDialog.Builder(this)
+								.setMessage(getString(R.string.msgUseAdbForDnDAccess))
+								.setPositiveButton("OK", new DialogInterface.OnClickListener() {
+									public void onClick(DialogInterface d, int id) { d.dismiss(); }
+								})
+								.create().show();
+					}
+				}
+			}
+
+			findPreference(appPrefs.DND_MODE_KEY).setSummary(summary + '(' + Build.VERSION.SDK_INT + ')');
+		}
+	}
+
+	private class TrimLeadingZerosTextWatcher implements TextWatcher
+	{
+		private void assignToPreference(String key)
+		{
+			((EditTextPreference) findPreference(key)).getEditText().addTextChangedListener(this);
+		}
+
+		@Override
+		public void beforeTextChanged(CharSequence charSequence, int i, int i1, int i2) {}
+
+		@Override
+		public void onTextChanged(CharSequence charSequence, int i, int i1, int i2) {}
+
+		@Override
+		public void afterTextChanged(Editable editable)
+		{
+			// Replace leading zeros
+			String s = editable.toString();
+			if (s.length() > 0 && s.charAt(0) == '0') {
+				int i = 0;
+				while (++i < s.length() && s.charAt(i) == '0');
+				editable.replace(0, i, "");
+			}
+			// Limit value to 2 digits
+			s = editable.toString();
+			if (s.length() > 2) {
+				editable.replace(2, s.length(), "");
+			}
+		}
+	}
+
+	@Override
+	protected void onDestroy()
+	{
+		super.onDestroy();
+
+		if (dndServiceConnection != null) {
+			unbindService(dndServiceConnection);
+		}
+	}
+}
+
+    Identify any of these issues:
+    NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+LeakingInnerClass

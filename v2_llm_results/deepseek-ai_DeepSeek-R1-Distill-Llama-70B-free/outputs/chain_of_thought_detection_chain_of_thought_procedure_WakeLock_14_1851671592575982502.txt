@@ -1,0 +1,132 @@
+
+    Given the following performance issue:
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code acquires a wake lock but never releases it, potentially causing battery drain and performance issues.
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code properly acquires and releases a wake lock with a timeout, preventing battery drain and performance issues.
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+Example 2:
+// Inefficient: This code is inefficient because it acquires a WakeLock but never releases it, potentially causing battery drain and performance issues.
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it properly acquires and releases a WakeLock, preventing potential battery drain and performance issues.
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    //  long-running operations
+    wakeLock.release();
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.amaze.filemanager.services.ssh.tasks;
+
+import android.os.AsyncTask;
+import android.support.annotation.NonNull;
+import android.util.Log;
+
+import com.amaze.filemanager.services.ssh.CustomSshJConfig;
+import com.amaze.filemanager.services.ssh.SshClientUtils;
+
+import net.schmizz.sshj.SSHClient;
+import net.schmizz.sshj.common.SecurityUtils;
+import net.schmizz.sshj.transport.verification.HostKeyVerifier;
+
+import java.io.IOException;
+import java.security.PublicKey;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicReference;
+
+public class VerifyHostKeyTask extends AsyncTask<Void, Void, PublicKey>
+{
+    final String mHostname;
+    final int mPort;
+
+    public VerifyHostKeyTask(@NonNull String hostname, int port) {
+        this.mHostname = hostname;
+        this.mPort = port;
+    }
+
+    @Override
+    protected PublicKey doInBackground(Void... voids) {
+
+        final AtomicReference<PublicKey> holder = new AtomicReference<PublicKey>();
+        final Semaphore semaphore = new Semaphore(0);
+        final SSHClient sshClient = new SSHClient(new CustomSshJConfig());
+        sshClient.addHostKeyVerifier(new HostKeyVerifier() {
+            @Override
+            public boolean verify(String hostname, int port, PublicKey key) {
+                holder.set(key);
+                Log.d("DEBUG", SecurityUtils.getFingerprint(key));
+                Log.d("DEBUG", key.getAlgorithm());
+                semaphore.release();
+                return true;
+            }
+        });
+
+        try {
+            sshClient.connect(mHostname, mPort);
+            semaphore.acquire();
+        } catch(IOException e) {
+            holder.set(null);
+            semaphore.release();
+        } catch(InterruptedException e) {
+            holder.set(null);
+            semaphore.release();
+        }
+        finally {
+            SshClientUtils.tryDisconnect(sshClient);
+            return holder.get();
+        }
+    }
+}
+
+Alright, let's tackle this problem step by step. The user has provided some code and is asking whether a specific performance issue exists in that code. The performance issue in question is related to the improper release of a wakelock in Android, which can cause battery drain.  First, I need to understand what a wakelock is. From what I know, a wakelock is a mechanism in Android that allows an application to keep the device awake, i.e., prevent it from going into a low-power state. This is useful for tasks that require the device to stay active, like playing music, downloading files, etc. However, if not managed properly, wakelocks can cause the device to consume more battery than necessary.  The user provided two examples where wakelocks were not released properly, leading to potential battery drain. In the first example, the wakelock was acquired in the `onCreate` method but never released, which is bad because the activity might be destroyed, but the wakelock remains, keeping the device awake unnecessarily. The fix involved releasing the wakelock in both `onPause` and `onDestroy` methods to ensure it's always released when the activity is no longer in use.  In the second example, the wakelock was acquired during a long operation but wasn't released after the operation was complete. The fix was to release the wakelock right after the long operation finished.  Now, looking at the code provided by the user, it's an `AsyncTask` called `VerifyHostKeyTask`. This task is responsible for verifying a host key for an SSH connection. The task runs in the background (`doInBackground` method) and doesn't seem to involve any wakelock acquisition or release.  I need to check if there's any wakelock being used in this code. Scanning through the code, I don't see any references to `PowerManager`, `WakeLock`, or any methods like `acquire()` or `release()`. The code is focused on SSH client configuration, connecting to a host, and handling the host key verification.  Since there's no wakelock being acquired or released in this code, the specific performance issue mentioned by the user doesn't apply here. The code might have other issues, but related to wakelocks, there's nothing to be concerned about.  Therefore, the answer should be that the performance issue does not exist in this code.   Does not exist

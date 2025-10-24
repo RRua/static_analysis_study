@@ -1,0 +1,175 @@
+
+    Given the following performance issue:
+    CollectionOfViews
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Expected fix:
+
+
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.commit451.gitlab.fragments;
+
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.UserAdapter;
+import com.commit451.gitlab.model.User;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class UsersFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+	
+	@Bind(R.id.add_user_button) View addUserButton;
+	@Bind(R.id.fragmentList) ListView listView;
+	@Bind(R.id.error_text) TextView errorText;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public UsersFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_users, container, false);
+        ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+		ButterKnife.unbind(this);
+	}
+	
+	@Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		if(Repository.selectedProject.getGroup() == null) {
+			errorText.setVisibility(View.VISIBLE);
+			errorText.setText(R.string.not_in_group);
+			listView.setVisibility(View.GONE);
+			addUserButton.setVisibility(View.GONE);
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+				swipeLayout.setRefreshing(false);
+			return;
+		}
+		
+		Repository.getService().getGroupMembers(Repository.selectedProject.getGroup().getId(), usersCallback);
+	}
+	
+	public Callback<List<User>> usersCallback = new Callback<List<User>>() {
+		
+		@Override
+		public void success(List<User> users, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			errorText.setVisibility(View.GONE);
+			listView.setVisibility(View.VISIBLE);
+			addUserButton.setVisibility(View.VISIBLE);
+			
+			Repository.userAdapter = new UserAdapter(getActivity(), users);
+			listView.setAdapter(Repository.userAdapter);
+			
+			addUserButton.setEnabled(true);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			if(e.getResponse() != null && e.getResponse().getStatus() == 404) {
+				errorText.setVisibility(View.VISIBLE);
+				errorText.setText(R.string.groups_not_supported);
+				listView.setVisibility(View.GONE);
+				addUserButton.setVisibility(View.GONE);
+			}
+			else {
+				errorText.setVisibility(View.GONE);
+				listView.setVisibility(View.VISIBLE);
+				addUserButton.setVisibility(View.VISIBLE);
+
+                RetrofitHelper.printDebugInfo(getActivity(), e);
+				Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_users), Snackbar.LENGTH_SHORT)
+						.show();
+				listView.setAdapter(null);
+			}
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+	
+	@OnClick(R.id.add_user_button)
+	public void onAddUserClick() {
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = AddUserDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedUser = Repository.userAdapter.getItem(position);
+		
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = RemoveUserDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+}
+Okay, so I'm trying to figure out if the given code has a performance issue related to the collection of views. From the examples provided, it seems like the problem is when someone creates a list of Views, like ArrayList<View> or ArrayList<TextView>, because it's resource-intensive and should be avoided. Instead, they should use a list of WeakReferences to Views.  Looking at the code, I see that it's a Fragment called UsersFragment. It uses ButterKnife for binding views, which is efficient, so that's good. The Fragment has a ListView where it displays users using a UserAdapter.   In the code, I don't see any explicit creation of a List<View> or List<TextView>. The only lists I see are the ones for Users, like the usersCallback which deals with List<User>, and the UserAdapter which probably holds the data for the ListView.   Wait, there's a part where they set the adapter: Repository.userAdapter = new UserAdapter(getActivity(), users); and then listView.setAdapter(Repository.userAdapter);. The UserAdapter is a custom adapter that likely manages the Views for each list item. But the adapter itself isn't a collection of Views; it's managing them efficiently, probably using view recycling, which is good.  I also check if there are any static lists of Views. In the examples, the issue was with static lists like public static List<TextView> textViews. In the provided code, I don't see any static lists holding Views. The only static thing is Repository.userAdapter, but that's an adapter, not a list of Views.  So, the code doesn't seem to have any ArrayList of Views that would cause the performance issue mentioned. It's using RecyclerView principles with ListView and adapters, which handle view recycling properly. Therefore, the performance issue related to collecting Views doesn't exist here.   Does not exist

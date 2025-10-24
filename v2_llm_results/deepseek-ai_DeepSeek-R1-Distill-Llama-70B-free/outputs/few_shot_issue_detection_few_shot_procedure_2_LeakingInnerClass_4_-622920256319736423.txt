@@ -1,0 +1,162 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.gabm.tapandturn.sensors;
+
+import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.view.OrientationEventListener;
+
+import com.gabm.tapandturn.AbsoluteOrientation;
+import com.gabm.tapandturn.TapAndTurnApplication;
+import com.gabm.tapandturn.settings.SettingsKeys;
+
+/**
+ * Created by gabm on 30.10.16.
+ */
+
+// borrowed from: http://stackoverflow.com/questions/9021890/get-phone-orientation-but-fix-screen-orientation-to-portrait
+public class PhysicalOrientationSensorNG extends OrientationEventListener {
+
+    private AbsoluteOrientation curScreenOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Portrait);
+    private OrientationListenerNG listener;
+
+    public PhysicalOrientationSensorNG(Context context, int rate, OrientationListenerNG listener) {
+        super(context, rate);
+        setListener(listener);
+    }
+
+    public PhysicalOrientationSensorNG(Context context, int rate) {
+        super(context, rate);
+    }
+
+    public PhysicalOrientationSensorNG(Context context) {
+        super(context);
+    }
+
+    @Override
+    public void onOrientationChanged(int orientation) {
+        if (orientation == -1){
+            return;
+        }
+
+        AbsoluteOrientation newOrientation;
+        if (orientation >= 60 && orientation <= 140){
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Reverse_Landscape);
+        } else if (orientation >= 140 && orientation <= 220) {
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Reverse_Portrait);
+        } else if (orientation >= 220 && orientation <= 300) {
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Landscape);
+        } else {
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Portrait);
+        }
+
+        if(!newOrientation.equals(curScreenOrientation)) {
+
+            // if the device is in reverse portrait mode
+            if (newOrientation.equals(AbsoluteOrientation.Enum.Reverse_Portrait))
+                // and reverse portrait mode got disabled
+                if (!TapAndTurnApplication.settings.getBoolean(SettingsKeys.USE_REVERSE_PORTRAIT, false))
+                    // then ignore
+                    return;
+
+            curScreenOrientation = newOrientation;
+            if(listener != null){
+                listener.onOrientationChangeNG(curScreenOrientation);
+            }
+        }
+    }
+
+    public void setListener(OrientationListenerNG listener){
+        this.listener = listener;
+    }
+
+    public AbsoluteOrientation getCurScreenOrientation(){
+        return curScreenOrientation;
+    }
+
+    public interface OrientationListenerNG {
+        void onOrientationChangeNG(AbsoluteOrientation screenOrientation);
+    }
+}
+Okay, so I'm trying to figure out if the given Java code has a performance issue related to a leaking inner class. From what I remember, in Java, non-static inner classes hold a reference to their outer class. This can be a problem in Android because it can cause memory leaks. The examples provided showed how non-static inner classes like AsyncTask and Handler were causing leaks and how making them static and using WeakReferences fixed the issue.  Looking at the code provided, I see that PhysicalOrientationSensorNG extends OrientationEventListener. It has a listener interface and a method setListener. The class itself isn't an inner class, but I should check if any inner classes are used.   Wait, the constructors take a Context and a listener. The listener is of type OrientationListenerNG, which is an interface defined in this class. So, if any class implements this interface and is an inner class of an Activity, that could cause a leak. But in this code, the PhysicalOrientationSensorNG itself isn't an inner class, so it shouldn't hold a reference to an outer class.  I don't see any non-static inner classes in this code. The listener is just an interface, and the class is standalone. So, it doesn't seem like there's a leaking inner class issue here. The problem would be if this class was an inner class without being static, but that's not the case.  So, I think the performance issue doesn't exist in this code.   Does not exist

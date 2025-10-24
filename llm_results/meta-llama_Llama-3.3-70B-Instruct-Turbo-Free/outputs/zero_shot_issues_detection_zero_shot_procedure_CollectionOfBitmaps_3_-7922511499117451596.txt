@@ -1,0 +1,113 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    /*
+ *   Copyright (c) 2009 - 2015 Carmen Alvarez
+ *
+ *   This file is part of Nounours for Android.
+ *
+ *   Nounours for Android is free software: you can redistribute it and/or modify
+ *   it under the terms of the GNU General Public License as published by
+ *   the Free Software Foundation, either version 3 of the License, or
+ *   (at your option) any later version.
+ *
+ *   Nounours for Android is distributed in the hope that it will be useful,
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *   GNU General Public License for more details.
+ *
+ *   You should have received a copy of the GNU General Public License
+ *   along with Nounours for Android.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package ca.rmen.nounours.nounours.cache;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.drawable.AnimationDrawable;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.util.Log;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import ca.rmen.nounours.Constants;
+import ca.rmen.nounours.compat.BitmapCompat;
+import ca.rmen.nounours.data.Animation;
+import ca.rmen.nounours.data.AnimationImage;
+import ca.rmen.nounours.data.Image;
+
+/**
+ * @author Carmen Alvarez
+ */
+public class AnimationCache {
+    private static final String TAG = Constants.TAG + AnimationCache.class.getSimpleName();
+
+    private final Map<String, AnimationDrawable> mAnimationCache = new HashMap<>();
+    private final Map<Bitmap, BitmapDrawable> mBitmapDrawables = new HashMap<>();
+    private final ImageCache mImageCache;
+
+    public AnimationCache(ImageCache imageCache) {
+        Log.v(TAG, "Constructor");
+        mImageCache = imageCache;
+    }
+
+    /**
+     * @return an Android animation for the given nounours animation data. This animation will not be cached for future use.
+     */
+    public AnimationDrawable createAnimation(Context context, Animation animation) {
+        AnimationDrawable animationDrawable = new AnimationDrawable();
+        // Go through the list of images in the nounours animation, "repeat"
+        // times.
+        for (int i = 0; i < animation.getRepeat(); i++) {
+            for (final AnimationImage animationImage : animation.getImages()) {
+                // Get the android image and add it to the android animation.
+                BitmapDrawable drawable = getDrawable(context, animationImage.getImage());
+                animationDrawable.addFrame(drawable, (int) (animation.getInterval() * animationImage.getDuration()));
+            }
+        }
+        return animationDrawable;
+    }
+
+    /**
+     * Store bitmap drawables for bitmaps in cache.
+     */
+    private BitmapDrawable getDrawable(Context context, Image image) {
+        final Bitmap bitmap = mImageCache.getDrawableImage(context, image);
+        BitmapDrawable result = mBitmapDrawables.get(bitmap);
+        if (result != null) return result;
+        result = BitmapCompat.createBitmapDrawable(context, bitmap);
+        mBitmapDrawables.put(bitmap, result);
+        return result;
+    }
+
+
+    public void clearAnimationCache() {
+        for (AnimationDrawable animationDrawable : mAnimationCache.values()) {
+            purgeAnimationDrawable(animationDrawable);
+        }
+        mAnimationCache.clear();
+        for (Bitmap bitmap : mBitmapDrawables.keySet()) {
+            if (bitmap != null && !bitmap.isRecycled())
+                bitmap.recycle();
+        }
+        mBitmapDrawables.clear();
+    }
+
+    private void purgeAnimationDrawable(AnimationDrawable animationDrawable) {
+        animationDrawable.stop();
+        for (int i = 0; i < animationDrawable.getNumberOfFrames(); i++) {
+            Drawable frame = animationDrawable.getFrame(i);
+            if (frame instanceof BitmapDrawable) {
+                BitmapDrawable bmDrawable = (BitmapDrawable) frame;
+                Bitmap bitmap = bmDrawable.getBitmap();
+                if (bitmap != null && !bitmap.isRecycled())
+                    bitmap.recycle();
+            }
+        }
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leaks**: The `mBitmapDrawables` map stores `BitmapDrawable` objects which hold references to `Bitmap` objects. If the `Bitmap` objects are not properly recycled, it can lead to memory leaks. Although the `clearAnimationCache` method attempts to recycle the `Bitmap` objects, it does not guarantee that all `Bitmap` objects will be recycled, especially if there are other references to them elsewhere in the code.  2. **Inefficient Use of HashMap**: The `mBitmapDrawables` map uses `Bitmap` objects as keys. However, `Bitmap` objects do not override the `hashCode` and `equals` methods, which can lead to inefficient lookup and insertion operations in the `HashMap`.  3. **Potential NullPointerException**: In the `getDrawable` method, if the `bitmap` object is null, a `NullPointerException` will be thrown when trying to access the `mBitmapDrawables` map.  4. **Lack of Synchronization**: The `AnimationCache` class is not thread-safe. If multiple threads access the `mAnimationCache` and `mBitmapDrawables` maps simultaneously, it can lead to concurrency issues and potential crashes.  5. **Inefficient Animation Creation**: The `createAnimation` method creates a new `AnimationDrawable` object every time it is called, which can be inefficient if the same animation is created multiple times. Consider caching the `AnimationDrawable` objects in the `mAnimationCache` map.  6. **Missing Error Handling**: The `createAnimation` method does not handle errors that may occur when creating the `AnimationDrawable` object, such as `OutOfMemoryError` exceptions. Consider adding try-catch blocks to handle such errors.

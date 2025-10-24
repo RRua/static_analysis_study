@@ -1,0 +1,208 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package nerd.tuxmobil.fahrplan.congress.changes;
+
+import android.content.Context;
+import android.os.Bundle;
+import android.view.ContextThemeWrapper;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+
+import androidx.annotation.CallSuper;
+import androidx.annotation.MainThread;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import java.util.List;
+
+import nerd.tuxmobil.fahrplan.congress.MyApp;
+import nerd.tuxmobil.fahrplan.congress.R;
+import nerd.tuxmobil.fahrplan.congress.base.AbstractListFragment;
+import nerd.tuxmobil.fahrplan.congress.contract.BundleKeys;
+import nerd.tuxmobil.fahrplan.congress.models.Meta;
+import nerd.tuxmobil.fahrplan.congress.models.Session;
+import nerd.tuxmobil.fahrplan.congress.notifications.NotificationHelper;
+
+import static nerd.tuxmobil.fahrplan.congress.extensions.ViewExtensions.requireViewByIdCompat;
+
+
+/**
+ * A fragment representing a list of Items.
+ * <p/>
+ * Large screen devices (such as tablets) are supported by replacing the ListView
+ * with a GridView.
+ * <p/>
+ * Activities containing this fragment MUST implement the {@link OnSessionListClick}
+ * interface.
+ */
+public class ChangeListFragment extends AbstractListFragment {
+
+    private static final String LOG_TAG = "ChangeListFragment";
+    public static final String FRAGMENT_TAG = "changes";
+    private OnSessionListClick mListener;
+    private List<Session> changesList;
+    private boolean sidePane = false;
+
+    /**
+     * The fragment's ListView/GridView.
+     */
+    private ListView mListView;
+
+    /**
+     * The Adapter which will be used to populate the ListView/GridView with
+     * Views.
+     */
+    private ChangeListAdapter mAdapter;
+
+    public static ChangeListFragment newInstance(boolean sidePane) {
+        ChangeListFragment fragment = new ChangeListFragment();
+        Bundle args = new Bundle();
+        args.putBoolean(BundleKeys.SIDEPANE, sidePane);
+        fragment.setArguments(args);
+        return fragment;
+    }
+
+    /**
+     * Mandatory empty constructor for the fragment manager to instantiate the
+     * fragment (e.g. upon screen orientation changes).
+     */
+    public ChangeListFragment() {
+    }
+
+    @MainThread
+    @CallSuper
+    @Override
+    public void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        Bundle args = getArguments();
+        if (args != null) {
+            sidePane = args.getBoolean(BundleKeys.SIDEPANE);
+        }
+
+        Context context = requireContext();
+        changesList = appRepository.loadChangedSessions();
+        Meta meta = appRepository.readMeta();
+        boolean useDeviceTimeZone = appRepository.readUseDeviceTimeZoneEnabled();
+        mAdapter = new ChangeListAdapter(context, changesList, meta.getNumDays(), useDeviceTimeZone);
+        MyApp.LogDebug(LOG_TAG, "onCreate, " + changesList.size() + " changes");
+    }
+
+    @Override
+    @Nullable
+    public View onCreateView(
+            @NonNull LayoutInflater inflater,
+            @Nullable ViewGroup container,
+            @Nullable Bundle savedInstanceState
+    ) {
+        final Context contextThemeWrapper = new ContextThemeWrapper(requireContext(),
+                R.style.Theme_AppCompat_Light);
+
+        LayoutInflater localInflater = inflater.cloneInContext(contextThemeWrapper);
+        View view;
+        View header;
+        if (sidePane) {
+            view = localInflater.inflate(R.layout.fragment_session_list_narrow, container, false);
+            mListView = requireViewByIdCompat(view, android.R.id.list);
+            header = localInflater.inflate(R.layout.changes_header, null, false);
+        } else {
+            view = localInflater.inflate(R.layout.fragment_session_list, container, false);
+            mListView = requireViewByIdCompat(view, android.R.id.list);
+            header = localInflater.inflate(R.layout.header_empty, null, false);
+        }
+        mListView.addHeaderView(header, null, false);
+        mListView.setHeaderDividersEnabled(false);
+
+        // Set the adapter
+        mListView.setAdapter(mAdapter);
+
+        return view;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        new NotificationHelper(requireContext()).cancelScheduleUpdateNotification();
+        appRepository.updateScheduleChangesSeen(true);
+    }
+
+    @MainThread
+    @CallSuper
+    @Override
+    public void onAttach(@NonNull Context context) {
+        super.onAttach(context);
+        try {
+            mListener = (OnSessionListClick) context;
+        } catch (ClassCastException e) {
+            throw new ClassCastException(context.toString()
+                    + " must implement OnSessionListClick");
+        }
+    }
+
+    @MainThread
+    @CallSuper
+    @Override
+    public void onDetach() {
+        super.onDetach();
+        mListener = null;
+    }
+
+    public void onRefresh() {
+        List<Session> updatedChanges = appRepository.loadChangedSessions();
+        if (changesList != null) {
+            changesList.clear();
+            changesList.addAll(updatedChanges);
+        }
+        mAdapter.notifyDataSetChanged();
+    }
+
+    @Override
+    public void onListItemClick(@NonNull ListView l, @NonNull View v, int position, long id) {
+        MyApp.LogDebug(LOG_TAG, "onItemClick");
+        if (null != mListener) {
+            // Notify the active callbacks interface (the activity, if the
+            // fragment is attached to one) that an item has been selected.
+            position--;
+            Session clicked = changesList.get(mAdapter.getItemIndex(position));
+            if (clicked.changedIsCanceled) return;
+            mListener.onSessionListClick(clicked);
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+The endpoint f1821545febf.ngrok-free.app is offline.
+
+ERR_NGROK_3200

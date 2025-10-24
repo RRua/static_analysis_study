@@ -1,0 +1,186 @@
+
+    Given the following performance issue:
+    InefficientStringBuffering
+    Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+StringBuffer sb = new StringBuffer("potato = "+ getNumberOfPotatoes());
+
+
+
+Expected fix:
+
+
+StringBuffer sb = new StringBuffer("tmp = ");
+sb.append(getNumberOfPotatoes());
+
+    And the following code to be analyzed:
+    
+    /*
+Copyright 2009 David Revell
+
+This file is part of SwiFTP.
+
+SwiFTP is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+SwiFTP is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with SwiFTP.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/* The code that is common to LIST, NLST and MLSD is implemented in the abstract
+ * class CmdAbstractListing, which is inherited here.
+ * CmdLIST, CmdNLST and CmdMLSD just override the
+ * makeLsString() function in different ways to provide the different forms
+ * of output.
+ */
+
+package be.ppareit.swiftp.server;
+
+import java.io.File;
+
+import android.util.Log;
+import be.ppareit.swiftp.Util;
+
+public class CmdMLSD extends CmdAbstractListing implements Runnable {
+    static private final String TAG = CmdMLSD.class.getSimpleName();
+
+    private final String input;
+
+    public CmdMLSD(SessionThread sessionThread, String input) {
+        super(sessionThread, input);
+        this.input = input;
+    }
+
+    @Override
+    public void run() {
+        String errString = null;
+
+        mainblock: {
+            String param = getParameter(input);
+            Log.d(TAG, "MLSD parameter: " + param);
+            File fileToList = null;
+            if (param.equals("")) {
+                fileToList = sessionThread.getWorkingDir();
+            } else {
+                if (param.contains("*")) {
+                    errString = "550 MLSD does not support wildcards\r\n";
+                    break mainblock;
+                }
+                fileToList = new File(sessionThread.getWorkingDir(), param);
+                if (violatesChroot(fileToList)) {
+                    errString = "450 MLSD target violates chroot\r\n";
+                    break mainblock;
+                }
+            }
+            String listing;
+            if (!fileToList.isDirectory()) {
+                errString = "501 Not a directory\r\n";
+                break mainblock;
+            }
+
+            StringBuilder response = new StringBuilder();
+            // TBD
+            // https://tools.ietf.org/html/rfc3659#page-39
+            // MLSD auto need to add [type=cdir] and [type=pdir]
+            errString = listDirectory(response, fileToList);
+            if (errString != null) {
+                break mainblock;
+            }
+            listing = response.toString();
+
+            errString = sendListing(listing);
+            if (errString != null) {
+                break mainblock;
+            }
+        }
+
+        if (errString != null) {
+            sessionThread.writeString(errString);
+            Log.d(TAG, "MLSD failed with: " + errString);
+        } else {
+            Log.d(TAG, "MLSD completed OK");
+        }
+        // The success or error response over the control connection will
+        // have already been handled by sendListing, so we can just quit now.
+    }
+
+    // Generates a line of a directory listing in the Format of MLSx
+    @Override
+    protected String makeLsString(File file) {      
+        StringBuilder response = new StringBuilder();
+
+        if (!file.exists()) {
+            Log.i(TAG, "makeLsString had nonexistent file");
+            return null;
+        }
+
+        // See Daniel Bernstein's explanation of /bin/ls format at:
+        // http://cr.yp.to/ftp/list/binls.html
+        // This stuff is almost entirely based on his recommendations.
+
+        String lastNamePart = file.getName();
+        // Many clients can't handle files containing these symbols
+        if (lastNamePart.contains("*") || lastNamePart.contains("/")) {
+            Log.i(TAG, "Filename omitted due to disallowed character");
+            return null;
+        } else {
+            // The following line generates many calls in large directories
+            // staticLog.l(Log.DEBUG, "Filename: " + lastNamePart);
+        }
+
+        String[] selectedTypes = sessionThread.getFormatTypes();   
+        if(selectedTypes != null){
+            for (int i = 0; i < selectedTypes.length; ++i) {
+                String type = selectedTypes[i];
+                if (type.equalsIgnoreCase("size")) {
+                    response.append("Size=" + String.valueOf(file.length()) + ';');
+                } else if (type.equalsIgnoreCase("modify")) {
+                    String timeStr = Util.getFtpDate(file.lastModified());
+                    response.append("Modify=" + timeStr + ';');
+                } else if (type.equalsIgnoreCase("type")) {
+                    if (file.isFile()) {
+                        response.append("Type=file;");
+                    } else if (file.isDirectory()) {
+                        response.append("Type=dir;");
+                    }
+                } else if (type.equalsIgnoreCase("perm")) {
+                    response.append("Perm=");
+                    if (file.canRead()) {
+                        if (file.isFile()) {
+                            response.append('r');
+                        } else if (file.isDirectory()) {
+                            response.append("el");
+                        }
+                    }
+                    if (file.canWrite()) {
+                        if (file.isFile()) {
+                            response.append("adfw");
+                        } else if (file.isDirectory()) {
+                            response.append("fpcm");
+                        }
+                    }
+                    response.append(';');
+                }
+            }
+        }
+
+        response.append(' ');    
+        response.append(lastNamePart);
+        response.append("\r\n");
+        return response.toString();
+    }
+
+}
+
+    
+    Analyze the code above and evaluate if the InefficientStringBuffering issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the provided Java code has the InefficientStringBuffering issue. From what I understand, this issue happens when you concatenate non-literal strings in a StringBuffer constructor or when using append(), because it creates extra buffers that the JVM has to manage, which isn't efficient.  Looking at the code, I see that in the makeLsString method, there's a StringBuilder called response. The code appends various strings to this StringBuilder using the append() method. For example, it appends "Size=" + file.length() + ';' and other similar strings. Each time it does this, it's adding non-literal strings because file.length() and other variables are involved.  In the example given, the issue was with using a StringBuffer constructor that took a concatenated string. The fix was to initialize the StringBuffer with a literal and then append the variable parts separately. In the code I'm analyzing, they're using append() correctly by not concatenating non-literals in the constructor but instead appending each part step by step.   Wait, but in the code, they are using response.append("Size=" + String.valueOf(file.length()) + ';');. This line is actually creating a new string by concatenating literals and variables. So, inside the append() method, it's still doing string concatenation, which might be inefficient because it creates intermediate strings.  However, the main issue in the example was about using the constructor with concatenated strings. In this code, the constructor is only called once with a new StringBuilder(), and then all appends are done separately. So, the initial constructor isn't the problem. The problem might be more about the repeated use of the '+' operator inside the append() calls, which can lead to multiple intermediate strings being created.  But the user's question is specifically about the InefficientStringBuffering issue as described. The example provided by the user shows that the issue is avoided by not using the constructor with concatenated strings and instead using append() for each part. In the code, they are using append() correctly in that sense, but they are still using '+' inside the append() which might not be the most efficient.  So, does this code have the InefficientStringBuffering issue? It seems like it does because they are using '+' to concatenate non-literals inside the append() method, which can create intermediate buffers. The more efficient way would be to append each part separately without using '+'.  Therefore, the answer should be that the issue exists in the code.   Exists

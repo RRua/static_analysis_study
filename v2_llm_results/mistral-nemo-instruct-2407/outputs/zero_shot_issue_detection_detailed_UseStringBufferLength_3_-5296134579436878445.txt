@@ -1,0 +1,289 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /**
+ *  Text.java
+ *
+Copyright (c) 2018, Innovatics Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+ 
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and / or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
+
+package com.pdfjet;
+
+import java.util.*;
+
+
+/**
+ *  Please see Example_45
+ */
+public class Text {
+
+    private List<Paragraph> paragraphs;
+    private Font font;
+    private Font fallbackFont;
+    private float x;
+    private float y;
+    private float w;
+    private float x_text;
+    private float y_text;
+    private float leading;
+    private float paragraphLeading;
+    private List<float[]> beginParagraphPoints;
+    private List<float[]> endParagraphPoints;
+    private float spaceBetweenTextLines;
+
+
+    public Text(List<Paragraph> paragraphs) throws Exception {
+        this.paragraphs = paragraphs;
+        this.font = paragraphs.get(0).list.get(0).getFont();
+        this.fallbackFont = paragraphs.get(0).list.get(0).getFallbackFont();
+        this.leading = font.getBodyHeight();
+        this.paragraphLeading = 2*leading;
+        this.beginParagraphPoints = new ArrayList<float[]>();
+        this.endParagraphPoints = new ArrayList<float[]>();
+        this.spaceBetweenTextLines = font.stringWidth(fallbackFont, Single.space);
+    }
+
+
+    public Text setLocation(float x, float y) {
+        this.x = x;
+        this.y = y;
+        return this;
+    }
+
+
+    public Text setWidth(float w) {
+        this.w = w;
+        return this;
+    }
+
+
+    public Text setLeading(float leading) {
+        this.leading = leading;
+        return this;
+    }
+
+
+    public Text setParagraphLeading(float paragraphLeading) {
+        this.paragraphLeading = paragraphLeading;
+        return this;
+    }
+
+
+    public List<float[]> getBeginParagraphPoints() {
+        return this.beginParagraphPoints;
+    }
+
+
+    public List<float[]> getEndParagraphPoints() {
+        return this.endParagraphPoints;
+    }
+
+
+    public Text setSpaceBetweenTextLines(float spaceBetweenTextLines) {
+        this.spaceBetweenTextLines = spaceBetweenTextLines;
+        return this;
+    }
+
+
+    public float[] drawOn(Page page) throws Exception {
+        return drawOn(page, true);
+    }
+
+
+    public float[] drawOn(Page page, boolean draw) throws Exception {
+        this.x_text = x;
+        this.y_text = y + font.getAscent();
+        for (Paragraph paragraph : paragraphs) {
+            int numberOfTextLines = paragraph.list.size();
+            StringBuilder buf = new StringBuilder();
+            for (int i = 0; i < numberOfTextLines; i++) {
+                TextLine textLine = paragraph.list.get(i);
+                buf.append(textLine.getText());
+            }
+            for (int i = 0; i < numberOfTextLines; i++) {
+                TextLine textLine = paragraph.list.get(i);
+                if (i == 0) {
+                    beginParagraphPoints.add(new float[] { x_text, y_text });
+                }
+                textLine.setAltDescription((i == 0) ? buf.toString() : Single.space);
+                textLine.setActualText((i == 0) ? buf.toString() : Single.space);
+                float[] point = drawTextLine(
+                        page, x_text, y_text, textLine, draw);
+                if (i == (numberOfTextLines - 1)) {
+                    endParagraphPoints.add(new float[] { point[0], point[1] });
+                }
+                x_text = point[0];
+                if (textLine.getTrailingSpace()) {
+                    x_text += spaceBetweenTextLines;
+                }
+                y_text = point[1];
+            }
+            x_text = x;
+            y_text += paragraphLeading;
+        }
+        return new float[] { x_text, y_text + font.getDescent() };
+    }
+
+
+    public float[] drawTextLine(
+            Page page,
+            float x_text,
+            float y_text,
+            TextLine textLine,
+            boolean draw) throws Exception {
+
+        Font font = textLine.getFont();
+        Font fallbackFont = textLine.getFallbackFont();
+        int color = textLine.getColor();
+
+        String[] tokens = null;
+        String str = textLine.getText();
+        if (stringIsCJK(str)) {
+            tokens = tokenizeCJK(str, this.w);
+        }
+        else {
+            tokens = str.split("\\s+");
+        }
+
+        StringBuilder buf = new StringBuilder();
+        boolean firstTextSegment = true;
+        for (int i = 0; i < tokens.length; i++) {
+            String token = (i == 0) ? tokens[i] : (Single.space + tokens[i]);
+            if (font.stringWidth(fallbackFont, token) < (this.w - (x_text - x))) {
+                buf.append(token);
+                x_text += font.stringWidth(fallbackFont, token);
+            }
+            else {
+                if (draw) {
+                    new TextLine(font, buf.toString())
+                            .setFallbackFont(fallbackFont)
+                            .setLocation(x_text - font.stringWidth(fallbackFont, buf.toString()),
+                                    y_text + textLine.getVerticalOffset())
+                            .setColor(color)
+                            .setUnderline(textLine.getUnderline())
+                            .setStrikeout(textLine.getStrikeout())
+                            .setLanguage(textLine.getLanguage())
+                            .setAltDescription(firstTextSegment ? textLine.getAltDescription() : Single.space)
+                            .setActualText(firstTextSegment ? textLine.getActualText() : Single.space)
+                            .drawOn(page);
+                    firstTextSegment = false;
+                }
+                x_text = x + font.stringWidth(fallbackFont, tokens[i]);
+                y_text += leading;
+                buf.setLength(0);
+                buf.append(tokens[i]);
+            }
+        }
+        if (draw) {
+            new TextLine(font, buf.toString())
+                    .setFallbackFont(fallbackFont)
+                    .setLocation(x_text - font.stringWidth(fallbackFont, buf.toString()),
+                            y_text + textLine.getVerticalOffset())
+                    .setColor(color)
+                    .setUnderline(textLine.getUnderline())
+                    .setStrikeout(textLine.getStrikeout())
+                    .setLanguage(textLine.getLanguage())
+                    .setAltDescription(firstTextSegment ? textLine.getAltDescription() : Single.space)
+                    .setActualText(firstTextSegment ? textLine.getActualText() : Single.space)
+                    .drawOn(page);
+            firstTextSegment = false;
+        }
+
+        return new float[] { x_text, y_text };
+    }
+
+
+    private boolean stringIsCJK(String str) {
+        // CJK Unified Ideographs Range: 4E00–9FD5
+        // Hiragana Range: 3040–309F
+        // Katakana Range: 30A0–30FF
+        // Hangul Jamo Range: 1100–11FF
+        int numOfCJK = 0;
+        for (int i = 0; i < str.length(); i++) {
+            char ch = str.charAt(i);
+            if ((ch >= 0x4E00 && ch <= 0x9FD5) ||
+                    (ch >= 0x3040 && ch <= 0x309F) ||
+                    (ch >= 0x30A0 && ch <= 0x30FF) ||
+                    (ch >= 0x1100 && ch <= 0x11FF)) {
+                numOfCJK += 1;
+            }
+        }
+        return (numOfCJK > (str.length() / 2));
+    }
+
+
+    private String[] tokenizeCJK(String str, float textWidth) {
+        List<String> list = new ArrayList<String>();
+        StringBuilder buf = new StringBuilder();
+        for (int i = 0; i < str.length(); i++) {
+            char ch = str.charAt(i);
+            if (font.stringWidth(fallbackFont, buf.toString()) < textWidth) {
+                buf.append(ch);
+            }
+            else {
+                list.add(buf.toString());
+                buf.setLength(0);
+            }
+        }
+        if (buf.toString().length() > 0) {
+            list.add(buf.toString());
+        }
+        return list.toArray(new String[list.size()]);
+    }
+
+}   // End of Text.java
+
+
+    Identify any of these issues:
+    UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+RedundantNamespace: In Android XML documents, only specify the namespace on the root/document element. Namespace declarations elsewhere in the document are typically accidental leftovers from copy/pasting XML from other files or documentation.
+TooManyViews: Using too many views in a single layout is bad for performance. Consider using compound drawables or other tricks for reducing the number of views in this layout.The maximum view count defaults to 80 but can be configured with the environment variable ANDROID_LINT_MAX_VIEW_COUNT.
+TooDeepLayout: Layouts with too much nesting is bad for performance. Consider using a flatter layout (such as RelativeLayout or GridLayout).The default maximum depth is 10 but can be configured with the environment variable ANDROID_LINT_MAX_DEPTH.
+UseCompoundDrawables: A LinearLayout which contains an ImageView and a TextView can be more efficiently handled as a compound drawable (a single TextView, using the drawableTop, drawableLeft, drawableRight and/or drawableBottom attributes to draw one or more images adjacent to the text).
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseStringBufferForStringAppends, AddEmptyString

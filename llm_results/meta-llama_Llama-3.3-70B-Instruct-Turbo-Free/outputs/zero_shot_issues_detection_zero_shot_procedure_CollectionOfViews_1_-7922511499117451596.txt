@@ -1,0 +1,125 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.commit451.gitlab.fragments;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.Fragment;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.HeaderViewListAdapter;
+import android.widget.ListView;
+
+import com.commit451.gitlab.DiffActivity;
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.CommitsAdapter;
+import com.commit451.gitlab.model.DiffLine;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class CommitsFragment extends Fragment implements SwipeRefreshLayout.OnRefreshListener, OnItemClickListener {
+
+	@Bind(R.id.fragmentList) ListView listView;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public CommitsFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_commits, container, false);
+		ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+        ButterKnife.unbind(this);
+	}
+	
+	@Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(Repository.selectedProject == null)
+			return;
+
+		if(Repository.selectedBranch == null) {
+            if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+
+            listView.setAdapter(null);
+            return;
+        }
+		
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		Repository.getService().getCommits(Repository.selectedProject.getId(), Repository.selectedBranch.getName(), commitsCallback);
+	}
+	
+	private Callback<List<DiffLine>> commitsCallback = new Callback<List<DiffLine>>() {
+		
+		@Override
+		public void success(List<DiffLine> commits, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			if(commits.size() > 0)
+				Repository.newestCommit = commits.get(0);
+			else
+				Repository.newestCommit = null;
+			
+			CommitsAdapter commitsAdapter = new CommitsAdapter(getActivity(), commits);
+			listView.setAdapter(commitsAdapter);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			RetrofitHelper.printDebugInfo(getActivity(), e);
+
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+
+			Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_commits), Snackbar.LENGTH_SHORT)
+					.show();
+			listView.setAdapter(null);
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedCommit = ((CommitsAdapter) ((HeaderViewListAdapter) listView.getAdapter()).getWrappedAdapter()).getItem(position - 1);
+		startActivity(new Intent(getActivity(), DiffActivity.class));
+	}
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `commitsCallback` is an anonymous inner class that holds a reference to the `CommitsFragment` instance. If the fragment is destroyed before the callback is executed, it can cause a memory leak. To fix this, consider using a weak reference to the fragment or canceling the callback when the fragment is destroyed.  2. **Potential NullPointerException**: In the `onItemClick` method, the code assumes that the adapter is an instance of `HeaderViewListAdapter` and that the wrapped adapter is an instance of `CommitsAdapter`. If this is not the case, a `ClassCastException` will be thrown. To fix this, consider adding null checks and type checks before casting the adapter.  3. **SwipeRefreshLayout not properly handled**: The `SwipeRefreshLayout` is not properly handled when the fragment is destroyed. If the fragment is destroyed while the swipe layout is refreshing, the refreshing state will not be properly reset. To fix this, consider calling `swipeLayout.setRefreshing(false)` in the `onDestroyView` method.  4. **Repository.selectedProject and Repository.selectedBranch not checked for null in all methods**: The code checks for null in some methods but not in all. To fix this, consider adding null checks for `Repository.selectedProject` and `Repository.selectedBranch` in all methods that use them.  5. **No error handling for RetrofitHelper.printDebugInfo**: The code does not handle any potential errors that may occur when calling `RetrofitHelper.printDebugInfo`. To fix this, consider adding try-catch blocks to handle any potential errors.  6. **No check for empty list before setting adapter**: The code sets the adapter even if the list is empty. To fix this, consider adding a check for an empty list before setting the adapter.  7. **No handling for configuration changes**: The code does not handle configuration changes properly. To fix this, consider using a retained fragment or a view model to preserve the data across configuration changes.

@@ -1,0 +1,203 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.example.chin.instancesegmentation;
+
+import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.RectF;
+
+import com.example.chin.instancesegmentation.env.Logger;
+
+import org.tensorflow.Graph;
+import org.tensorflow.Operation;
+import org.tensorflow.contrib.android.TensorFlowInferenceInterface;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.PriorityQueue;
+import java.util.Vector;
+
+public class MaskRCNN implements Classifier {
+    private static final Logger LOGGER = new Logger();
+
+    // Only return this many results.
+    private static final int MAX_RESULTS = 10;
+
+    // Config values.
+    private String mInputName;
+    private String[] mOutputNames;
+
+    // Pre-allocated buffers.
+    private Vector<String> mLabels = new Vector<String>();
+
+    private TensorFlowInferenceInterface mInferenceInterface;
+
+    private MaskRCNN() {}
+
+    /**
+     * Initializes a native TensorFlow session for classifying images.
+     *
+     * @param assetManager The asset manager to be used to load assets.
+     * @param modelFilename The filepath of the model GraphDef protocol buffer.
+     * @param labelFilename The filepath of label file for classes.
+     */
+    public static Classifier create(final AssetManager assetManager,
+                                    final String modelFilename,
+                                    final String labelFilename) throws IOException {
+
+        final MaskRCNN d = new MaskRCNN();
+
+        InputStream labelsInput = null;
+        String actualFilename = labelFilename.split("file:///android_asset/")[1];
+        labelsInput = assetManager.open(actualFilename);
+        BufferedReader br = null;
+        br = new BufferedReader(new InputStreamReader(labelsInput));
+        String line;
+        while ((line = br.readLine()) != null) {
+            LOGGER.w(line);
+            d.mLabels.add(line);
+        }
+        br.close();
+
+        d.mInferenceInterface = new TensorFlowInferenceInterface(assetManager, modelFilename);
+        d.mInputName = "image_tensor";
+        d.mOutputNames = new String[] { "detection_classes", "detection_scores",
+                                       "output_mask_reframed", "detection_boxes" };
+
+        final Graph g = d.mInferenceInterface.graph();
+
+        // The mInputName node has a shape of [N, H, W, C], where
+        // N is the batch size
+        // H = W are the height and width
+        // C is the number of channels (3 for our purposes - RGB)
+        final Operation inputOp = g.operation(d.mInputName);
+        if (inputOp == null) {
+            throw new RuntimeException("Failed to find input Node '" + d.mInputName + "'");
+        }
+
+        for (String name : d.mOutputNames) {
+            final Operation outputOp = g.operation(name);
+            if (outputOp == null) {
+                throw new RuntimeException("Failed to find output Node '" + name + "'");
+            }
+        }
+
+        return d;
+    }
+
+    @Override
+    public List<Recognition> recognizeImage(final Bitmap bitmap) {
+        int inputWidth = bitmap.getWidth();
+        int inputHeight = bitmap.getHeight();
+        int[] intValues = new int[inputWidth * inputHeight];
+        byte[] byteValues = new byte[inputWidth * inputHeight * 3];
+        bitmap.getPixels(intValues, 0, inputWidth, 0, 0, inputWidth, inputHeight);
+
+        for (int i = 0; i < intValues.length; ++i) {
+            byteValues[i * 3 + 2] = (byte) (intValues[i] & 0xFF);
+            byteValues[i * 3 + 1] = (byte) ((intValues[i] >> 8) & 0xFF);
+            byteValues[i * 3 + 0] = (byte) ((intValues[i] >> 16) & 0xFF);
+        }
+
+        mInferenceInterface.feed(mInputName, byteValues, 1, inputWidth, inputHeight, 3);
+        mInferenceInterface.run(mOutputNames, false);
+
+        float[] outputScores = new float[MAX_RESULTS];
+        float[] outputClasses = new float[MAX_RESULTS];
+        float[] outputLocations = new float[MAX_RESULTS * 4];
+        int[] outputMask = new int[inputWidth * inputHeight * MAX_RESULTS];
+        mInferenceInterface.fetch(mOutputNames[0], outputClasses);
+        mInferenceInterface.fetch(mOutputNames[1], outputScores);
+        mInferenceInterface.fetch(mOutputNames[2], outputMask);
+        mInferenceInterface.fetch(mOutputNames[3], outputLocations);
+
+        // Find the best detections.
+        final PriorityQueue<Recognition> pq =
+                new PriorityQueue<Recognition>(
+                        1,
+                        new Comparator<Recognition>() {
+                            @Override
+                            public int compare(final Recognition lhs, final Recognition rhs) {
+                                // Intentionally reversed to put high confidence at the head of the queue.
+                                return Float.compare(rhs.getConfidence(), lhs.getConfidence());
+                            }
+                        });
+
+        int size = inputHeight;
+        for (int i = 0; i < outputScores.length; ++i) {
+            final RectF detection =
+                    new RectF(
+                            outputLocations[4 * i + 1] * size,
+                            outputLocations[4 * i] * size,
+                            outputLocations[4 * i + 3] * size,
+                            outputLocations[4 * i + 2] * size);
+
+            int[] mask = Arrays.copyOfRange(outputMask,
+                    i * inputWidth * inputHeight,
+                    (i + 1) * inputWidth * inputHeight);
+
+            pq.add(
+                    new Recognition(
+                            "" + i, mLabels.get((int)outputClasses[i]), outputScores[i], detection, mask));
+        }
+
+        final ArrayList<Recognition> recognitions = new ArrayList<Recognition>();
+        for (int i = 0; i < Math.min(pq.size(), MAX_RESULTS); ++i) {
+            recognitions.add(pq.poll());
+        }
+
+        return recognitions;
+    }
+
+    @Override
+    public void enableStatLogging(final boolean logStats) {}
+
+    @Override
+    public String getStatString() {
+        return mInferenceInterface.getStatString();
+    }
+
+    @Override
+    public void close() {
+        mInferenceInterface.close();
+    }
+}
+
+
+    Identify any of these issues:
+    MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+Error code: 429 - {"message": "You are on tier Limited, which offers 0.6 queries and 45000 tokens per minute for this model. Please upgrade to higher tier for higher rate limit at https://api.together.ai/settings/billing.", "type_": "model_rate_limit"}

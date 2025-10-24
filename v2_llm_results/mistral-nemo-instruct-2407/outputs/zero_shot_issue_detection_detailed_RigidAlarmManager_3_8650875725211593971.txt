@@ -1,0 +1,251 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2012 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.android.deskclock;
+
+import android.animation.Animator;
+import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
+import android.animation.TimeInterpolator;
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.app.UiModeManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
+import android.os.BatteryManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.preference.PreferenceManager;
+import android.provider.Settings;
+import android.service.dreams.DreamService;
+import android.text.TextUtils;
+import android.text.format.DateFormat;
+import android.util.Log;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.TextView;
+
+import com.android.deskclock.Utils.ScreensaverMoveSaverRunnable;
+
+import java.util.Calendar;
+
+public class ScreensaverActivity extends Activity {
+    static final boolean DEBUG = false;
+    static final String TAG = "DeskClock/ScreensaverActivity";
+
+    // This value must match android:defaultValue of
+    // android:key="screensaver_clock_style" in dream_settings.xml
+    static final String DEFAULT_CLOCK_STYLE = "digital";
+
+    private View mContentView, mSaverView;
+    private View mAnalogClock, mDigitalClock;
+
+    private final Handler mHandler = new Handler();
+    private final ScreensaverMoveSaverRunnable mMoveSaverRunnable;
+    private String mDateFormat;
+    private String mDateFormatForAccessibility;
+    private PendingIntent mQuarterlyIntent;
+    private String mClockStyle;
+    private boolean mPluggedIn = true;
+    private final int mFlags = (WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+            | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            | WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON
+            | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+    private final BroadcastReceiver mIntentReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            boolean changed = intent.getAction().equals(Intent.ACTION_TIME_CHANGED)
+                    || intent.getAction().equals(Intent.ACTION_TIMEZONE_CHANGED);
+            if (intent.getAction().equals(Intent.ACTION_POWER_CONNECTED)) {
+                mPluggedIn = true;
+                setWakeLock();
+            } else if (intent.getAction().equals(Intent.ACTION_POWER_DISCONNECTED)) {
+                mPluggedIn = false;
+                setWakeLock();
+            } else if (intent.getAction().equals(Intent.ACTION_USER_PRESENT)) {
+                finish();
+            } else if (intent.getAction().equals(Utils.ACTION_ON_QUARTER_HOUR) || changed) {
+                Utils.updateDate(mDateFormat, mDateFormatForAccessibility, mContentView);
+            }
+
+            if (changed) {
+                Utils.refreshAlarm(ScreensaverActivity.this, mContentView);
+            }
+
+        }
+    };
+
+    public ScreensaverActivity() {
+        if (DEBUG) Log.d(TAG, "Screensaver allocated");
+        mMoveSaverRunnable = new ScreensaverMoveSaverRunnable(mHandler);
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_POWER_CONNECTED);
+        filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        filter.addAction(Utils.ACTION_ON_QUARTER_HOUR);
+        filter.addAction(Intent.ACTION_TIME_CHANGED);
+        filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        registerReceiver(mIntentReceiver, filter);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        Intent chargingIntent =
+                registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int plugged = chargingIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+        mPluggedIn = plugged == BatteryManager.BATTERY_PLUGGED_AC
+                || plugged == BatteryManager.BATTERY_PLUGGED_USB
+                || plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS;
+
+        mDateFormat = getString(R.string.abbrev_wday_month_day_no_year);
+        mDateFormatForAccessibility = getString(R.string.full_wday_month_day_no_year);
+
+        setWakeLock();
+        layoutClockSaver();
+        mHandler.post(mMoveSaverRunnable);
+
+        long alarmOnQuarterHour = Utils.getAlarmOnQuarterHour();
+        mQuarterlyIntent = PendingIntent.getBroadcast(
+                this, 0, new Intent(Utils.ACTION_ON_QUARTER_HOUR), 0);
+        ((AlarmManager) getSystemService(Context.ALARM_SERVICE)).setRepeating(
+                AlarmManager.RTC, alarmOnQuarterHour, AlarmManager.INTERVAL_FIFTEEN_MINUTES,
+                mQuarterlyIntent);
+    }
+
+    @Override
+    public void onPause() {
+        mHandler.removeCallbacks(mMoveSaverRunnable);
+        ((AlarmManager) getSystemService(Context.ALARM_SERVICE)).cancel(mQuarterlyIntent);
+        finish();
+        super.onPause();
+    }
+
+    @Override
+    public void onStop() {
+        unregisterReceiver(mIntentReceiver);
+        super.onStop();
+   }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        if (DEBUG) Log.d(TAG, "Screensaver configuration changed");
+        super.onConfigurationChanged(newConfig);
+        mHandler.removeCallbacks(mMoveSaverRunnable);
+        layoutClockSaver();
+        mHandler.postDelayed(mMoveSaverRunnable, 250);
+    }
+
+    @Override
+    public void onUserInteraction() {
+        // We want the screen saver to exit upon user interaction.
+        finish();
+    }
+
+    private void setWakeLock() {
+        Window win = getWindow();
+        WindowManager.LayoutParams winParams = win.getAttributes();
+        winParams.flags |= WindowManager.LayoutParams.FLAG_FULLSCREEN;
+        if (mPluggedIn)
+            winParams.flags |= mFlags;
+        else
+            winParams.flags &= (~mFlags);
+        win.setAttributes(winParams);
+    }
+
+    private void setClockStyle() {
+        Utils.setClockStyle(this, mDigitalClock, mAnalogClock,
+                SettingsActivity.KEY_CLOCK_STYLE);
+        mSaverView = findViewById(R.id.main_clock);
+        mClockStyle = (mSaverView == mDigitalClock ?
+                Utils.CLOCK_TYPE_DIGITAL : Utils.CLOCK_TYPE_ANALOG);
+        Utils.dimClockView(true, mSaverView);
+    }
+
+    private void layoutClockSaver() {
+        setContentView(R.layout.desk_clock_saver);
+        mDigitalClock = findViewById(R.id.digital_clock);
+        mAnalogClock = findViewById(R.id.analog_clock);
+        setClockStyle();
+        mContentView = (View) mSaverView.getParent();
+        mContentView.forceLayout();
+        mSaverView.forceLayout();
+        mSaverView.setAlpha(0);
+
+        mMoveSaverRunnable.registerViews(mContentView, mSaverView);
+
+        mContentView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LOW_PROFILE
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+
+        Utils.updateDate(mDateFormat, mDateFormatForAccessibility,mContentView);
+        Utils.refreshAlarm(ScreensaverActivity.this, mContentView);
+    }
+
+}
+
+
+    Identify any of these issues:
+    ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+RigidAlarmManager

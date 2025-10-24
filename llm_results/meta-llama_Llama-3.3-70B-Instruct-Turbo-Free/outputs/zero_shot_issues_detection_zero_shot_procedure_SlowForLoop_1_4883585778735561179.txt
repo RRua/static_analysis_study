@@ -1,0 +1,173 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.bytesforge.linkasanote.laano.favorites;
+
+import android.support.annotation.NonNull;
+import android.util.SparseBooleanArray;
+
+import com.bytesforge.linkasanote.data.Favorite;
+import com.bytesforge.linkasanote.data.source.Repository;
+import com.bytesforge.linkasanote.utils.EspressoIdlingResource;
+import com.bytesforge.linkasanote.utils.schedulers.BaseSchedulerProvider;
+
+import java.util.List;
+
+import javax.inject.Inject;
+
+import rx.Observer;
+import rx.Subscription;
+import rx.subscriptions.CompositeSubscription;
+
+public final class FavoritesPresenter implements FavoritesContract.Presenter {
+
+    private static final String TAG = FavoritesPresenter.class.getSimpleName();
+
+    private final Repository repository;
+    private final FavoritesContract.View view;
+    private final FavoritesContract.ViewModel viewModel;
+    private final BaseSchedulerProvider schedulerProvider;
+
+    @NonNull
+    private final CompositeSubscription subscription;
+
+    private boolean firstLoad = true;
+
+    @Inject
+    FavoritesPresenter(
+            Repository repository, FavoritesContract.View view,
+            FavoritesContract.ViewModel viewModel,
+            BaseSchedulerProvider schedulerProvider) {
+        this.repository = repository;
+        this.view = view;
+        this.viewModel = viewModel;
+        this.schedulerProvider = schedulerProvider;
+
+        subscription = new CompositeSubscription();
+    }
+
+    @Inject
+    void setupView() {
+        view.setPresenter(this);
+        view.setViewModel(viewModel);
+        viewModel.setPresenter(this);
+    }
+
+    @Override
+    public void subscribe() {
+        loadFavorites(false);
+    }
+
+    @Override
+    public void unsubscribe() {
+        subscription.clear();
+    }
+
+    @Override
+    public void onTabSelected() {
+
+    }
+
+    @Override
+    public void onTabDeselected() {
+        view.disableActionMode();
+    }
+
+    @Override
+    public void addFavorite() {
+        view.showAddFavorite();
+    }
+
+    @Override
+    public void loadFavorites(final boolean forceUpdate) {
+        loadFavorites(forceUpdate || firstLoad, true);
+        firstLoad = false;
+    }
+
+    private void loadFavorites(boolean forceUpdate, final boolean showLoading) {
+        // TODO: implement SwipeRefreshLayout and cache invalidation
+        EspressoIdlingResource.increment();
+        subscription.clear();
+
+        Subscription subscription = repository.getFavorites()
+                // TODO: implement filter
+                //.flatMap(Observable::from)
+                //.filter(favorite -> {...})
+                //.toList()
+                .subscribeOn(schedulerProvider.computation())
+                .observeOn(schedulerProvider.ui())
+                .doOnTerminate(() -> {
+                    if (!EspressoIdlingResource.getIdlingResource().isIdleNow()) {
+                        EspressoIdlingResource.decrement();
+                    }
+                })
+                .subscribe(new Observer<List<Favorite>>() {
+
+                    @Override
+                    public void onCompleted() {
+                    }
+
+                    @Override
+                    public void onError(Throwable e) {
+                    }
+
+                    @Override
+                    public void onNext(List<Favorite> favorites) {
+                        view.showFavorites(favorites);
+                    }
+                });
+        this.subscription.add(subscription);
+    }
+
+    @Override
+    public void onFavoriteClick(int position) {
+        if (viewModel.isActionMode()) {
+            onFavoriteSelected(position);
+        }
+    }
+
+    @Override
+    public boolean onFavoriteLongClick(int position) {
+        view.enableActionMode();
+        onFavoriteSelected(position);
+        return true;
+    }
+
+    @Override
+    public void onCheckboxClick(int position) {
+        onFavoriteSelected(position);
+    }
+
+    private void onFavoriteSelected(int position) {
+        viewModel.toggleSelection(position);
+        view.selectionChanged(position);
+    }
+
+    @Override
+    public void onEditClick(@NonNull String favoriteId) {
+        view.showEditFavorite(favoriteId);
+    }
+
+    @Override
+    public void onToLinksClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onToNotesClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onDeleteClick() {
+        SparseBooleanArray selectedIds = viewModel.getSelectedIds();
+        int size = selectedIds.size();
+        for (int i = size - 1; i >= 0; i--) {
+            int key = selectedIds.keyAt(i);
+            viewModel.removeSelection(key);
+            String favoriteId = view.removeFavorite(key).getId();
+            repository.deleteFavorite(favoriteId);
+        }
+    } // onDeleteClick
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `subscription` is not properly cleared in the `unsubscribe` method. Although `subscription.clear()` is called, the `subscription` object itself is not set to null, which can cause a memory leak if the presenter is retained.  2. **Unnecessary Subscription**: In the `loadFavorites` method, a new subscription is created every time the method is called, but the previous subscription is not properly removed from the `CompositeSubscription`. This can cause multiple subscriptions to be active at the same time, leading to unexpected behavior.  3. **Missing Error Handling**: In the `onError` method of the `Observer`, the error is not handled or propagated to the view. This can cause the error to be silently ignored, making it difficult to diagnose issues.  4. **Potential Null Pointer Exception**: In the `onDeleteClick` method, the `selectedIds` SparseBooleanArray is not checked for null before accessing its methods. If `selectedIds` is null, a NullPointerException will be thrown.  5. **Potential IndexOutOfBoundsException**: In the `onDeleteClick` method, the `key` variable is used to access the `view.removeFavorite` method without checking if the key is within the bounds of the view's data. If the key is out of bounds, an IndexOutOfBoundsException will be thrown.  6. **Unused Code**: The `onTabSelected` and `onTabDeselected` methods are empty and do not seem to be used anywhere in the code. They can be removed to simplify the code.  7. **TODO Comments**: There are several TODO comments in the code, indicating that some features are not implemented. These comments should be addressed to ensure that the code is complete and functional.  8. **EspressoIdlingResource**: The `EspressoIdlingResource` is incremented and decremented in the `loadFavorites` method, but it is not clear why this is necessary. If this is not necessary, it can be removed to simplify the code.

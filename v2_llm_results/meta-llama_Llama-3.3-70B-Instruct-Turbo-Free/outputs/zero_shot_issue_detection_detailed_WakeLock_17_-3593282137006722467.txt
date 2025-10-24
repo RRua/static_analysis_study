@@ -1,0 +1,362 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package be.ugent.zeus.hydra.service.urgent;
+
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioManager;
+import android.net.wifi.WifiManager;
+import android.os.IBinder;
+import android.support.v4.media.MediaMetadataCompat;
+import android.support.v4.media.session.MediaButtonReceiver;
+import android.support.v4.media.session.MediaSessionCompat;
+import android.support.v4.media.session.PlaybackStateCompat;
+import android.util.Log;
+
+import be.ugent.zeus.hydra.data.models.UrgentTrack;
+import be.ugent.zeus.hydra.service.urgent.media.MediaNotificationBuilder;
+import be.ugent.zeus.hydra.service.urgent.media.SimpleSessionCallback2;
+import be.ugent.zeus.hydra.service.urgent.track.Track;
+import java8.util.Objects;
+import java8.util.function.Consumer;
+
+/**
+ * TODO: handle noisy audio
+ * TODO: look at mediabuttoneventreceiver
+ * @author Niko Strijbol
+ */
+public class MusicService2 extends Service implements MediaStateListener, AudioManager.OnAudioFocusChangeListener {
+
+    private static final String TAG = "MusicService2";
+    private static final int MUSIC_SERVICE_ID = 1;
+    private static final String WIFI_LOCK_TAG = "UrgentMusic";
+
+    public static final String ARG_START_PLAYING = "arg_start_playing";
+
+    public static final int REQUEST_PERMISSION_WAKE_LOCK = 1;
+
+    private final IBinder binder = new MusicBinder2(this);
+
+    private MediaNotificationBuilder notificationBuilder;
+    private Track track;
+
+    private MediaSessionCompat mediaSession;
+    private WifiManager.WifiLock wifiLock;
+    private MediaManager mediaManager;
+    private boolean initialized = false;
+    private boolean isForeground = false;
+    private Consumer<MediaSessionCompat.Token> tokenConsumer;
+    private boolean isMediaSessionPrepared = false;
+    private PlaybackStateCompat.Builder stateCompatBuilder;
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return binder;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        notificationBuilder = new MediaNotificationBuilder(getApplicationContext());
+        track = new UrgentTrack(getApplicationContext());
+        Log.d(TAG, "onCreate: starting new service...");
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+
+        Log.d(TAG, "onStartCommand: Received intent");
+
+        if (!initialized) {
+            Log.d(TAG, "onStartCommand: Doing set up");
+            setUp();
+            initialized = true;
+        }
+
+        MediaButtonReceiver.handleIntent(mediaSession, intent);
+
+        return START_STICKY;
+    }
+
+    private void setUp() {
+
+        // Set up the media player.
+        initMediaPlayer();
+
+        // Get the wake lock instance.
+        wifiLock = ((WifiManager) getApplicationContext()
+                .getSystemService(Context.WIFI_SERVICE))
+                .createWifiLock(WifiManager.WIFI_MODE_FULL, WIFI_LOCK_TAG);
+
+        // Set up the media session.
+        initMediaSession();
+    }
+
+    /**
+     * Initialises the media player and starts retrieving the URL to play.
+     */
+    private void initMediaPlayer() {
+
+        Log.d(TAG, "initMediaPlayer: initing media player");
+
+        mediaManager = new MediaManager(getApplicationContext(), this);
+
+        // Start getting the URL.
+
+        track.getUrl(s -> {
+            mediaManager.setUrl(s);
+            if (tokenConsumer != null) {
+                tokenConsumer.accept(mediaSession.getSessionToken());
+            }
+        });
+    }
+
+    /**
+     * Initialises the media session. MUST be called after the media player was set up.
+     */
+    private void initMediaSession() {
+
+        Log.d(TAG, "initMediaSession: initing media session");
+
+        //TODO
+        Objects.requireNonNull(mediaManager);
+
+        // TODO: sort out the media buttons handlers
+        mediaSession = new MediaSessionCompat(getApplicationContext(), TAG);
+        mediaSession.setFlags(MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS | MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS);
+        mediaSession.setCallback(new SimpleSessionCallback2(mediaManager));
+        mediaSession.setActive(true);
+        stateCompatBuilder = new PlaybackStateCompat.Builder()
+                .setActions(PlaybackStateCompat.ACTION_PAUSE
+                        | PlaybackStateCompat.ACTION_PLAY
+                        | PlaybackStateCompat.ACTION_STOP
+                        | PlaybackStateCompat.ACTION_PREPARE);
+        mediaSession.setPlaybackState(stateCompatBuilder.build());
+
+        // Set metadata
+        final MediaMetadataCompat.Builder builder = new MediaMetadataCompat.Builder();
+        builder.putText(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, track.getArtist());
+        builder.putText(MediaMetadataCompat.METADATA_KEY_TITLE, track.getTitle());
+
+        //Add the album artwork if it is available.
+        if (track.getAlbumArtwork() != null) {
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, track.getAlbumArtwork());
+        }
+
+        mediaSession.setMetadata(builder.build());
+
+        // The playback is already preparing.
+        updateSessionState(PlaybackStateCompat.STATE_CONNECTING);
+        isMediaSessionPrepared = true;
+        if (tokenConsumer != null && mediaManager.hasUrl()) {
+            tokenConsumer.accept(mediaSession.getSessionToken());
+        }
+    }
+
+    @Override
+    public void onStateChanged(int oldState, int newState) {
+        // TODO: should we move this somewhere else?
+        switch (newState) {
+            case MediaState.PREPARED:
+                onPrepared();
+                break;
+            case MediaState.ERROR:
+                updateSessionState(PlaybackStateCompat.STATE_ERROR);
+                break;
+            case MediaState.PAUSED:
+                updateSessionState(PlaybackStateCompat.STATE_PAUSED);
+                break;
+            case MediaState.PLAYBACK_COMPLETED:
+                updateSessionState(PlaybackStateCompat.STATE_STOPPED);
+                break;
+            case MediaState.PREPARING:
+                updateSessionState(PlaybackStateCompat.STATE_CONNECTING);
+                break;
+            case MediaState.STARTED:
+                updateSessionState(PlaybackStateCompat.STATE_PLAYING);
+                break;
+            case MediaState.STOPPED:
+                onStopped();
+                break;
+            case MediaState.END:
+                stopSelf(); // Stop the service.
+            default:
+                // Nothing.
+        }
+
+        // Do not update the notification when we stop the service.
+        // Normally isForeground should always be false, but we never know.
+        if (isForeground || newState != MediaState.END) {
+            // Update notification
+            updateNotification();
+        }
+    }
+
+    /**
+     * The media player is read. Show the actual notification and start playback.
+     */
+    public void onPrepared() {
+
+        updateSessionState(PlaybackStateCompat.STATE_BUFFERING);
+
+        // Get the wakelock.
+        if (!wifiLock.isHeld()) {
+            wifiLock.acquire();
+        }
+
+        AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        int result = audioManager.requestAudioFocus(this, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        if (result != AudioManager.AUDIOFOCUS_GAIN) {
+            stopSelf();
+        }
+    }
+
+    public void onStopped() {
+        updateSessionState(PlaybackStateCompat.STATE_STOPPED);
+        if (wifiLock.isHeld()) {
+            wifiLock.release();
+        }
+
+        AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        audioManager.abandonAudioFocus(this);
+    }
+
+    @Override
+    public void onAudioFocusChange(int focusChange) {
+        switch (focusChange) {
+            case AudioManager.AUDIOFOCUS_LOSS:
+                mediaManager.stop();
+                // TODO: stop only after x seconds?
+                break;
+            case AudioManager.AUDIOFOCUS_REQUEST_FAILED:
+                mediaManager.destroy();
+                stopSelf();
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                mediaManager.pause();
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                mediaManager.setVolume(0.5f, 0.5f);
+                break;
+            case AudioManager.AUDIOFOCUS_GAIN:
+                mediaManager.setVolume(1f, 1f);
+                break;
+        }
+    }
+
+    private void updateSessionState(@PlaybackStateCompat.State int state) {
+        // If there is no session yet, do nothing.
+        if (mediaSession != null) {
+            stateCompatBuilder.setState(state, 0, 1f);
+            mediaSession.setPlaybackState(stateCompatBuilder.build());
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+
+        Log.d(TAG, "onDestroy");
+
+        // Ensure we absolutely release everything.
+        if (wifiLock != null && wifiLock.isHeld()) {
+            wifiLock.release();
+        }
+
+        AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        audioManager.abandonAudioFocus(this);
+
+        if (mediaManager != null) {
+            mediaManager.destroy();
+        }
+
+        stopForeground(true);
+        isForeground = false;
+    }
+
+    public void setTokenConsumer(Consumer<MediaSessionCompat.Token> tokenConsumer) {
+        this.tokenConsumer = tokenConsumer;
+        if (isMediaSessionPrepared && mediaManager.hasUrl()) {
+            tokenConsumer.accept(mediaSession.getSessionToken());
+        }
+    }
+
+    private MediaNotificationBuilder.MediaInfoProvider provider = new MediaNotificationBuilder.MediaInfoProvider() {
+        @Override
+        public boolean isPlaying() {
+            return mediaManager.isPlaying();
+        }
+
+        @Override
+        public MediaSessionCompat.Token getMediaToken() {
+            return mediaSession.getSessionToken();
+        }
+
+        @Override
+        public Track getTrack() {
+            return track;
+        }
+
+        @Override
+        public PlaybackStateCompat getState() {
+            return mediaSession.getController().getPlaybackState();
+        }
+
+    };
+
+    private void updateNotification() {
+        // Show the actual notification.
+        Notification mediaNotification = notificationBuilder.buildNotification(provider);
+
+        if (mediaManager != null && mediaManager.isPlaying()) {
+            startForeground(MUSIC_SERVICE_ID, mediaNotification);
+            isForeground = true;
+        } else {
+            if (isForeground) {
+                stopForeground(false);
+                isForeground = false;
+            }
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            manager.notify(MUSIC_SERVICE_ID, mediaNotification);
+        }
+    }
+
+    MediaManager getMediaManager() {
+        return mediaManager;
+    }
+}
+
+    Identify any of these issues:
+    Recycle: Many resources, such as TypedArrays, VelocityTrackers, etc., should be recycled (with a recycle() call) after use. This lint check looks for missing recycle() calls.
+WakeLock: Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout. If an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+BLOBClass, SwissArmyKnife, Longmethod, ComplexClass, MemberIgnoringMethod, LeakingInnerClass, HeavyServiceStart

@@ -1,0 +1,292 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package ch.bfh.anuto.game;
+
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+
+import ch.bfh.anuto.game.objects.DrawObject;
+import ch.bfh.anuto.game.objects.GameObject;
+import ch.bfh.anuto.util.math.Vector2;
+
+public class Sprite extends DrawObject {
+
+    /*
+    ------ Static ------
+     */
+
+    private static HashMap<Integer, Sprite> spriteCache = new HashMap<>();
+
+    public static Sprite fromResources(Resources res, int id) {
+        return fromResources(res, id, 1);
+    }
+
+    public static Sprite fromResources(Resources res, int id, int count) {
+        if (spriteCache.containsKey(id)) {
+            return new Sprite(spriteCache.get(id));
+        }
+
+        Bitmap[] bmps;
+
+        if (count > 1) {
+            Bitmap sheet = BitmapFactory.decodeResource(res, id);
+            bmps = new Bitmap[count];
+            int spriteWidth = sheet.getWidth() / count;
+            int spriteHeight = sheet.getHeight();
+
+            for (int i = 0; i < count; i++) {
+                bmps[i] = Bitmap.createBitmap(sheet, spriteWidth * i, 0, spriteWidth, spriteHeight);
+            }
+        }
+        else {
+            bmps = new Bitmap[1];
+            bmps[0] = BitmapFactory.decodeResource(res, id);
+        }
+
+        Sprite sprite = new Sprite(bmps);
+        spriteCache.put(id, sprite);
+
+        return fromResources(res, id, count);
+    }
+
+    /*
+    ------ Listener Interface ------
+     */
+
+    public interface Listener {
+        void onDraw(Sprite sprite, Canvas canvas);
+    }
+
+    /*
+    ------ Animator Class ------
+     */
+
+    public static class Animator {
+        private int mSeqIndex;
+        private int[] mSequence;
+        private TickTimer mTimer = new TickTimer();
+
+        public void setSequence(int[] sequence) {
+            mSequence = sequence;
+            mSeqIndex = 0;
+        }
+
+        public void setSpeed(float speed) {
+            mTimer.setFrequency(speed * mSequence.length);
+        }
+
+        private void tick() {
+            if (mTimer.tick()) {
+                mSeqIndex++;
+
+                if (mSeqIndex >= mSequence.length) {
+                    mSeqIndex = 0;
+                }
+            }
+        }
+
+        private int getIndex() {
+            return mSequence[mSeqIndex];
+        }
+    }
+
+    /*
+    ------ Members ------
+     */
+
+    private int mIndex = 0;
+    private int mLayer = 0;
+
+    private Animator mAnimator;
+    private Listener mListener;
+
+    private final List<Bitmap> mBitmaps;
+    private final Matrix mMatrix = new Matrix();
+
+    /*
+    ------ Constructors ------
+     */
+
+    private Sprite(Bitmap... bitmaps) {
+        mBitmaps = new ArrayList<Bitmap>(Arrays.asList(bitmaps));
+        setMatrix(1f);
+    }
+
+    private Sprite(Sprite src) {
+        mBitmaps = src.mBitmaps;
+        mMatrix.set(src.mMatrix);
+    }
+
+    /*
+    ------ Methods ------
+     */
+
+    @Override
+    public int getLayer() {
+        return mLayer;
+    }
+
+    public void setLayer(int layer) {
+        mLayer = layer;
+    }
+
+
+    public int getIndex() {
+        return mIndex;
+    }
+
+    public void setIndex(int index) {
+        mIndex = index;
+    }
+
+    public int count() {
+        return mBitmaps.size();
+    }
+
+
+    public Matrix getMatrix() {
+        return mMatrix;
+    }
+
+    public void setMatrix(Matrix src) {
+        mMatrix.set(src);
+    }
+
+    public void setMatrix(float length) {
+        setMatrix(length, length, null);
+    }
+
+    public void setMatrix(Float width, Float height) {
+        setMatrix(width, height, null);
+    }
+
+    public void setMatrix(Float width, Float height, Vector2 center) {
+        float aspect = (float)mBitmaps.get(0).getWidth() / mBitmaps.get(0).getHeight();
+
+        if (width == null && height == null) {
+            height = 1f;
+        }
+
+        if (width == null) {
+            width = height * aspect;
+        }
+
+        if (height == null) {
+            height = width / aspect;
+        }
+
+        if (center == null) {
+            center = new Vector2(width / 2, height / 2);
+        }
+
+        float scaleX = width / mBitmaps.get(0).getWidth();
+        float scaleY = height / mBitmaps.get(0).getHeight();
+
+        mMatrix.reset();
+
+        mMatrix.postScale(1f, -1f);
+        mMatrix.postTranslate(0f, mBitmaps.get(0).getHeight());
+
+        mMatrix.postScale(scaleX, scaleY);
+        mMatrix.postTranslate(-center.x, -center.y);
+    }
+
+
+    public Listener getListener() {
+        return mListener;
+    }
+
+    public void setListener(Listener listener) {
+        mListener = listener;
+    }
+
+
+    public Animator getAnimator() {
+        if (mAnimator == null) {
+            mAnimator = new Animator();
+        }
+
+        return mAnimator;
+    }
+
+    public void setAnimator(Animator animator) {
+        mAnimator = animator;
+    }
+
+    public int[] sequenceForward() {
+        int ret[] = new int[count()];
+
+        for (int i = 0; i < count(); i++) {
+            ret[i] = i;
+        }
+
+        return ret;
+    }
+
+    public int[] sequenceForwardBackward() {
+        int ret[] = new int[count() * 2 - 2];
+
+        for (int i = 0; i < count(); i++) {
+            if (i < count()) {
+                ret[i] = i;
+            } else {
+                ret[i] = count() * 2 - 1 - i;
+            }
+        }
+
+        return ret;
+    }
+
+    public void animate() {
+        mAnimator.tick();
+        mIndex = mAnimator.getIndex();
+    }
+
+
+    @Override
+    public void onDraw(Canvas canvas) {
+        mListener.onDraw(this, canvas);
+        canvas.drawBitmap(mBitmaps.get(mIndex), mMatrix, null);
+    }
+}
+
+
+    Identify any of these issues:
+    DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+StaticFieldLeak, StaticBitmap, CollectionOfBitmaps, AvoidInstantiatingObjectsInLoops, InefficientStringBuffering, RedundantFieldInitializer, StringInstantiation, UseArrayListInsteadOfVector

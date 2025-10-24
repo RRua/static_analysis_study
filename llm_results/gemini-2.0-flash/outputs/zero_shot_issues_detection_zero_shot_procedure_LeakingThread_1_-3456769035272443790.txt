@@ -1,0 +1,117 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.josuigoa.zerozabor;
+
+import com.josuigoa.zerozabor.adapters.HondakinZerrendaAdapter;
+import com.josuigoa.zerozabor.model.DataBaseObject;
+import com.josuigoa.zerozabor.utils.DataBaseController;
+import com.josuigoa.zerozabor.utils.Settings;
+
+import android.app.ListActivity;
+import android.app.ProgressDialog;
+import android.content.Intent;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Message;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.Log;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.EditText;
+
+public class HondakinZerrendaActivity extends ListActivity implements OnItemClickListener, TextWatcher
+{
+	private HondakinZerrendaAdapter _zaborAdapter;
+	private EditText _bilaketaTxt;
+	private ProgressDialog _progressDialog;
+	static final int HONDAKINAK_LORTUAK = 0;
+	
+    /** Called when the activity is first created. */
+    @Override
+    public void onCreate(Bundle savedInstanceState)
+    {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.zerrenda);
+        
+    	Runnable lortuHondakinak = new Runnable()
+	    {
+	    	public void run()
+	    	{
+	    		DataBaseController dbc = new DataBaseController(HondakinZerrendaActivity.this);
+	            dbc.open();
+	            _zaborAdapter = new HondakinZerrendaAdapter(HondakinZerrendaActivity.this, dbc.getHondakinak());
+	            dbc.close();
+
+	    	    Message msg = new Message();
+	    	    msg.what = HONDAKINAK_LORTUAK;
+	    	    myHandler.sendMessageDelayed(msg, HONDAKINAK_LORTUAK);
+	    	}
+	    };
+	    
+		_bilaketaTxt = (EditText)findViewById(R.id.txt_bilaketa);
+	    _bilaketaTxt.setTypeface(Typeface.createFromAsset(getAssets(), Settings.FONT_URL));
+        _bilaketaTxt.addTextChangedListener(HondakinZerrendaActivity.this);
+        
+        Thread thread =  new Thread(null, lortuHondakinak, "MagentoBackground");
+        thread.start();
+
+        _progressDialog = ProgressDialog.show(HondakinZerrendaActivity.this, getString(R.string.espetu), getString(R.string.hondakinak_kargatze), true, false);
+    }
+	
+	private Handler myHandler = new Handler()
+	{
+		@Override
+		public void handleMessage(Message msg)
+		{
+			switch (msg.what)
+			{
+				case HONDAKINAK_LORTUAK:
+					setListAdapter(_zaborAdapter);
+			        getListView().setOnItemClickListener(HondakinZerrendaActivity.this);
+
+		            _progressDialog.dismiss();
+					break;
+			}
+		}
+	};
+
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id)
+	{
+		DataBaseObject zaborra = _zaborAdapter.getItem(position);
+		Intent intent = new Intent(HondakinZerrendaActivity.this, HondakinDetailActivity.class);
+		intent.putExtra("zaborID", zaborra.getID());
+		
+		startActivity(intent);
+	}
+
+	public void afterTextChanged(Editable s)
+	{
+	}
+
+	public void beforeTextChanged(CharSequence s, int start, int count, int after)
+	{
+	}
+
+	public void onTextChanged(CharSequence s, int start, int before, int count)
+	{
+		//_zaborAdapter.setFilter(s.toString());
+		_zaborAdapter.getFilter().filter(s);
+	}
+	
+	@Override
+	protected void onDestroy()
+	{
+	    _bilaketaTxt.removeTextChangedListener(this);
+	    super.onDestroy();
+	}
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **Database access on the main thread:** Although database access is done on a background thread initially, the `HondakinZerrendaAdapter` might perform operations on the main thread. `HondakinZerrendaAdapter` and `getHondakinak()` should be inspected for database operations, as these could cause ANR. The filtering within the adapter might also involve database access which should be performed asynchronously.
+2.  **Inefficient filtering:** `_zaborAdapter.getFilter().filter(s);` is called on the UI thread for every text change.  The `filter` method itself, and the operations it triggers within the adapter, could be time-consuming, especially if dealing with a large dataset. This will cause the UI to lag. Consider debouncing the text change event or performing the filtering operation on a background thread.
+3.  **Leaking Handler:** The `myHandler` is an inner class (non-static) and holds an implicit reference to the Activity. If the Activity is destroyed before the delayed message is processed, the Handler will prevent the Activity from being garbage collected, causing a memory leak.  While the delay here is `HONDAKINAK_LORTUAK` which is `0`, this still represents bad practice. It should be a static inner class that uses a WeakReference to the Activity.
+4. **Hardcoded delay:** Using `HONDAKINAK_LORTUAK` (which is defined as 0) as the delay in `sendMessageDelayed` serves no practical purpose, as the message is sent immediately.
+5. **Unnecessary `sendMessageDelayed`:** The `sendMessageDelayed` call in the background thread with a delay of `0` doesn't provide any performance benefit. The handler could just send the message directly after populating the adapter.

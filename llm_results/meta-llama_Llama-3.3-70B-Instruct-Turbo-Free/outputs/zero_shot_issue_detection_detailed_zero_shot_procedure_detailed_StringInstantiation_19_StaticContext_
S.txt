@@ -1,0 +1,399 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*******************************************************************************
+ * Copyright 2011 Alexandros Schillings
+ * <p/>
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ * <p/>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p/>
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ ******************************************************************************/
+package aws.apps.usbDeviceEnumerator.ui.main;
+
+import android.content.Context;
+import android.content.Intent;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
+import android.os.Bundle;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v7.app.AppCompatActivity;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ArrayAdapter;
+import android.widget.LinearLayout.LayoutParams;
+import android.widget.ListView;
+import android.widget.TabHost;
+import android.widget.TabHost.OnTabChangeListener;
+import android.widget.TabHost.TabSpec;
+import android.widget.TabWidget;
+import android.widget.TextView;
+
+import java.io.File;
+import java.util.Arrays;
+import java.util.HashMap;
+
+import aws.apps.usbDeviceEnumerator.R;
+import aws.apps.usbDeviceEnumerator.data.DbAccessCompany;
+import aws.apps.usbDeviceEnumerator.data.DbAccessUsb;
+import aws.apps.usbDeviceEnumerator.data.ZipAccessCompany;
+import aws.apps.usbDeviceEnumerator.ui.common.DialogFactory;
+import aws.apps.usbDeviceEnumerator.ui.dbupdate.DatabaseUpdater;
+import aws.apps.usbDeviceEnumerator.ui.progress.ProgressDialogControl;
+import aws.apps.usbDeviceEnumerator.ui.usbinfo.AndroidUsbInfoFragment;
+import aws.apps.usbDeviceEnumerator.ui.usbinfo.BaseInfoFragment;
+import aws.apps.usbDeviceEnumerator.ui.usbinfo.LinuxUsbInfoFragment;
+import aws.apps.usbDeviceEnumerator.ui.usbinfo.UsbInfoActivity;
+import aws.apps.usbDeviceEnumerator.usb.sysbususb.SysBusUsbDevice;
+import aws.apps.usbDeviceEnumerator.usb.sysbususb.SysBusUsbManager;
+
+public class MainActivity extends AppCompatActivity implements OnTabChangeListener {
+    private final static String TAB_ANDROID_INFO = "Android";
+    private final static String TAB_LINUX_INFO = "Linux";
+    final String TAG = this.getClass().getName();
+
+    private ListView mListUsbAndroid;
+    private TextView mTvDeviceCountAndroid;
+
+    private ListView mListUsbLinux;
+    private TextView mTvDeviceCountLinux;
+
+    private UsbManager mUsbManAndroid;
+    private SysBusUsbManager mUsbManagerLinux;
+
+    private DbAccessUsb mDbUsb;
+    private DbAccessCompany mDbComp;
+    private ZipAccessCompany mZipComp;
+
+    private TabHost mTabHost;
+    private TabWidget mTabWidget;
+    private HashMap<String, UsbDevice> mAndroidUsbDeviceList;
+    private HashMap<String, SysBusUsbDevice> mLinuxUsbDeviceList;
+
+    private boolean mIsSmallScreen = true;
+    private ProgressDialogControl progressDialogControl;
+
+    private void displayAndroidUsbDeviceInfo(String device) {
+        if (mIsSmallScreen) {
+            Intent i = new Intent(getApplicationContext(), UsbInfoActivity.class);
+            i.putExtra(UsbInfoActivity.EXTRA_TYPE, BaseInfoFragment.TYPE_ANDROID_INFO);
+            i.putExtra(UsbInfoActivity.EXTRA_DATA_ANDROID, device);
+            startActivity(i);
+        } else {
+            stackAFragment(device);
+        }
+    }
+
+    private void displayLinuxUsbDeviceInfo(SysBusUsbDevice device) {
+        if (mIsSmallScreen) {
+            Intent i = new Intent(getApplicationContext(), UsbInfoActivity.class);
+            i.putExtra(UsbInfoActivity.EXTRA_TYPE, BaseInfoFragment.TYPE_LINUX_INFO);
+            i.putExtra(UsbInfoActivity.EXTRA_DATA_LINUX, device);
+            startActivity(i);
+        } else {
+            stackAFragment(device);
+        }
+    }
+
+    private View getListViewEmptyView(String text) {
+        TextView emptyView = new TextView(getApplicationContext());
+        emptyView.setLayoutParams(new LayoutParams(LayoutParams.FILL_PARENT, LayoutParams.FILL_PARENT));
+        emptyView.setText(text);
+        emptyView.setTextSize(20f);
+        emptyView.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+        return emptyView;
+    }
+
+    private void initialiseDbComponents() {
+        // Prompt user to DL db if it is missing.
+        if (!new File(mDbUsb.getLocalDbFullPath()).exists()) {
+            DialogFactory.createOkDialog(this,
+                    R.string.alert_db_not_found_title,
+                    R.string.alert_db_not_found_instructions)
+                    .show();
+            Log.w(TAG, "^ Database not found: " + mDbUsb.getLocalDbFullPath());
+            return;
+        }
+    }
+
+    private boolean isSmallScreen() {
+        Boolean res;
+        if (findViewById(R.id.fragment_container) == null) {
+            res = true;
+        } else {
+            res = false;
+        }
+        Log.d(TAG, "^ Is this device a small screen? " + res);
+        return res;
+    }
+
+    private TabSpec newTab(String tag, int labelId, int tabContentId) {
+        TabSpec tabSpec = mTabHost.newTabSpec(tag);
+        tabSpec.setIndicator(tag);
+        tabSpec.setContent(tabContentId);
+        return tabSpec;
+    }
+
+    /**
+     * Called when the activity is first created.
+     */
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.act_main);
+        mIsSmallScreen = isSmallScreen();
+
+        mUsbManAndroid = (UsbManager) getSystemService(Context.USB_SERVICE);
+        mUsbManagerLinux = new SysBusUsbManager();
+        mTvDeviceCountAndroid = (TextView) findViewById(R.id.lbl_devices_api);
+        mTvDeviceCountLinux = (TextView) findViewById(R.id.lbl_devices_linux);
+
+        mTabHost = (TabHost) findViewById(android.R.id.tabhost);
+
+        mDbUsb = new DbAccessUsb(this);
+        mDbComp = new DbAccessCompany(this);
+        mZipComp = new ZipAccessCompany(this);
+
+        mListUsbAndroid = (ListView) findViewById(R.id.usb_list_api);
+        mListUsbAndroid.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        mListUsbAndroid.setOnItemClickListener(new OnItemClickListener() {
+
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                mListUsbAndroid.setItemChecked(position, true);
+                displayAndroidUsbDeviceInfo(((TextView) view).getText().toString());
+            }
+        });
+        View emptyView = getListViewEmptyView(getString(R.string.label_empty_list));
+        ((ViewGroup) mListUsbAndroid.getParent()).addView(emptyView);
+        mListUsbAndroid.setEmptyView(emptyView);
+        ///
+        mListUsbLinux = (ListView) findViewById(R.id.usb_list_linux);
+        mListUsbLinux.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        mListUsbLinux.setOnItemClickListener(new OnItemClickListener() {
+
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                mListUsbLinux.setItemChecked(position, true);
+                displayLinuxUsbDeviceInfo(mLinuxUsbDeviceList.get(((TextView) view).getText().toString()));
+            }
+        });
+
+        emptyView = getListViewEmptyView(getString(R.string.label_empty_list));
+        ((ViewGroup) mListUsbLinux.getParent()).addView(emptyView);
+        mListUsbLinux.setEmptyView(emptyView);
+
+        setupTabs();
+
+        initialiseDbComponents();
+        refreshUsbDevices();
+    }
+
+    /**
+     * Creates the menu items
+     */
+    public boolean onCreateOptionsMenu(Menu menu) {
+        MenuInflater inflater = getMenuInflater();
+        inflater.inflate(R.menu.main_menu, menu);
+        return super.onCreateOptionsMenu(menu);
+    }
+
+    /**
+     * Handles item selections
+     */
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_about:
+                AboutDialogFactory.createAboutDialog(this).show();
+                return true;
+            case R.id.menu_update_db:
+                final ProgressDialogControl control = new ProgressDialogControl(getSupportFragmentManager());
+                final DatabaseUpdater databaseUpdater = new DatabaseUpdater(control, mDbComp, mDbUsb, mZipComp);
+
+                databaseUpdater.start(this);
+                return true;
+            case R.id.menu_refresh:
+                refreshUsbDevices();
+                return true;
+        }
+
+        return false;
+    }
+
+    @Override
+    public void onTabChanged(String tabId) {
+        if (mIsSmallScreen) {
+            return;
+        }
+        int position = -1;
+
+        if (tabId.equals(TAB_ANDROID_INFO)) {
+            position = mListUsbAndroid.getCheckedItemPosition();
+            if (position != ListView.INVALID_POSITION) {
+                String text = (String) mListUsbAndroid.getItemAtPosition(position);
+                stackAFragment(text);
+            } else {
+                stackAFragment(new String());
+            }
+        } else if (tabId.equals(TAB_LINUX_INFO)) {
+            position = mListUsbLinux.getCheckedItemPosition();
+            if (position != ListView.INVALID_POSITION) {
+                String text = (String) mListUsbLinux.getItemAtPosition(position);
+                stackAFragment(mLinuxUsbDeviceList.get(text));
+            } else {
+                stackAFragment(new String());
+            }
+
+        }
+    }
+
+
+    private void refreshUsbDevices() {
+
+        // Getting devices from API
+        {
+            mAndroidUsbDeviceList = mUsbManAndroid.getDeviceList();
+            String[] array = mAndroidUsbDeviceList.keySet().toArray(new String[mAndroidUsbDeviceList.keySet().size()]);
+
+            Arrays.sort(array);
+
+            ArrayAdapter<String> adaptor = new ArrayAdapter<String>(getApplicationContext(), R.layout.list_item, array);
+            mListUsbAndroid.setAdapter(adaptor);
+            mTvDeviceCountAndroid.setText("Device List (" + mAndroidUsbDeviceList.size() + "):");
+        }
+
+        // Getting devices from Linux subsystem
+        {
+            mLinuxUsbDeviceList = mUsbManagerLinux.getUsbDevices();
+            String[] array = mLinuxUsbDeviceList.keySet().toArray(new String[mLinuxUsbDeviceList.keySet().size()]);
+
+            Arrays.sort(array);
+
+            ArrayAdapter<String> adaptor = new ArrayAdapter<String>(getApplicationContext(), R.layout.list_item, array);
+            mListUsbLinux.setAdapter(adaptor);
+            mTvDeviceCountLinux.setText("Device List (" + mLinuxUsbDeviceList.size() + "):");
+        }
+    }
+
+    private void setupTabs() {
+        mTabHost.setup(); // you must call this before adding your tabs!
+
+        mTabHost.addTab(newTab(TAB_ANDROID_INFO, R.string.label_tab_api, R.id.tab_1));
+        mTabHost.addTab(newTab(TAB_LINUX_INFO, R.string.label_tab_linux, R.id.tab_2));
+
+        mTabWidget = mTabHost.getTabWidget();
+
+        for (int i = 0; i < mTabWidget.getChildCount(); i++) {
+            final TextView tv = (TextView) mTabWidget.getChildAt(i).findViewById(android.R.id.title);
+            tv.setTextColor(this.getResources().getColorStateList(R.drawable.tab_text_selector));
+        }
+
+        mTabHost.setOnTabChangedListener(this);
+    }
+
+    private void stackAFragment(String usbKey) {
+        Fragment f = new AndroidUsbInfoFragment(usbKey);
+
+        FragmentTransaction ft = getSupportFragmentManager().beginTransaction();
+        ft.replace(R.id.fragment_container, f);
+        ft.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_OPEN);
+
+        ft.commit();
+    }
+
+    private void stackAFragment(SysBusUsbDevice usbDevice) {
+        Fragment f = new LinuxUsbInfoFragment(usbDevice);
+
+        FragmentTransaction ft = getSupportFragmentManager().beginTransaction();
+        ft.replace(R.id.fragment_container, f);
+        ft.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_OPEN);
+
+        ft.commit();
+    }
+
+}
+
+
+    Identify any of these issues:
+    DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: he use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == …
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+UnusedResources: Unused resources make applications larger and slow down builds. The unused resource check can ignore tests. If you want to include resources that are only referenced from tests, consider packaging them in a test source set instead. You can include test sources in the unused resource check by setting the system property lint.unused-resources.include-tests =true, and to exclude them (usually for performance reasons), use lint.unused-resources.exclude-tests =true. ,
+UnusedIds: This resource id definition appears not to be needed since it is not referenced from anywhere. Having id definitions, even if unused, is not necessarily a bad idea since they make working on layouts and menus easier, so there is not a strong reason to delete these. The unused resource check can ignore tests. If you want to include resources that are only referenced from tests, consider packaging them in a test source set instead. You can include test sources in the unused resource check by setting the system property lint.unused-resources.include-tests =true, and to exclude them (usually for performance reasons), use lint.unused-resources.exclude-tests =true.
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext 
+StaticFieldLeak 
+CollectionOfViews 
+CollectionOfBitmaps 
+AvoidInstantiatingObjectsInLoops 
+InefficientStringBuffering 
+InsufficientStringBufferDeclaration 
+RedundantFieldInitializer 
+StringInstantiation 
+StringToString 
+UselessParent 
+UselessLeaf 
+UnusedResources 
+UnusedIds

@@ -1,0 +1,439 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.example.honza.aeonsend.database;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.util.Log;
+
+import com.example.honza.aeonsend.cards.Card;
+import com.example.honza.aeonsend.cards.CharacterCard;
+import com.example.honza.aeonsend.cards.ExpansionCard;
+import com.example.honza.aeonsend.cards.NemesisCard;
+import com.example.honza.aeonsend.cards.SupplyCard;
+import com.example.honza.aeonsend.enums.CardType;
+import com.example.honza.aeonsend.enums.Expansion;
+import com.example.honza.aeonsend.enums.PriceRange;
+import com.example.honza.aeonsend.enums.TableColumns;
+import com.example.honza.aeonsend.utils.Constants;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Created by honza on 4.9.17.
+ */
+
+public class DatabaseHandler extends SQLiteOpenHelper implements CardDAO {
+
+    // All Static variables
+    // Database Version
+    private static final int DATABASE_VERSION = 2;
+
+    // Database Name
+    private static final String DATABASE_NAME = "aeonsend";
+    private static DatabaseHandler mDatabaseInstance = null;
+    private Context mContext;
+
+    public static DatabaseHandler getInstance(Context context) {
+        if (mDatabaseInstance == null) {
+            mDatabaseInstance = new DatabaseHandler(context.getApplicationContext());
+        }
+        return mDatabaseInstance;
+    }
+
+//    public DatabaseHandler(Context context) {
+//        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+//    }
+
+    private DatabaseHandler(Context context) {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        mContext = context;
+    }
+
+
+
+    @Override
+    public void onCreate(SQLiteDatabase sqLiteDatabase) {
+
+        Log.d("AEDB", "onCreate: Creating DB");
+
+        // Create empty DB
+
+        for (String tableName : Constants.tables) {
+            switch (tableName) {
+                case "expansion":
+                    sqLiteDatabase.execSQL(createExpansionTable());
+                    for (ExpansionCard card : CardList.getExpansionCardList()) {
+                        addCard(sqLiteDatabase, card, tableName);
+                    }
+                    break;
+                case "nemesis":
+                    // Create Nemesis Table and insert cards
+                    sqLiteDatabase.execSQL(createNemesisTable());
+                    for (NemesisCard card : CardList.getNemesisCardList()) {
+                        addCard(sqLiteDatabase, card, tableName);
+                    }
+                    break;
+                // Create Character Table and insert cards
+                case "character":
+                    sqLiteDatabase.execSQL(createCharacterTable());
+                    for (CharacterCard card : CardList.getCharacterCardList()) {
+                        addCard(sqLiteDatabase, card, tableName);
+                    }
+                    break;
+                // Create Gem Table and insert cards
+                case "gem":
+                    sqLiteDatabase.execSQL(createMarketTable(tableName));
+                    for (SupplyCard card : CardList.getGemCardList()) {
+                        addCard(sqLiteDatabase, card, tableName);
+                    }
+                    break;
+                // Create Relic Table and insert cards
+                case "relic":
+                    sqLiteDatabase.execSQL(createMarketTable(tableName));
+                    for (SupplyCard card : CardList.getRelicCardList()) {
+                        addCard(sqLiteDatabase, card, tableName);
+                    }
+                    break;
+                // Create Spell Table and insert cards
+                case "spell":
+                    sqLiteDatabase.execSQL(createMarketTable(tableName));
+                    for (SupplyCard card : CardList.getSpellCardList()) {
+                        addCard(sqLiteDatabase, card, tableName);
+                    }
+                    break;
+            }
+        }
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase sqLiteDatabase, int i, int i1) {
+        for (String table : Constants.tables) {
+            sqLiteDatabase.execSQL("DROP TABLE IF EXISTS " + table);
+        }
+        onCreate(sqLiteDatabase);
+    }
+
+    @Override
+    public boolean addCard(SQLiteDatabase db, Card card, String tableName, ContentValues values) {
+//        SQLiteDatabase db = this.getWritableDatabase();
+
+        values.put(TableColumns.KEY_NAME.getValue(), card.getName());
+        values.put(TableColumns.KEY_TYPE.getValue(), card.getType().getValue());
+        values.put(TableColumns.KEY_PICTURE.getValue(), card.getPicture());
+        values.put(TableColumns.KEY_EXPANSION.getValue(), card.getExpansion().name());
+
+        db.insert(tableName, null, values);
+//        db.close();
+
+        return true;
+    }
+
+    @Override
+    public boolean addCard(SQLiteDatabase db, CharacterCard card, String tableName) {
+        ContentValues values = new ContentValues();
+        return addCard(db, card, tableName, values);
+    }
+
+    @Override
+    public boolean addCard(SQLiteDatabase db, ExpansionCard card, String tableName) {
+        ContentValues values = new ContentValues();
+        return addCard(db, card, tableName, values);
+    }
+
+
+    @Override
+    public boolean addCard(SQLiteDatabase db, NemesisCard card, String tableName) {
+        ContentValues values = new ContentValues();
+        values.put(TableColumns.KEY_SETUPDESCRIPTION.getValue(), card.getSetupDescription());
+        boolean result = addCard(db, card, tableName, values);
+        return result;
+    }
+
+    @Override
+    public boolean addCard(SQLiteDatabase db, SupplyCard card, String tableName) {
+        ContentValues values = new ContentValues();
+        values.put(TableColumns.KEY_PRICE.getValue(), card.getPrice().toString());
+        boolean result = addCard(db, card, tableName, values);
+        return result;
+    }
+
+    @Override
+    public Card getCard(SQLiteDatabase db, int id, CardType type) {
+//        SQLiteDatabase db = this.getReadableDatabase();
+
+        String tableName = type.getValue();
+        Cursor cursor = db.rawQuery("SELECT * from " + tableName + " where " +
+                TableColumns.KEY_ID.getValue() + "=" + id, null);
+
+        Card card = null;
+
+        if (cursor.moveToFirst()) {
+            try {
+                card = Card.getCardFromCursor(cursor);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        cursor.close();
+        return card;
+    }
+
+    @Override
+    public Card getCard(SQLiteDatabase db, String cardName, CardType type) {
+        String tableName = type.getValue();
+        Cursor cursor = db.rawQuery("SELECT * from " + tableName + " where " +
+                TableColumns.KEY_NAME.getValue() + "=" + "'" + cardName +"'", null);
+
+        Card card = null;
+
+        if (cursor.moveToFirst()) {
+            try {
+                card = Card.getCardFromCursor(cursor);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        cursor.close();
+        return card;
+    }
+
+    @Override
+    // Return all cards that are applicable for entered type
+    public List<Card> getCardsByPrice(SQLiteDatabase db, CardType type, Expansion[] expansions) throws Exception {
+        return null;
+//        return getCardsByPrice(db, type, PriceRange.ANY, );
+    }
+
+    @Override
+    public List<Card> getCardsByPrice(SQLiteDatabase db, CardType type, PriceRange price, Expansion[] expansions) throws Exception {
+//        SQLiteDatabase db = this.getReadableDatabase();
+        String tableName = type.getValue();
+
+        Cursor cursor = db.rawQuery("SELECT * from " + tableName + " where " +
+                TableColumns.KEY_PRICE.getValue() + " >= " + price.getMinPrice() + " AND " +
+                TableColumns.KEY_PRICE.getValue() + " <= " + price.getMaxPrice() + " AND " +
+                "(" + getSQLExpansionQuery(expansions) + ")", null);
+
+        Card card = null;
+        List<Card> cardList = new ArrayList<>();
+
+        if (cursor.moveToFirst()) {
+            do {
+                card = Card.getCardFromCursor(cursor);
+                cardList.add(card);
+            } while (cursor.moveToNext());
+        }
+
+        cursor.close();
+//        db.close();
+
+        return cardList;
+    }
+
+    @Override
+    public int updateCard(Card card, String tableName, ContentValues values) {
+        SQLiteDatabase db = this.getWritableDatabase();
+
+        values.put(TableColumns.KEY_NAME.getValue(), card.getName());
+        values.put(TableColumns.KEY_TYPE.getValue(), card.getType().getValue());
+//        values.put(TableColumns.KEY_PRICE.getValue(), card.getPrice().toString());
+        values.put(TableColumns.KEY_PICTURE.getValue(), card.getId());
+
+
+        try {
+            return db.update(tableName, values, TableColumns.KEY_ID.getValue() + " = ?",
+                    new String[]{String.valueOf(card.getId())});
+        } finally {
+            db.close();
+        }
+    }
+
+    @Override
+    public int updateCard(NemesisCard card) {
+        ContentValues values = new ContentValues();
+        values.put(TableColumns.KEY_SETUPDESCRIPTION.getValue(), card.getSetupDescription());
+        return updateCard(card, card.getType().getValue(), values);
+    }
+
+    @Override
+    public int updateCard(CharacterCard card) {
+        ContentValues values = new ContentValues();
+        return updateCard(card, card.getType().getValue(), values);
+    }
+
+    @Override
+    public int updateCard(SupplyCard card) {
+        ContentValues values = new ContentValues();
+        values.put(TableColumns.KEY_PRICE.getValue(), card.getPrice().toString());
+        return updateCard(card, card.getType().getValue(), values);
+    }
+
+    @Override
+    public int deleteCard(int id, String tableName) {
+        SQLiteDatabase db = this.getWritableDatabase();
+
+        int result = db.delete(tableName, TableColumns.KEY_ID.getValue() + " = ?", new String[]{String.valueOf(id)});
+        db.close();
+        return result;
+    }
+
+    @Override
+    public boolean deleteAll() {
+        SQLiteDatabase db = this.getWritableDatabase();
+
+        for (String tableName : Constants.tables) {
+            db.delete(tableName, null, null);
+        }
+        db.close();
+
+        return true;
+    }
+
+    @Override
+    public List<Card> getAll(SQLiteDatabase db, CardType type, Expansion[] expansions) {
+
+        String tableName = type.getValue();
+        String expansionQuery = getSQLExpansionQuery(expansions);
+        Cursor cursor = db.rawQuery("SELECT * from " + tableName + " where " + expansionQuery, null);
+
+        Card card = null;
+        List<Card> cardList = new ArrayList<>();
+
+        if (cursor.moveToFirst()) {
+            do {
+                try {
+                    card = Card.getCardFromCursor(cursor);
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+                cardList.add(card);
+            } while (cursor.moveToNext());
+        }
+
+        cursor.close();
+        return cardList;
+    }
+
+    private String getSQLExpansionQuery(Expansion[] expansions) {
+        StringBuilder sb = new StringBuilder();
+
+        for (int i = 0; i < expansions.length; i++) {
+            sb.append(TableColumns.KEY_EXPANSION.getValue() + "='" + expansions[i].name() + "'");
+            if (i != (expansions.length - 1)) {
+                sb.append(" OR ");
+            } else {
+                break;
+            }
+        }
+        return sb.toString();
+    }
+
+    private StringBuilder createTableCommonColumns(String tableName) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("CREATE TABLE " + tableName + "(" +
+                TableColumns.KEY_ID.getValue() + " INTEGER PRIMARY KEY AUTOINCREMENT," +
+                TableColumns.KEY_NAME.getValue() + " TEXT," +
+                TableColumns.KEY_TYPE.getValue() + " TEXT," +
+                TableColumns.KEY_PICTURE.getValue() + " TEXT," +
+                TableColumns.KEY_EXPANSION.getValue() + " TEXT");
+        return sb;
+    }
+
+    private String createNemesisTable() {
+        StringBuilder sb = createTableCommonColumns(Constants.NEMESISTABLE);
+        sb.append("," + TableColumns.KEY_SETUPDESCRIPTION.getValue() + " TEXT" + ")");
+
+        return sb.toString();
+//        String CREATE_TABLE = "CREATE TABLE " + Constants.NEMESISTABLE + "(" +
+//                TableColumns.KEY_ID.getValue() + " INTEGER PRIMARY KEY AUTOINCREMENT," +
+//                TableColumns.KEY_NAME.getValue() + " TEXT," +
+//                TableColumns.KEY_TYPE.getValue() + " TEXT," +
+//                TableColumns.KEY_PICTURE.getValue() + " TEXT," +
+//                TableColumns.KEY_EXPANSION.getValue() + " TEXT," +
+//                TableColumns.KEY_SETUPDESCRIPTION.getValue() + " TEXT" + ")";
+//        return CREATE_TABLE;
+    }
+
+    private String createCharacterTable() {
+        StringBuilder sb = createTableCommonColumns(Constants.CHARACTERTABLE);
+        sb.append(")");
+
+        return sb.toString();
+
+//        String CREATE_TABLE = "CREATE TABLE " + Constants.CHARACTERTABLE + "(" +
+//                TableColumns.KEY_ID.getValue() + " INTEGER PRIMARY KEY AUTOINCREMENT," +
+//                TableColumns.KEY_NAME.getValue() + " TEXT," +
+//                TableColumns.KEY_TYPE.getValue() + " TEXT," +
+//                TableColumns.KEY_PICTURE.getValue() + " TEXT," +
+//                TableColumns.KEY_EXPANSION.getValue() + " TEXT" + ")";
+//        return CREATE_TABLE;
+    }
+
+    private String createExpansionTable() {
+        StringBuilder sb = createTableCommonColumns(Constants.EXPANSIONTABLE);
+        sb.append(")");
+
+        return sb.toString();
+//        String CREATE_TABLE = "CREATE TABLE " + Constants.EXPANSIONTABLE + "(" +
+//                TableColumns.KEY_ID.getValue() + " INTEGER PRIMARY KEY AUTOINCREMENT," +
+//                TableColumns.KEY_NAME.getValue() + " TEXT," +
+//                TableColumns.KEY_TYPE.getValue() + " TEXT," +
+//                TableColumns.KEY_PICTURE.getValue() + " TEXT," +
+//                TableColumns.KEY_EXPANSION.getValue() + " TEXT" + ")";
+//        return CREATE_TABLE;
+    }
+
+    private String createMarketTable(String tableName) {
+        StringBuilder sb = createTableCommonColumns(tableName);
+        sb.append("," + TableColumns.KEY_PRICE.getValue() + " INTEGER" + ")");
+
+        return sb.toString();
+//        String CREATE_TABLE = "CREATE TABLE " + tableName + "(" +
+//                TableColumns.KEY_ID.getValue() + " INTEGER PRIMARY KEY AUTOINCREMENT," +
+//                TableColumns.KEY_NAME.getValue() + " TEXT," +
+//                TableColumns.KEY_TYPE.getValue() + " TEXT," +
+//                TableColumns.KEY_PICTURE.getValue() + " TEXT," +
+//                TableColumns.KEY_PRICE.getValue() + " INTEGER, " +
+//                TableColumns.KEY_EXPANSION.getValue() + " TEXT" + ")";
+//        return CREATE_TABLE;
+    }
+}
+
+
+    Identify any of these issues:
+    SlowForLoop: The standard version of the for loop is slower than the for-each loop. Therefore, Android developers should always use an enhanced version of the loop to improve the efﬁciency of the app.
+DrawAllocation: You should avoid allocating objects during a drawing or layout operation. These are called frequently, so a smooth UI can be interrupted by garbage collection pauses caused by the object allocations. The way this is generally handled is to allocate the needed objects up front and to reuse them for each drawing operation. Some methods allocate memory on your behalf (such as Bitmap.create), and these should be handled in the same way.
+Recycle: Many resources, such as TypedArrays, VelocityTrackers, etc., should be recycled (with a recycle() call) after use. This lint check looks for missing recycle() calls.
+WakeLock: Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout. If an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+SlowForLoop, DrawAllocation, Recycle, WakeLock, WakelockTimeout

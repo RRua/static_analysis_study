@@ -1,0 +1,194 @@
+
+    Given the following performance issue:
+    OptimizableToArrayCall
+    Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[foos.size()]);
+
+
+
+Expected fix:
+
+
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[0]);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.gyorog.polycal;
+
+import android.Manifest;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.CalendarContract.Calendars;
+import android.util.Log;
+
+import androidx.appcompat.app.ActionBar;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.preference.MultiSelectListPreference;
+import androidx.preference.Preference;
+import androidx.preference.PreferenceFragmentCompat;
+import androidx.preference.PreferenceManager;
+import androidx.preference.SwitchPreference;
+
+import java.util.LinkedList;
+import java.util.List;
+
+public class SettingsActivity extends AppCompatActivity {
+    private static final String TAG = "SettingsActivity";
+    private final int READ_CALENDAR_CONSTANT=1;
+    private List<String> CalendarIDs = new LinkedList<>();
+    private List<String> CalendarDisplayNames = new LinkedList<>();
+
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        // Set up preferences screen
+        setContentView(R.layout.settings_activity);
+        getSupportFragmentManager()
+                .beginTransaction()
+                .replace(R.id.settings, new SettingsFragment())
+                .commit();
+        ActionBar actionBar = getSupportActionBar();
+        if (actionBar != null) {
+            actionBar.setDisplayShowHomeEnabled(false);
+        }
+    }
+
+    private boolean CheckCalendarPermission() {
+        return ActivityCompat.checkSelfPermission(SettingsActivity.this, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static class SettingsFragment extends PreferenceFragmentCompat {
+        private final int READ_CALENDAR_CONSTANT=1;
+
+        @Override
+        public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
+            setPreferencesFromResource(R.xml.preference_screen, rootKey);
+
+            findPreference("calendar_permission").setOnPreferenceClickListener(new Preference.OnPreferenceClickListener() {
+                @Override
+                public boolean onPreferenceClick(Preference preference){
+                    requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, READ_CALENDAR_CONSTANT);
+                    return true;
+                }
+            });
+
+            findPreference("screenshot_mode").setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                @Override
+                public boolean onPreferenceChange(Preference preference, Object newSetting) {
+                    if ( (boolean) newSetting ){
+                        findPreference("calendar_select").setEnabled(false);
+                    } else {
+                        findPreference("calendar_select").setEnabled(true);
+                    }
+
+                    Intent redraw = new Intent("com.gyorog.polycal.CHANGE_SOURCE");
+                    redraw.setPackage(getContext().getPackageName());
+                    getContext().sendBroadcast(redraw);
+
+                    return true;
+                }
+            });
+
+            findPreference("calendar_select").setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                @Override
+                public boolean onPreferenceChange(Preference preference, Object newVal) {
+                    Intent redraw = new Intent("com.gyorog.polycal.RELOAD_EVENTS");
+                    redraw.setPackage(getContext().getPackageName());
+                    getContext().sendBroadcast(redraw);
+
+                    return true;
+                }
+            });
+
+            UpdatePreferences();
+        }
+
+        public void UpdatePreferences() {
+            // Log.w(TAG, "Updating Preference Screen");
+
+            boolean gotCalendarPermission = ((SettingsActivity) getActivity()).CheckCalendarPermission();
+
+            if (gotCalendarPermission) {
+                Preference CalendarPermissionPref = findPreference("calendar_permission");
+                CalendarPermissionPref.setEnabled(false);
+                CalendarPermissionPref.setSummary("Calendar permission has been granted.");
+
+                SwitchPreference ScreenshotModePref = findPreference("screenshot_mode");
+                ScreenshotModePref.setEnabled(true);
+
+                ((SettingsActivity) getActivity()).FillCalendarLists();
+                int CalendarCount = ((SettingsActivity) getActivity()).CalendarDisplayNames.size();
+                CharSequence[] entries_array = ((SettingsActivity) getActivity()).CalendarDisplayNames.toArray(new CharSequence[CalendarCount]);
+                CharSequence[] values_array = ((SettingsActivity) getActivity()).CalendarIDs.toArray(new CharSequence[CalendarCount]);
+
+                MultiSelectListPreference CalSelectPref = findPreference("calendar_select");
+                CalSelectPref.setEntries(entries_array);
+                CalSelectPref.setEntryValues(values_array);
+                CalSelectPref.setEnabled(true);
+            }
+
+        }
+
+        @Override
+        public void onRequestPermissionsResult (int requestCode, String[] permissions, int[] grantResults) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+            if (requestCode == READ_CALENDAR_CONSTANT) {
+                for (int i = 0; i < permissions.length; i++) {
+                    if (permissions[i].equals(Manifest.permission.READ_CALENDAR)) {
+                        if (grantResults[i] == PackageManager.PERMISSION_GRANTED) {
+                            Log.e(TAG, "Permission Granted");
+
+                            SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(getActivity());
+                            SharedPreferences.Editor editor = preferences.edit();
+                            editor.putBoolean("screenshot_mode", false);
+                            editor.apply();
+
+                            UpdatePreferences();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+
+
+    public static final String[] CALENDAR_COLUMN_LIST = new String[] {
+            Calendars._ID,                          // 0
+            Calendars.CALENDAR_DISPLAY_NAME          // 1
+    };
+    private static final int COLUMN_INDEX_ID = 0;
+    private static final int COLUMN_INDEX_DISPLAY_NAME = 1;
+
+    private void FillCalendarLists() {
+        ContentResolver cr = getContentResolver();
+        Uri uri = Calendars.CONTENT_URI;
+
+        Cursor cur = cr.query(uri, CALENDAR_COLUMN_LIST, null, null, null);
+        this.CalendarIDs.clear();
+        this.CalendarDisplayNames.clear();
+
+        while (cur.moveToNext()) {
+            // Log.e(TAG, "Calendar ID " + cur.getString(COLUMN_INDEX_ID) + " is " + cur.getString(COLUMN_INDEX_DISPLAY_NAME) );
+            this.CalendarIDs.add(cur.getString(COLUMN_INDEX_ID));
+            this.CalendarDisplayNames.add(cur.getString(COLUMN_INDEX_DISPLAY_NAME));
+        }
+        cur.close();
+    }
+
+
+}
+Okay, so I'm trying to figure out if the provided Android code has this performance issue called OptimizableToArrayCall. From what I understand, this issue is about how the toArray() method is used on collections. The problem arises when you pass an array with a size that's not zero. The advice is to use an array of size zero because it helps the JVM optimize memory allocation and copying.  Looking at the code, I see that there are two places where toArray() is called. The first one is in the UpdatePreferences() method of the SettingsFragment class. The code is:  CharSequence[] entries_array = ((SettingsActivity) getActivity()).CalendarDisplayNames.toArray(new CharSequence[CalendarCount]); CharSequence[] values_array = ((SettingsActivity) getActivity()).CalendarIDs.toArray(new CharSequence[CalendarCount]);  Here, CalendarCount is the size of the CalendarDisplayNames list. So, the code is creating a new array of the exact size needed and then converting the list to an array. According to the issue, this isn't optimal because it's better to pass an array of size zero.  The second place is in the FillCalendarLists() method of the SettingsActivity class. The code is:  this.CalendarIDs.add(cur.getString(COLUMN_INDEX_ID)); this.CalendarDisplayNames.add(cur.getString(COLUMN_INDEX_DISPLAY_NAME));  Wait, no, that's adding elements to the list, not using toArray(). So that's not relevant here.  So, focusing back on the UpdatePreferences() method, the toArray() calls are using new CharSequence[CalendarCount], which is the size of the list. According to the performance issue, this should be changed to new CharSequence[0] to allow the JVM to optimize.  Therefore, the code does have the OptimizableToArrayCall issue because it's not using a zero-sized array in the toArray() method calls. The fix would be to replace new CharSequence[CalendarCount] with new CharSequence[0] in both instances.   The code contains the OptimizableToArrayCall performance issue because it uses a non-zero-sized array in the `toArray()` method. To fix this, replace the array size with zero.  **Step-by-step explanation:**  1. **Identify the Issue:** The `toArray()` method is called with an array of size `CalendarCount`, which is not optimal.  2. **Apply the Fix:** Change `new CharSequence[CalendarCount]` to `new CharSequence[0]` in both instances within the `UpdatePreferences()` method.  **Fixed code:**  ```java CharSequence[] entries_array = ((SettingsActivity) getActivity()).CalendarDisplayNames.toArray(new CharSequence[0]); CharSequence[] values_array = ((SettingsActivity) getActivity()).CalendarIDs.toArray(new CharSequence[0]); ```  **Answer:** Exists

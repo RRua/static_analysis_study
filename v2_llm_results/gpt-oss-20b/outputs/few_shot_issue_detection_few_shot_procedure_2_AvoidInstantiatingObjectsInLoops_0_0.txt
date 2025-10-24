@@ -1,0 +1,171 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+Example 2:
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    And the following code to be analyzed:
+    
+    package at.flausch_productions.amsprung;
+
+import android.os.AsyncTask;
+import android.os.Bundle;
+import android.support.design.widget.FloatingActionButton;
+import android.support.design.widget.Snackbar;
+import android.support.v7.app.AppCompatActivity;
+import android.support.v7.widget.LinearLayoutManager;
+import android.support.v7.widget.RecyclerView;
+import android.support.v7.widget.Toolbar;
+import android.view.View;
+import android.webkit.WebView;
+import android.widget.TextView;
+
+import com.google.gson.Gson;
+import com.koushikdutta.async.future.FutureCallback;
+import com.koushikdutta.ion.Ion;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.StairModel;
+import at.flausch_productions.amsprung.persistance.StopModel;
+import at.flausch_productions.amsprung.persistance.StopsHelper;
+import at.flausch_productions.amsprung.wienerlinienapi.MonitorInfoAsyncTask;
+import timber.log.Timber;
+
+public class StopActivity extends AppCompatActivity {
+
+    public static final String EXTRA_STOP = "extra_stop";
+    private StopModel stop;
+    private StopsHelper.Cache cache;
+
+    private RecyclerView recycler;
+    private LinearLayoutManager layoutManager;
+    private DeparturesAdapter adapter;
+
+    private WebView webView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_stop);
+        Toolbar toolbar = (Toolbar) findViewById(R.id.toolbar);
+        setSupportActionBar(toolbar);
+
+        FloatingActionButton fab = (FloatingActionButton) findViewById(R.id.fab);
+        fab.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Snackbar.make(view, "Replace with your own action", Snackbar.LENGTH_LONG)
+                        .setAction("Action", null).show();
+            }
+        });
+
+        stop = new Gson().fromJson(getIntent().getStringExtra(EXTRA_STOP), StopModel.class);
+
+        /*
+        webView = (WebView) findViewById(R.id.webview);
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.loadUrl(String.format("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=17/%.6f/%.6f", stop.getLat(), stop.getLng(), stop.getLat(), stop.getLng()));
+        */
+
+        recycler = (RecyclerView) findViewById(R.id.recycler);
+        layoutManager = new LinearLayoutManager(this);
+        recycler.setLayoutManager(layoutManager);
+
+        new AsyncTask<Void,Void,Void>() {
+            @Override
+            protected Void doInBackground(Void... params) {
+
+                cache = new StopsHelper.Cache(StopActivity.this);
+                final List<StairModel> stairs = StopsHelper.findStairsForStop(cache, stop);
+
+                final List<MonitorInfoAsyncTask.MonitorInfo> monitorInfos = Collections.synchronizedList(new ArrayList<MonitorInfoAsyncTask.MonitorInfo>());
+
+                if(stairs != null) {
+                    for (StairModel stairModel : stairs) {
+                        if (stairModel.getRbl() != 0) {
+                            String url = "http://www.wienerlinien.at/ogd_realtime/monitor?rbl="
+                                    + stairModel.getRbl()
+                                    + "&activateTrafficInfo=stoerungkurz&activateTrafficInfo=stoerunglang&activateTrafficInfo=aufzugsinfo&sender=dKC5HXuVrj";
+                            Ion.with(StopActivity.this).load(url).as(MonitorInfoAsyncTask.MonitorInfo.class).setCallback(new FutureCallback<MonitorInfoAsyncTask.MonitorInfo>() {
+                                @Override
+                                public void onCompleted(Exception e, MonitorInfoAsyncTask.MonitorInfo result) {
+                                    if (e != null) {
+                                        Timber.d(e, "could not get monitor info from server");
+                                        monitorInfos.add(new MonitorInfoAsyncTask.MonitorInfo());
+                                    } else {
+                                        monitorInfos.add(result);
+                                        Timber.d(new Gson().toJson(result));
+                                    }
+
+                                    if (adapter == null) {
+                                        adapter = new DeparturesAdapter(monitorInfos);
+                                        recycler.setAdapter(adapter);
+                                    } else {
+                                        adapter = new DeparturesAdapter(monitorInfos);
+                                        recycler.swapAdapter(adapter, true);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+
+                return null;
+            }
+        }.execute();
+
+        setTitle(stop.getName());
+        ((TextView)findViewById(R.id.stopCommune)).setText(stop.getCommuneName());
+    }
+
+}
+
+    
+    Analyze the code above and evaluate if the AvoidInstantiatingObjectsInLoops issue exists. Answer only with "Exists" or "Does not exist".
+    

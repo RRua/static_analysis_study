@@ -1,0 +1,143 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.github.ympavlov.minidoro;
+
+import org.junit.Test;
+
+import java.util.Observable;
+import java.util.Observer;
+
+import static org.junit.Assert.*;
+
+public class PomodoroStateTest
+{
+	private boolean observerWasNotified;
+
+	@Test
+	public void startFirstWork()
+	{
+		final long startTime = System.currentTimeMillis();
+		final int workDuration = 1;
+
+		PomodoroState s = new PomodoroState();
+
+		assertFalse(s.isTimerOn());
+
+		assertEquals(s.getDashes(), 0);
+		assertEquals(s.getQuotes(), 0);
+		assertTrue(s.noCurrDashes());
+		assertTrue(s.noCurrQuotes());
+		assertEquals(s.works, 0);
+		assertEquals(s.getWorksSinceLastLongBreak(), 0);
+
+		s.addObserver(new PomodoroStateTestObserver());
+
+		s.start(Stage.WORK, startTime, workDuration, 0);
+
+		assertTrue(s.isTimerOn());
+		assertFalse(observerWasNotified);
+		assertEquals(s.works, 0);
+
+		s.tick(startTime + workDuration * TimeTicker.SECOND);
+
+		assertTrue(s.isTimerOn());
+		assertFalse(observerWasNotified);
+		assertEquals(s.works, 0);
+
+		s.tick(startTime + TimeTicker.MINUTE);
+
+		assertFalse(s.isTimerOn());
+		assertTrue(observerWasNotified);
+		assertEquals(s.works, 1);
+		assertEquals(s.getWorksSinceLastLongBreak(), 1);
+	}
+
+	private class PomodoroStateTestObserver implements Observer
+	{
+		@Override
+		public void update(Observable observable, Object o) { observerWasNotified = true; }
+	}
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a performance issue related to "LeakingInnerClass," which is described as non-static inner or anonymous classes holding a reference to the outer class, potentially causing memory leaks, especially in Android systems.  First, I'll look at the code provided:  ```java package com.github.ympavlov.minidoro;  import org.junit.Test;  import java.util.Observable; import java.util.Observer;  import static org.junit.Assert.*;  public class PomodoroStateTest {     private boolean observerWasNotified;      @Test     public void startFirstWork() {         // ... test setup and assertions ...     }      private class PomodoroStateTestObserver implements Observer {         @Override         public void update(Observable observable, Object o) {              observerWasNotified = true;          }     } } ```  The key part here is the `PomodoroStateTestObserver` class, which is a private inner class implementing the `Observer` interface. It overrides the `update` method to set `observerWasNotified` to `true`.  Now, I need to analyze whether this inner class causes a memory leak. In Java, non-static inner classes hold an implicit reference to their enclosing class. This means that each instance of `PomodoroStateTestObserver` has a reference to the `PomodoroStateTest` instance it was created in. If the `PomodoroStateTestObserver` is registered as an observer with an `Observable` (like `PomodoroState`), and if the `PomodoroState` instance has a longer lifespan than the test method, this could potentially prevent the `PomodoroStateTest` instance from being garbage collected, leading to a memory leak.  However, in this specific case, the `PomodoroStateTest` is a JUnit test class. JUnit test methods are typically short-lived, and the test class instances are created and garbage collected after the test runs. Since the `PomodoroStateTestObserver` is used within the scope of the test method and not retained beyond that, the risk of a memory leak is minimal.  Additionally, the `PomodoroStateTestObserver` is not an anonymous class, which might have different implications, but as a private inner class, it's still tied to the enclosing class's lifecycle.  To be thorough, I should consider whether the `Observable` instance (`PomodoroState`) might outlive the test. If `PomodoroState` is designed to be used beyond the test's scope, then the observer could indeed cause a leak. But in the context of a unit test, it's unlikely that `PomodoroState` persists after the test completes.  Therefore, while the inner class does hold a reference to the outer class, in this specific scenario, it's probably not causing a memory leak because the outer class's lifecycle is tightly controlled by the test framework.   Does not exist

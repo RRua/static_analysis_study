@@ -1,0 +1,261 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    package com.boztalay.puppyframe.configuration.editalbum;
+
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.os.AsyncTask;
+import android.os.Environment;
+import android.view.Display;
+import android.view.WindowManager;
+import com.boztalay.puppyframe.persistence.Album;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.HashMap;
+import java.util.Map;
+
+public class ImageResizer {
+    private static final float MAX_IMAGE_SIZE_SCALE_FACTOR = 0.75f;
+    public static final String FILE_PROTOCOL = "file://";
+
+    private Context context;
+    private Rect maxImageDimensions;
+
+    private Album currentAlbum;
+    private ImageResizingListener currentListener;
+
+    public ImageResizer(Context context) {
+        this.context = context;
+
+        determineMaxImageDimensions();
+    }
+
+    private void determineMaxImageDimensions() {
+        maxImageDimensions = new Rect();
+
+        Point displaySize = getDisplaySize();
+
+        maxImageDimensions = new Rect(0, 0, (int)(displaySize.x * MAX_IMAGE_SIZE_SCALE_FACTOR), (int)(displaySize.y * MAX_IMAGE_SIZE_SCALE_FACTOR));
+    }
+
+    private Point getDisplaySize() {
+        WindowManager windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+        Display display = windowManager.getDefaultDisplay();
+
+        Point displaySize = new Point();
+        display.getSize(displaySize);
+
+        return displaySize;
+    }
+
+    public void resizeAndCacheLargeImagesInAlbum(Album album, ImageResizingListener listener) {
+        currentAlbum = album;
+        currentListener = listener;
+
+        new ResizeAndCacheImageTask().execute(album);
+    }
+
+    private class ResizeAndCacheImageTask extends AsyncTask<Album, Void, Map<String, Integer>> {
+        private Rect originalImageDimensions;
+
+        @Override
+        protected Map<String, Integer> doInBackground(Album... albums) {
+            Album album = albums[0];
+
+            Map<String, Integer> cachedImagePaths = new HashMap<String, Integer>();
+
+            for(int i = 0; i < album.getImagePaths().size(); i++) {
+                String imagePath = album.getImagePaths().get(i);
+                String imagePathWithoutProtocol = imagePath.replace(FILE_PROTOCOL, "");
+
+                originalImageDimensions = getImageDimensions(imagePathWithoutProtocol);
+
+                if(isOriginalImageTooLarge(imagePathWithoutProtocol)) {
+                    String cachedImagePath = FILE_PROTOCOL + resizeAndCacheImage(imagePathWithoutProtocol);
+
+                    if(cachedImagePath != null) {
+                        cachedImagePaths.put(cachedImagePath, new Integer(i));
+                    }
+                }
+            }
+
+            return cachedImagePaths;
+        }
+
+        private Rect getImageDimensions(String imagePath) {
+            BitmapFactory.Options bitmapOptions = new BitmapFactory.Options();
+            bitmapOptions.inJustDecodeBounds = true;
+
+            BitmapFactory.decodeFile(imagePath, bitmapOptions);
+
+            return new Rect(0, 0, bitmapOptions.outWidth, bitmapOptions.outHeight);
+        }
+
+        private boolean isOriginalImageTooLarge(String imagePath) {
+            return (originalImageDimensions.width() > maxImageDimensions.width() || originalImageDimensions.height() > maxImageDimensions.height());
+        }
+
+        private String resizeAndCacheImage(String imagePath) {
+            Rect newImageDimensions = calculateNewImageDimensions();
+
+            Bitmap slightlyTooLargeBitmap = getSlightlyTooLargeBitmapForImage(imagePath);
+            Bitmap correctlySizedBitmap = Bitmap.createScaledBitmap(slightlyTooLargeBitmap, newImageDimensions.width(), newImageDimensions.height(), true);
+            slightlyTooLargeBitmap.recycle();
+
+            String cachedImagePath = cacheBitmapWithPath(correctlySizedBitmap, imagePath);
+            return cachedImagePath;
+        }
+
+        private Bitmap getSlightlyTooLargeBitmapForImage(String imagePath) {
+            int maxDimensionOfImage = Math.max(originalImageDimensions.width(), originalImageDimensions.height());
+            int scaleFactorForDecoding = (int)Math.ceil((double)maxDimensionOfImage / (double)maxImageDimensions.height());
+
+            BitmapFactory.Options bitmapOptions = new BitmapFactory.Options();
+            bitmapOptions.inSampleSize = scaleFactorForDecoding;
+
+            return BitmapFactory.decodeFile(imagePath, bitmapOptions);
+        }
+
+        private Rect calculateNewImageDimensions() {
+            float originalImageAspectRatio = ((float)originalImageDimensions.width() / (float)originalImageDimensions.height());
+
+            Rect newImageDimensions = new Rect();
+            if(originalImageAspectRatio > 1.0f) {
+                newImageDimensions.bottom = maxImageDimensions.width();
+                newImageDimensions.right = (int)((float)maxImageDimensions.width() * originalImageAspectRatio);
+            } else {
+                newImageDimensions.right = maxImageDimensions.width();
+                newImageDimensions.bottom = (int)((float)maxImageDimensions.width() / originalImageAspectRatio);
+            }
+
+            return newImageDimensions;
+        }
+
+        private String cacheBitmapWithPath(Bitmap bitmapToSave, String imagePath) {
+            try {
+                File cacheDirectoryFile = new File(Environment.getExternalStorageDirectory() + "/PuppyFrameCache");
+                cacheDirectoryFile.mkdirs();
+
+                File imageFile = new File(imagePath);
+                String cachedImagePath = cacheDirectoryFile.getAbsolutePath() + "/" + imageFile.getName();
+
+                FileOutputStream outputStream = new FileOutputStream(cachedImagePath);
+                bitmapToSave.compress(Bitmap.CompressFormat.JPEG, 90, outputStream);
+                bitmapToSave.recycle();
+
+                return cachedImagePath;
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+
+            return null;
+        }
+
+        protected void onPostExecute(Map<String, Integer> cachedImagePaths) {
+            for(String cachedImagePath : cachedImagePaths.keySet()) {
+                int originalImagePathIndex = cachedImagePaths.get(cachedImagePath).intValue();
+                String imagePath = currentAlbum.getImagePaths().remove(originalImagePathIndex);
+                currentAlbum.getImagePaths().add(originalImagePathIndex, cachedImagePath);
+                currentAlbum.cacheImagePath(imagePath, cachedImagePath);
+            }
+
+            currentListener.imageResizingCompleted();
+        }
+    }
+
+    public interface ImageResizingListener {
+        public void imageResizingCompleted();
+    }
+}
+
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem. I'm trying to figure out if the provided Java code has a LeakingInnerClass issue. From what I understand, this issue occurs when non-static inner classes hold a reference to their outer class, which can cause memory leaks, especially in Android where activities might get destroyed but the inner class instances linger.  Looking at the code, the ImageResizer class has an inner class called ResizeAndCacheImageTask that extends AsyncTask. The first thing I notice is that ResizeAndCacheImageTask is declared as a private inner class without the static keyword. That means each instance of ResizeAndCacheImageTask will hold a reference to the enclosing ImageResizer instance.  Now, ImageResizer itself has a Context object. If ImageResizer is instantiated within an Activity, the context might be the Activity context. Since ResizeAndCacheImageTask holds a reference to ImageResizer, and ImageResizer holds a reference to the Activity, this could create a chain of references that prevents the Activity from being garbage collected, leading to a memory leak.  Moreover, ResizeAndCacheImageTask is an AsyncTask, which can run in the background. If the Activity is destroyed before the task completes, the task might still hold a reference to the Activity through ImageResizer, causing a leak.  I should check if ResizeAndCacheImageTask uses any methods or fields from ImageResizer that might not be accessible if it were static. In the provided code, ResizeAndCacheImageTask uses currentAlbum and currentListener, which are fields of ImageResizer. If ResizeAndCacheImageTask were static, it couldn't access these non-static fields directly. So, making it static would require passing these fields as parameters or through a constructor, similar to the examples provided.  In the examples, the fix involved making the inner class static and using a WeakReference to the outer class to avoid holding a strong reference. Applying that here would mean modifying ResizeAndCacheImageTask to be static and passing the necessary context or references weakly.  Therefore, the current implementation does have the LeakingInnerClass issue because the non-static inner class ResizeAndCacheImageTask holds a reference to ImageResizer, which in turn holds an Activity context, potentially causing a memory leak.   Exists

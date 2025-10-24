@@ -1,0 +1,183 @@
+
+    Given the following performance issue:
+    When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: No handling of low memory situations
+public class MainActivity extends Activity {
+    private BitmapCache mCache = new BitmapCache();
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Implements onTrimMemory to clear cache when memory is low
+public class MainActivity extends Activity {
+    @Override
+    public void onTrimMemory(int level) {
+        if (level >= TRIM_MEMORY_MODERATE) {
+            mCache.clear();
+        }
+    }
+}
+
+
+Example 2:
+// Inefficient: No handling of low memory situations
+public class MyApp extends Application {
+    private static LruCache<String, Bitmap> sImageCache;
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Implements onLowMemory to clear cache when memory is low
+public class MyApp extends Application {
+    private static LruCache<String, Bitmap> sImageCache;
+    
+    @Override
+    public void onLowMemory() {
+        sImageCache.evictAll();
+        super.onLowMemory();
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.sanad.gpt4o.gpttodonotes;
+
+import android.Manifest;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.Toast;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import com.sanad.gpt4o.gpttodonotes.MarkdownHelperKt;
+
+public class MainActivity extends AppCompatActivity {
+
+    private static final int REQUEST_CODE_CAMERA = 1;
+    private static final int REQUEST_CODE_PERMISSIONS = 2;
+
+    private EditText editText;
+    private ImageView imageView;
+    private Bitmap picture;
+
+
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        editText = findViewById(R.id.editText);
+        imageView = findViewById(R.id.imageView);
+
+        Button takePictureButton = findViewById(R.id.takePictureButton);
+        Button saveNoteButton = findViewById(R.id.saveNoteButton);
+
+        takePictureButton.setOnClickListener(v -> {
+            if (checkPermissions()) {
+                openCamera();
+            } else {
+                requestPermissions();
+            }
+        });
+        Button viewNotesButton = findViewById(R.id.viewNotesButton);
+        viewNotesButton.setOnClickListener(v -> {
+            Intent intent = new Intent(MainActivity.this, NoteListActivity.class);
+            startActivity(intent);
+        });
+
+        saveNoteButton.setOnClickListener(v -> saveNote());
+    }
+
+    private boolean checkPermissions() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestPermissions() {
+        ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.CAMERA}, REQUEST_CODE_PERMISSIONS);
+    }
+
+    private void openCamera() {
+        Intent cameraIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        startActivityForResult(cameraIntent, REQUEST_CODE_CAMERA);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CODE_CAMERA && resultCode == RESULT_OK) {
+            Bundle extras = data.getExtras();
+            picture = (Bitmap) extras.get("data");
+            imageView.setImageBitmap(picture);
+            imageView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void saveNote() {
+        String text = editText.getText().toString();
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Please enter a note.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        // Convert markdown to plain text for saving
+        String textToSave = MarkdownHelperKt.getHtmlAsText(MarkdownHelperKt.convertMarkdownToHtml(text));
+
+        // Create a folder to save notes
+        File folder = new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "Notes");
+        if (!folder.exists()) {
+            folder.mkdirs();
+        }
+
+        // Save note as a text file
+        String fileName = "Note_" + new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date()) + ".txt";
+        File file = new File(folder, fileName);
+
+        try {
+            FileOutputStream fos = new FileOutputStream(file);
+            fos.write(textToSave.getBytes());
+
+            // Save image if taken
+            if (picture != null) {
+                String imageName = fileName.replace(".txt", ".jpg");
+                File imageFile = new File(folder, imageName);
+                FileOutputStream imageFos = new FileOutputStream(imageFile);
+                picture.compress(Bitmap.CompressFormat.JPEG, 100, imageFos);
+                imageFos.close();
+            }
+
+            fos.close();
+            Toast.makeText(this, "Note saved!", Toast.LENGTH_SHORT).show();
+        } catch (IOException e) {
+            e.printStackTrace();
+            Toast.makeText(this, "Failed to save note.", Toast.LENGTH_SHORT).show();
+        }
+    }
+}
+Alright, let's tackle this problem step by step. So, the issue we're looking at is related to Android memory management, specifically how an app handles low memory situations. When the system is low on memory, it calls the `onLowMemory()` method of running activities. If this method isn't implemented, the system might kill the process, leading to the app terminating abnormally. That's definitely something we want to avoid to ensure a smooth user experience.  Now, looking at the provided code for `MainActivity`, I need to check if it properly handles low memory situations by implementing `onLowMemory()` or `onTrimMemory()`. From the examples given, it seems that implementing these methods is crucial for efficient memory management.  First, I'll scan through the code to see if either `onLowMemory()` or `onTrimMemory()` is present. In the `MainActivity` class, I see various methods like `onCreate()`, `checkPermissions()`, `openCamera()`, and `saveNote()`, but I don't immediately see `onLowMemory()` or `onTrimMemory()`.  Since `MainActivity` extends `AppCompatActivity`, which in turn extends `Activity`, it should have access to these methods. However, they aren't overridden in the provided code. This means that when the system is low on memory, the default implementation (if any) will be used, which might not be sufficient for the app's needs.  In the examples, when `onTrimMemory()` was implemented, it checked the memory level and cleared the cache if necessary. Similarly, `onLowMemory()` was used to evict all items from the cache. In our `MainActivity`, there's a `Bitmap` object called `picture` that's being used to store camera images. If the app doesn't properly release this resource when memory is low, it could contribute to memory bloat and increase the likelihood of the app being terminated by the system.  So, the absence of these methods in `MainActivity` indicates that the app isn't actively managing its memory in response to low memory events. This could lead to performance issues or even app crashes when the system is under memory pressure.  To fix this, the app should override `onTrimMemory()` or `onLowMemory()` and release any unnecessary resources, like the `picture` bitmap, when needed. This would help the app run more smoothly and prevent abrupt terminations.  In summary, the performance issue exists because `MainActivity` doesn't implement the necessary methods to handle low memory situations, which could lead to memory-related problems.   The performance issue exists because the `MainActivity` does not implement `onLowMemory()` or `onTrimMemory()` to handle low memory situations, which could lead to memory-related issues.   Answer: Exists

@@ -1,0 +1,262 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.confinement.diconfinement;
+
+import android.content.Context;
+import android.os.Build;
+import android.text.SpannableString;
+
+import androidx.annotation.RequiresApi;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.TreeSet;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+
+class FileUtils  {
+
+    //Those words are the first of each words files. Used to know in which words file user query must be seeked.
+
+    static final String wordAttribute = "val";
+    static final Integer suggestionsMinLength = 3;
+    private static LinkedHashMap<String, Integer> wordDicoHashMap = new LinkedHashMap<String, Integer>();
+    private static String filename= "savedWords";
+
+
+    static Integer filetoSearch(String query){
+        final Collator instance = Collator.getInstance();
+        instance.setStrength(Collator.FULL_DECOMPOSITION);
+        List<String> wordDicoKeys = new ArrayList<String>(wordDicoHashMap.keySet());
+        //Reverse wordDicoKeys because it's simpler to compare user query browsing dictionary from the end to the beginning
+        Collections.reverse(wordDicoKeys);
+        if (query != null) {
+            for (String firstDef : wordDicoKeys) {
+                if (instance.compare(query, firstDef) > 0) {
+                    return wordDicoHashMap.get(firstDef);
+                }
+            }
+        }
+        return null;
+    }
+
+    static void writeToFile(File filePath, String wordToAdd) {
+        File file = new File(filePath, filename);
+        try {
+            FileWriter writer = new FileWriter(file, true);
+            writer.append(wordToAdd).append('\n');
+            writer.close();
+        } catch (IOException e) {
+            System.out.println("writeToFile : An error occurred adding word to dictionnary file.");
+            e.printStackTrace();
+        }
+
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static boolean needsSave(Context context, String wordToAdd) {
+        FileInputStream fis;
+        try {
+            fis = context.openFileInput(filename);
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+            return true;
+        }
+        InputStreamReader inputStreamReader =
+                new InputStreamReader(fis, StandardCharsets.UTF_8);
+        try (BufferedReader reader = new BufferedReader(inputStreamReader)) {
+            String line = reader.readLine();
+            while (line != null) {
+                if (line.equalsIgnoreCase(wordToAdd)) {
+                    return false;
+                }
+                line = reader.readLine();
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+        return true;
+    }
+
+    static TreeSet<String> populateDicoWords(InputStream is) {
+        TreeSet<String> wordsListSet = new TreeSet<>();
+        final BufferedReader reader = new BufferedReader(new InputStreamReader(is));
+        try {
+            while (reader.ready()) {
+                String currentLine = reader.readLine();
+                wordsListSet.add(currentLine);
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+        return wordsListSet;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static ArrayList<String> retrieveSuggestions(TreeSet<String> dictioSet, String wordToComplete) {
+        ArrayList<String> suggestions = new ArrayList<>();
+        if (wordToComplete != null && wordToComplete.length() >= suggestionsMinLength) {
+            dictioSet.subSet(wordToComplete, wordToComplete + Character.MAX_VALUE);
+            int size = 0;
+            for (String suggestion : dictioSet.subSet(wordToComplete, wordToComplete + Character.MAX_VALUE)) {
+                if (size == MainActivity.suggestionNumbers) {
+                    break;
+                }
+                suggestions.add(suggestion);
+                size++;
+            }
+        }
+        return suggestions;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static void removeFromFile(File filePath, String wordToRemove) {
+
+        File savedWordsFile = new File(filePath, filename);
+        String tempFileName = "tempfile";
+        File tempFile = new File(filePath, tempFileName);
+
+        try (BufferedReader reader = new BufferedReader(new FileReader(savedWordsFile));
+             BufferedWriter writer = new BufferedWriter(new FileWriter(tempFile))) {
+            String line;
+            while ((line = reader.readLine()) != null && wordToRemove != null) {
+                if (!line.trim().equalsIgnoreCase(wordToRemove.trim())) {
+                    writer.write(line);
+                    writer.newLine();
+                }
+            }
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+
+        if (!savedWordsFile.delete()) {
+            System.out.println("Unable to delete file");
+        }
+
+        if (!tempFile.renameTo(savedWordsFile)){
+            System.out.println("Unable to rename file");
+        }
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static ArrayList<SpannableString> retrieveSavedWords(Context context) {
+        ArrayList<SpannableString> savedWordsList = new ArrayList<>();
+        ArrayList<String> savedWordsString = new ArrayList<>();
+
+        FileInputStream fis;
+        try {
+            fis = context.openFileInput(filename);
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+            return savedWordsList;
+        }
+        if (fis == null) {
+            return savedWordsList;
+        }
+
+        InputStreamReader inputStreamReader =
+                new InputStreamReader(fis, StandardCharsets.UTF_8);
+        try (BufferedReader reader = new BufferedReader(inputStreamReader)) {
+            readSavedWordsList(savedWordsString, reader);
+            SortAndConvertToSpannableList(savedWordsList, savedWordsString);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+
+        return savedWordsList;
+    }
+
+    private static void readSavedWordsList(ArrayList<String> savedWordsString, BufferedReader reader) throws IOException {
+        String line = reader.readLine();
+        while (line != null && !line.isEmpty()) {
+            line = line.substring(0, 1).toUpperCase() + line.substring(1);
+            savedWordsString.add(line);
+            line = reader.readLine();
+        }
+    }
+
+    private static void SortAndConvertToSpannableList(ArrayList<SpannableString> savedWordsList, ArrayList<String> savedWordsString) {
+        if (savedWordsString.size() != 0) {
+            Collections.sort(savedWordsString);
+            for (String word : savedWordsString) {
+                savedWordsList.add(new SpannableString(word));
+            }
+        }
+    }
+
+    static void initializeDictionary(Context applicationContext) {
+        final String defPackage = "com.confinement.diconfinement";
+        final String dicoIdentifierPattern = "dico";
+        //Way to retrieve number of dictionary files in raw folder
+        int dictionNumbers=R.raw.class.getFields().length;
+
+        //length - 1 in loop because there is dico.txt file
+        for (int i=1; i<=dictionNumbers - 1; i++){
+            String dicoIdentifierString = dicoIdentifierPattern + i;
+
+            int dictionaryId = applicationContext.getResources().getIdentifier(dicoIdentifierString,"raw", defPackage);
+            InputStream is = applicationContext.getResources().openRawResource(dictionaryId);
+            DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+            DocumentBuilder db;
+            Document dictionaryXml = null;
+            try {
+                db = dbf.newDocumentBuilder();
+                dictionaryXml = db.parse(is);
+            } catch (Exception e) {
+                System.out.println(i);
+                e.printStackTrace();
+            }
+
+            final Element dictionnaryRacine = dictionaryXml.getDocumentElement();
+            final NodeList definitionsList = dictionnaryRacine.getChildNodes();
+            final int definitionsNumber = definitionsList.getLength();
+            retrieveFirstDef(definitionsList, definitionsNumber, dictionaryId);
+        }
+    }
+
+    private static void retrieveFirstDef(NodeList definitionsList, int definitionsNumber,int dictionaryId) {
+        for (int i=0; i<definitionsNumber; i++) {
+            if (definitionsList.item(i).getNodeType() == Node.ELEMENT_NODE) {
+                final Element definition = (Element) definitionsList.item(i);
+                String firstWord = definition.getAttribute(wordAttribute);
+                wordDicoHashMap.put(firstWord, dictionaryId);
+                break;
+            }
+        }
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+Here are the potential performance issues identified in the provided Android code:
+
+1.  **Blocking I/O and CPU-intensive work on the main thread (`initializeDictionary`, potentially others):** The `initializeDictionary` method performs resource discovery (potentially inefficient), opens raw resources, and parses XML documents for multiple dictionary files. XML parsing, especially of large files or multiple files, is a CPU and memory-intensive operation. If `initializeDictionary` is called on the application's main thread (which is common during application startup or initialization), it can block the UI, leading to slow startup times and potentially Application Not Responding (ANR) errors if it takes longer than 5 seconds. Other file I/O operations like reading (`needsSave`, `retrieveSavedWords`) and reading/writing (`removeFromFile`) can also be slow if files are large and should ideally be performed on a background thread.
+2.  **Inefficient checking for word existence (`needsSave`):** The `needsSave` method reads the *entire* "savedWords" file line by line *every time* it's called to check if a word already exists. This is an O(N) operation where N is the number of lines in the file. For a file with many saved words, this becomes very slow. A much more efficient approach would be to load the saved words into an in-memory data structure optimized for lookups (like a `HashSet`) once when the app starts or the file is first accessed, and then perform O(1) average time lookups against this structure.
+3.  **Inefficient word removal from file (`removeFromFile`):** The `removeFromFile` method removes a word by reading the entire file, writing all lines *except* the one to be removed to a temporary file, deleting the original, and then renaming the temporary file. This requires reading and writing the entire file contents (O(N) where N is the file size), which is inefficient for large files. While a common approach for text files, it's inherently slow for large datasets.
+4.  **Repeated file reading and sorting (`retrieveSavedWords`):** The `retrieveSavedWords` method reads the entire "savedWords" file, populates an `ArrayList`, sorts it, and converts it to `SpannableString`s *every time* it's called. If this method is called frequently (e.g., when displaying the list of saved words), reading and sorting the entire list repeatedly will be inefficient (sorting is O(N log N)). The loaded and sorted list could potentially be cached in memory and updated incrementally when words are added or removed.
+5.  **Potential memory usage:** Static collections like `wordDicoHashMap` and the `TreeSet` returned by `populateDicoWords` hold data in memory for the application's lifetime. If the dictionary files or the saved words list are very large, these structures can consume a significant amount of memory, potentially leading to OutOfMemoryError on devices with limited RAM.
+6.  **Suboptimal resource discovery in `initializeDictionary`:** Using reflection (`R.raw.class.getFields().length`) and `getResources().getIdentifier` to find dictionary resources is non-standard, fragile, and potentially less efficient than directly accessing generated `R.raw.dicoX` fields if the resource names were known and constant, or having a manifest/configuration file listing the resources.
+
+These issues, particularly the blocking I/O/CPU work and inefficient file operations, could significantly impact the application's responsiveness and performance.

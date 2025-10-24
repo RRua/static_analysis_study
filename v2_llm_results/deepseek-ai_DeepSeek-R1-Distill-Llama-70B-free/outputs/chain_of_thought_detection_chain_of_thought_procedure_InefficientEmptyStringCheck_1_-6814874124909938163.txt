@@ -1,0 +1,288 @@
+
+    Given the following performance issue:
+    String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Unnecessary string trimming and length check in loop
+private boolean checkTrimEmpty(String str) {
+    for(int i = 0; i < str.length(); i++) {
+        if(String.trim().length() != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Directly checks for non-whitespace characters
+private boolean checkTrimEmpty(String str) {
+    for(int i = 0; i < str.length(); i++) {
+        if(!Character.isWhitespace(str.charAt(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+
+Example 2:
+// Inefficient: Uses regex for whitespace check
+private boolean checkTrimEmpty(String str) {
+    return str.trim().matches("\\s*");
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Uses String's built-in methods
+private boolean checkTrimEmpty(String str) {
+    return str != null && str.trim().isEmpty();
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /****************************************************************************************
+ * Copyright (c) 2020 Arthur Milchior <arthur@milchior.fr>                              *
+ *                                                                                      *
+ * This program is free software; you can redistribute it and/or modify it under        *
+ * the terms of the GNU General Public License as published by the Free Software        *
+ * Foundation; either version 3 of the License, or (at your option) any later           *
+ * version.                                                                             *
+ *                                                                                      *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY      *
+ * WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A      *
+ * PARTICULAR PURPOSE. See the GNU General Public License for more details.             *
+ *                                                                                      *
+ * You should have received a copy of the GNU General Public License along with         *
+ * this program.  If not, see <http://www.gnu.org/licenses/>.                           *
+ ****************************************************************************************/
+
+package com.ichi2.libanki.template;
+
+import android.content.res.Resources;
+import android.text.TextUtils;
+
+import com.ichi2.anki.AnkiDroidApp;
+import com.ichi2.anki.R;
+import com.ichi2.libanki.Utils;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import timber.log.Timber;
+
+/**
+ * Port template_filters.rs
+ */
+public class TemplateFilters {
+
+    public static final String CLOZE_DELETION_REPLACEMENT = "[...]";
+    private static final Pattern fHookFieldMod = Pattern.compile("^(.*?)(?:\\((.*)\\))?$");
+    public static final String CLOZE_REG = "(?si)\\{\\{(c)%s::(.*?)(::(.*?))?\\}\\}";
+
+
+    /**
+     * @param txt The content of the field field_name
+     * @param filters a list of filter to apply to this text
+     * @param field_name A name of a field
+     * @param tag The entire part between {{ and }}
+     * @return The result of applying each filter successively to txt
+     */
+    public static @NonNull String apply_filters(@NonNull String txt, @NonNull List<String> filters, @NonNull String field_name, @NonNull String tag) {
+        for (String filter : filters) {
+            txt = TemplateFilters.apply_filter(txt, filter, field_name, tag);
+            if (txt == null) {
+                txt = "";
+            }
+        }
+        return txt;
+    }
+
+
+    /**
+     * @param txt The current text the filter may change. It may be changed by multiple filter.
+     * @param filter The name of the filter to apply.
+     * @param field_name The name of the field whose text is shown
+     * @param tag The entire content of the tag.
+     * @return Result of filter on current txt.
+     */
+    protected static @Nullable String apply_filter(@NonNull String txt, @NonNull String filter, @NonNull String field_name, @NonNull String tag) {
+        //Timber.d("Models.get():: Processing field: modifier=%s, extra=%s, tag=%s, txt=%s", mod, extra, tag, txt);
+        // built-in modifiers
+        if ("text".equals(filter)) {
+            // strip html
+            if (!TextUtils.isEmpty(txt)) {
+                return Utils.stripHTML(txt);
+            } else {
+                return "";
+            }
+        } else if ("type".equals(filter)) {
+            // type answer field; convert it to [[type:...]] for the gui code
+            // to process
+            return String.format(Locale.US, "[[%s]]", tag);
+        } else if (filter.startsWith("cq-") || filter.startsWith("ca-")) {
+            // cloze deletion
+            String[] split = filter.split("-");
+            filter = split[0];
+            String extra = split[1];
+            if (!TextUtils.isEmpty(txt) && !TextUtils.isEmpty(extra)) {
+                return clozeText(txt != null ? txt : "", extra, filter.charAt(1));
+            } else {
+                return "";
+            }
+        } else {
+            // hook-based field modifier
+            Matcher m = fHookFieldMod.matcher(filter);
+            if (m.matches()) {
+                filter = m.group(1);
+                String extra = m.group(2);
+            }
+
+            if (txt == null) {
+                txt = "";
+            }
+            try {
+                switch (filter) {
+                    case "hint":
+                        return runHint(txt, field_name);
+                    case "kanji":
+                        return FuriganaFilters.kanjiFilter(txt);
+                    case "kana":
+                        return FuriganaFilters.kanaFilter(txt);
+                    case "furigana":
+                        return FuriganaFilters.furiganaFilter(txt);
+                    default:
+                        return txt;
+                }
+            } catch (Exception e) {
+                Timber.e(e, "Exception while running hook %s", filter);
+                return AnkiDroidApp.getAppResources().getString(R.string.filter_error, filter);
+            }
+        }
+    }
+
+
+    private static String runHint(String txt, String tag) {
+        if (txt.trim().length() == 0) {
+            return "";
+        }
+        Resources res = AnkiDroidApp.getAppResources();
+        // random id
+        String domId = "hint" + txt.hashCode();
+        return "<a class=hint href=\"#\" onclick=\"this.style.display='none';document.getElementById('" +
+                domId + "').style.display='block';_relinquishFocus();return false;\">" +
+                res.getString(R.string.show_hint, tag) + "</a><div id=\"" +
+                domId + "\" class=hint style=\"display: none\">" + txt + "</div>";
+    }
+
+
+    private static @NonNull String clozeText(@NonNull String txt, @NonNull String ord, char type) {
+        if (!Pattern.compile(String.format(Locale.US, CLOZE_REG, ord)).matcher(txt).find()) {
+            return "";
+        }
+
+        txt = removeFormattingFromMathjax(txt, ord);
+        Matcher m = Pattern.compile(String.format(Locale.US, CLOZE_REG, ord)).matcher(txt);
+
+        StringBuffer repl = new StringBuffer();
+        while (m.find()) {
+            // replace chosen cloze with type
+            String buf;
+            if (type == 'q') {
+                if (!TextUtils.isEmpty(m.group(4))) {
+                    buf = "[" + m.group(4) + "]";
+                } else {
+                    buf = CLOZE_DELETION_REPLACEMENT;
+                }
+            } else {
+                buf = m.group(2);
+            }
+
+            if ("c".equals(m.group(1))) {
+                buf = String.format("<span class=cloze>%s</span>", buf);
+            }
+
+            m.appendReplacement(repl, Matcher.quoteReplacement(buf));
+        }
+        txt = m.appendTail(repl).toString();
+        // and display other clozes normally
+        return txt.replaceAll(String.format(Locale.US, CLOZE_REG, "\\d+"), "$2");
+    }
+
+    /**
+     * Marks all clozes within MathJax to prevent formatting them.
+     *
+     * Active Cloze deletions within MathJax should not be wrapped inside
+     * a Cloze <span>, as that would interfere with MathJax. This method finds
+     * all Cloze deletions number `ord` in `txt` which are inside MathJax inline
+     * or display formulas, and replaces their opening '{{c123' with a '{{C123'.
+     * The clozeText method interprets the upper-case C as "don't wrap this
+     * Cloze in a <span>".
+     */
+    public static @NonNull String removeFormattingFromMathjax(@NonNull String txt, @NonNull String ord) {
+        String creg = CLOZE_REG.replace("(?si)", "");
+        // Scan the string left to right.
+        // After a MathJax opening - \( or \[ - flip in_mathjax to True.
+        // After a MathJax closing - \) or \] - flip in_mathjax to False.
+        // When a Cloze pattern number `ord` is found and we are in MathJax,
+        // replace its '{{c' with '{{C'.
+        //
+        // TODO: Report mismatching opens/closes - e.g. '\(\]'
+        // TODO: Report errors in this method better than printing to stdout.
+        // flags in middle of expression deprecated
+        boolean in_mathjax = false;
+
+        // The following regex matches one of 3 things, noted below:
+        String regex = "(?si)" +
+                "(\\\\[(\\[])|" +  // group 1, MathJax opening
+                "(\\\\[])])|" +  // group 2, MathJax close
+                "(" +              // group 3, Cloze deletion number `ord`
+                String.format(Locale.US, creg, ord) +
+                ")";
+
+        Matcher m = Pattern.compile(regex).matcher(txt);
+
+        StringBuffer replacement = new StringBuffer();
+        while (m.find()) {
+            if (m.group(1) != null) {
+                if (in_mathjax) {
+                    Timber.d("MathJax opening found while already in MathJax");
+                }
+                in_mathjax = true;
+            } else if (m.group(2) != null) {
+                if (!in_mathjax) {
+                    Timber.d("MathJax close found while not in MathJax");
+                }
+                in_mathjax = false;
+            } else if (m.group(3) != null) {
+                if (in_mathjax) {
+                    // appendReplacement has an issue with backslashes, so...
+                    m.appendReplacement(
+                            replacement,
+                            Matcher.quoteReplacement(
+                                    m.group(0).replace(
+                                            "{{c" + ord + "::", "{{C" + ord + "::")));
+                    continue;
+                }
+            } else {
+                Timber.d("Unexpected: no expected capture group is present");
+            }
+            // appendReplacement has an issue with backslashes, so...
+            m.appendReplacement(replacement, Matcher.quoteReplacement(m.group(0)));
+        }
+        return m.appendTail(replacement).toString();
+    }
+
+}
+
+Alright, I'm trying to figure out if the given Android code has the performance issue where `String.trim().length() == 0` or `String.trim().isEmpty()` is used inefficiently.   First, I'll look through the code provided. The main class is `TemplateFilters`, which seems to handle various string manipulations for templates. I'll go through each method to see if there's any use of `trim()` followed by `length()` or `isEmpty()`.  Starting with the `apply_filters` method, it loops through filters and applies them to the text. It doesn't seem to use `trim()` in any way that's related to checking emptiness.  Next, the `apply_filter` method handles different filters like "text", "type", and others. It uses `TextUtils.isEmpty()` in a couple of places, which is efficient because it checks for null and empty strings without trimming. So that's good.  Looking at the `runHint` method, I see this line: `if (txt.trim().length() == 0) { return ""; }`. Oh, here it is! This is exactly the inefficient check mentioned. Instead of checking if the trimmed string is empty, it trims the string and then checks the length. This could be replaced with `txt.trim().isEmpty()`, which is more efficient because `isEmpty()` just checks if the length is zero without creating a new string.  Moving on to the `clozeText` method, it uses regex matching and doesn't have any `trim().length()` checks. The `removeFormattingFromMathjax` method also doesn't have such issues; it's dealing with regex replacements and MathJax handling.  So, the only place where the performance issue exists is in the `runHint` method. It uses `txt.trim().length() == 0`, which is inefficient. The fix would be to replace it with `txt.trim().isEmpty()`.   The code contains the performance issue where `String.trim().length() == 0` is used.   **Step-by-Step Explanation:**  1. **Identify the Issue:** The performance issue in question is using `String.trim().length() == 0` or `String.trim().isEmpty()`, which is inefficient because trimming creates a new string unnecessarily when only checking for emptiness.  2. **Analyze the Code:** The provided code is from the `TemplateFilters` class in an Android project. It includes methods for applying filters to text, handling cloze deletions, and formatting hints.  3. **Locate the Inefficient Code:**    - In the `runHint` method, there's a check: `if (txt.trim().length() == 0) { return ""; }`.    - This line trims the string and then checks if the length is zero, which is inefficient.  4. **Determine the Fix:** Replace `txt.trim().length() == 0` with `txt.trim().isEmpty()`, which is more efficient as it avoids creating a new string for the length check.  **Answer:** Exists

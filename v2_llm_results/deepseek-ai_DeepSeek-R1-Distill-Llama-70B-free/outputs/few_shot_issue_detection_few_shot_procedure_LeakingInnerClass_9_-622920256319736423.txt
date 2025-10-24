@@ -1,0 +1,306 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package org.getdisconnected.awhip;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.media.MediaPlayer;
+import android.os.AsyncTask;
+
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentManager;
+import androidx.fragment.app.FragmentPagerAdapter;
+import androidx.viewpager.widget.ViewPager;
+
+import android.os.Bundle;
+import android.util.Log;
+import android.view.View;
+
+import com.tbuonomo.viewpagerdotsindicator.DotsIndicator;
+import com.tbuonomo.viewpagerdotsindicator.WormDotsIndicator;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import at.h4x.awhip.R;
+
+public class HomeActivity extends AppCompatActivity {
+
+    private static final String PERSISTENT_STATE_CURRENT_FRAGMENT = "persistent_state_current_fragment";
+    private WhipsPagerAdapter pagerAdapter;
+
+    /**
+     * The {@link ViewPager} that will host the section contents.
+     */
+    private ViewPager viewPager;
+    private WhipDetector whipDetector;
+    private WhipSoundPlayer whipSoundPlayer;
+    private WormDotsIndicator dotsIndicator;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_home);
+
+        // Set up the ViewPager
+        pagerAdapter = new WhipsPagerAdapter(getSupportFragmentManager());
+        viewPager = (ViewPager) findViewById(R.id.container);
+        viewPager.setAdapter(pagerAdapter);
+        dotsIndicator = (WormDotsIndicator) findViewById(R.id.dots_indicator);
+        dotsIndicator.setViewPager(viewPager);
+
+        whipSoundPlayer = new WhipSoundPlayer(this);
+
+        findViewById(R.id.fab).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                WhipDetailsDialogFragment.newInstance(WhipDef.list[viewPager.getCurrentItem()]).show(getSupportFragmentManager(), "dialog");
+            }
+        });
+
+        whipDetector = new WhipDetector(this, new WhipDetector.Callback() {
+            @Override
+            public void whipNao() {
+                whipSoundPlayer.gogogo(viewPager.getCurrentItem());
+            }
+        });
+    }
+
+    @Override
+    protected void onStart() {
+        Log.v("###", "HomeActivity.onResume()");
+        super.onStart();
+        whipDetector.on();
+
+        // restore last viewed whip
+        new AsyncTask<Void, Void, Integer>(){
+            @Override
+            protected Integer doInBackground(Void... voids) {
+                SharedPreferences preferences = getSharedPreferences("my.prefs", MODE_PRIVATE);
+                return preferences.getInt("abc", 0);
+            }
+            @Override
+            protected void onPostExecute(Integer integer) {
+                if (integer < viewPager.getChildCount()) {
+                    viewPager.setCurrentItem(integer);
+                }
+            }
+        }.execute();
+
+        WaringPopUp.go(this);
+    }
+
+    @Override
+    protected void onStop() {
+        Log.v("###", "HomeActivity.onPause()");
+        super.onStop();
+        whipDetector.off();
+
+        // store last viewed whip
+        new AsyncTask<Integer, Void, Void>() {
+            @Override
+            protected Void doInBackground(Integer... integers) {
+                SharedPreferences p = getSharedPreferences("my.prefs", MODE_PRIVATE);
+                p.edit().putInt("abc", viewPager.getCurrentItem()).commit();
+                return null;
+            }
+        }.execute(viewPager.getCurrentItem());
+
+    }
+
+    private String getPreferencesPath() {
+        String x = getNoBackupFilesDir().getAbsolutePath() + File.separator + "home_activity_state";
+        Log.d("###", "path: " + x);
+        return x;
+    }
+
+    public void playWhipSound() {
+        whipSoundPlayer.gogogo(viewPager.getCurrentItem());
+    }
+
+    /**
+     * A {@link FragmentPagerAdapter} that returns a fragment corresponding to
+     * one of the sections/tabs/pages.
+     */
+    public class WhipsPagerAdapter extends FragmentPagerAdapter {
+
+        public WhipsPagerAdapter(FragmentManager fm) {
+            super(fm);
+        }
+
+        @Override
+        public Fragment getItem(int position) {
+            // getItem is called to instantiate the fragment for the given page.
+            // Return a PlaceholderFragment (defined as a static inner class below).
+
+            return WhipFragment.newInstance(WhipDef.list[position]);
+        }
+
+        @Override
+        public int getCount() {
+            return WhipDef.list.length;
+        }
+    }
+
+    static class WhipDetector implements SensorEventListener{
+
+        //private final Context context;
+        private final Callback callback;
+        private final SensorManager sensorManager;
+
+        public WhipDetector (Context context, final Callback callback) {
+            //this.context = context;
+            this.callback = callback;
+            this.sensorManager = (SensorManager) context.getSystemService(SENSOR_SERVICE);
+        }
+
+        public void on() {
+            sensorManager.registerListener(this, sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), SensorManager.SENSOR_DELAY_GAME);
+        }
+
+        public void off(){
+            sensorManager.unregisterListener(this);
+        }
+
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            //Log.d("###", String.format("sensor value %03.3f %03.3f %03.3f", event.values[0], event.values[1], event.values[2]));
+
+            float x = event.values[0];
+            float y = event.values[1];
+            float z = event.values[2];
+
+            double radius = Math.sqrt(x * x + y * y + z * z);
+            double lng = Math.acos(x / Math.sqrt(x * x + y * y)) * (y < 0 ? -1 : 1);
+            double lat = Math.acos(z / radius);
+
+            if (radius > 30) {
+                callback.whipNao();
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+
+        }
+
+        interface Callback {
+            void whipNao();
+        }
+    }
+
+    class WhipSoundPlayer {
+
+        public static final long COOL_DOWN = 500;
+
+        private final Context context;
+        private final List<MediaPlayer> mediaPlayers;
+        private long lastLash = 0;
+
+
+        public WhipSoundPlayer(Context context) {
+            //mediaPlayers = new MediaPlayer[]{MediaPlayer.create(HomeActivity.this, R.raw.jacksonml_whip_1),};
+            mediaPlayers = Collections.synchronizedList(new ArrayList<MediaPlayer>());
+            this.context = context.getApplicationContext();
+        }
+
+        public void gogogo(int position) {
+
+            if (lastLash + COOL_DOWN > System.currentTimeMillis()) {
+                return;
+            }
+            lastLash = System.currentTimeMillis();
+
+            if (position < 0 || position >= WhipDef.list.length) {
+                Log.e("###", "no whip sound for position " + position);
+                return;
+            }
+            Log.d("###", "play whip sound: " + position);
+
+            if (WhipDef.list[position].getAudioFileId() != 0) {
+                MediaPlayer mediaPlayer = MediaPlayer.create(context, WhipDef.list[position].getAudioFileId());
+                mediaPlayer.start();
+                mediaPlayers.add(mediaPlayer);
+            }
+
+            purgeExpiredPlayers();
+        }
+
+        private void purgeExpiredPlayers() {
+            synchronized (mediaPlayers) {
+                List<MediaPlayer> expiredPlayers = new ArrayList<>();
+                for (MediaPlayer mediaPlayer : mediaPlayers) {
+                    if (!mediaPlayer.isPlaying()) {
+                        expiredPlayers.add(mediaPlayer);
+                    }
+                }
+                for (MediaPlayer mediaPlayer : expiredPlayers) {
+                    mediaPlayer.release();
+                    mediaPlayers.remove(mediaPlayer);
+                }
+            }
+        }
+    }
+
+}
+
+Okay, so I'm trying to figure out if the provided Java code has a performance issue related to a leaking inner class, specifically a non-static inner class causing a memory leak. From what I remember, in Java, non-static inner classes hold a reference to their enclosing class. This can be problematic in Android because activities have a lifecycle, and if an inner class like an AsyncTask holds onto the activity, it can prevent the activity from being garbage collected, leading to memory leaks.  Looking at the code, I see that HomeActivity extends AppCompatActivity. Inside it, there are several inner classes: WhipsPagerAdapter, WhipDetector, and WhipSoundPlayer.   First, WhipsPagerAdapter is declared as a public inner class. Since it's not static, it holds a reference to HomeActivity. This could be a problem if the adapter is used beyond the activity's lifecycle. But in this case, it's used with a ViewPager, which is part of the activity's layout, so maybe it's not a major issue here.  Next, WhipDetector is a static class. Static inner classes don't hold a reference to the outer class, so that's good. It uses a Callback interface, which is also static, so no issues there.  Then there's WhipSoundPlayer, which is a non-static inner class. It holds a reference to the context, which is the HomeActivity. If WhipSoundPlayer is used in a way that outlives the activity, this could cause a memory leak. For example, if it's used in an AsyncTask or some background process that continues after the activity is destroyed.  Looking further, I see that in the onStart() method, there's an AsyncTask that reads from SharedPreferences. This task is defined as an anonymous inner class. Since it's non-static, it holds a reference to HomeActivity. If this task takes a long time, it could prevent the activity from being garbage collected, leading to a memory leak.  Similarly, in the onStop() method, there's another AsyncTask that writes to SharedPreferences. Again, this is a non-static inner class, so it holds a reference to the activity. If this task runs after the activity is stopped, it could cause a leak.  So, the main issues are the non-static inner classes WhipSoundPlayer and the anonymous AsyncTasks in onStart() and onStop(). These could potentially hold onto the activity, causing memory leaks.  To fix this, the WhipSoundPlayer should be made static or moved to its own file. For the AsyncTasks, they should be static inner classes and use a WeakReference to the activity to avoid holding a strong reference.  In the provided example, the fix involved making the inner class static and using a WeakReference to the outer class. Applying that here would involve modifying the WhipSoundPlayer and the AsyncTasks similarly.  So, yes, the performance issue of a leaking inner class exists in this code because of the non-static inner classes and anonymous AsyncTasks holding references to the activity.   The performance issue of a leaking inner class exists in the provided code. The non-static inner classes and anonymous AsyncTasks hold references to the outer activity, which can lead to memory leaks.   **Answer: Exists**

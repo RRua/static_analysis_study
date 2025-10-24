@@ -1,0 +1,249 @@
+
+    Given the following performance issue:
+    InefficientDataFormatAndParser
+    When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.NodeList;
+
+public class XmlParser {
+    public void parseXml(String filePath) {
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            DocumentBuilder builder = factory.newDocumentBuilder();
+            Document doc = builder.parse(filePath);
+            NodeList nodes = doc.getElementsByTagName("item"); 
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class XmlParser {
+    public void parseXml(String filePath) {
+        try {
+            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
+            XmlPullParser parser = factory.newPullParser();
+            parser.setInput(new FileReader(filePath));
+            
+            int eventType = parser.getEventType();
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                if (eventType == XmlPullParser.START_TAG && "item".equals(parser.getName())) {
+                    // Process item incrementally
+                }
+                eventType = parser.next();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*******************************************************************************
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ ******************************************************************************/
+package the8472.utils;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.transform.Source;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamSource;
+import javax.xml.validation.Schema;
+import javax.xml.validation.SchemaFactory;
+import javax.xml.validation.Validator;
+import javax.xml.xpath.XPathConstants;
+import javax.xml.xpath.XPathExpression;
+import javax.xml.xpath.XPathExpressionException;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import org.xml.sax.SAXException;
+
+
+
+public class ConfigReader {
+	
+	public static class ParseException extends RuntimeException {
+		public ParseException(Exception cause) {
+			super(cause);
+		}
+	};
+	
+	FilesystemNotifications notifications;
+	Path configFile;
+	Schema schema;
+	Supplier<InputStream> defaults;
+	Document current;
+	
+	public ConfigReader(Path toRead, Supplier<InputStream> defaults, Supplier<InputStream> schemaSource) {
+		configFile = toRead;
+		this.defaults = defaults;
+		
+		try {
+			buildSchema(schemaSource.get());
+		} catch (SAXException e1) {
+			throw new RuntimeException(e1);
+		}
+		
+		if(!Files.exists(configFile)) {
+			try {
+				Files.copy(defaults.get(), configFile);
+			} catch (IOException e) {
+				// TODO Auto-generated catch block
+				e.printStackTrace();
+			}
+		}
+			
+	}
+	
+	private void buildSchema(InputStream source) throws SAXException {
+		// create a SchemaFactory capable of understanding WXS schemas
+		SchemaFactory schemaFactory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+
+		// load a WXS schema, represented by a Schema instance
+		Source schemaFile = new StreamSource(source);
+		schema = schemaFactory.newSchema(schemaFile);
+	}
+	
+	List<Runnable> callbacks = new ArrayList<>();
+	
+	public void addChangeCallback(Runnable callback) {
+		callbacks.add(callback);
+	}
+	
+	public void registerFsNotifications(FilesystemNotifications notifier) {
+		notifications = notifier;
+		notifier.addRegistration(configFile, (path, kind) -> {
+			if(path.equals(configFile)) {
+				current = readFile(configFile);
+				callbacks.forEach(Runnable::run);
+			}
+		});
+		
+	}
+	
+	
+	private void write(Path source) {
+		/*
+		JSONObject obj = new JSONObject(toWrite);
+		try {
+			Files.write(configFile, obj.toJSONString().getBytes(StandardCharsets.UTF_8));
+		} catch (IOException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		*/
+	}
+	
+	public Document read() {
+		if(current == null)
+			readConfig();
+		return current;
+	}
+	
+	void readConfig() {
+		current = readFile(configFile);
+		
+	}
+	
+	public Optional<String> get(XPathExpression expr) {
+		Node result;
+		try {
+			result = (Node) expr.evaluate(current, XPathConstants.NODE);
+		} catch (XPathExpressionException e) {
+			throw new RuntimeException(e);
+		}
+		
+		if(result == null)
+			return Optional.empty();
+		
+		return Optional.of(result.getTextContent());
+	}
+	
+	public Optional<Boolean> getBoolean(String path) {
+		return get(XMLUtils.buildXPath(path)).map(str -> str.equals("true") || str.equals("1"));
+	}
+	
+	public Optional<Long> getLong(String path) {
+		return get(XMLUtils.buildXPath(path)).map(Long::valueOf);
+	}
+	
+	public Stream<String> getAll(XPathExpression path) {
+		
+
+		NodeList result;
+		try {
+			result = (NodeList) path.evaluate(current, XPathConstants.NODESET);
+		} catch (XPathExpressionException e) {
+			throw new RuntimeException(e);
+		}
+		
+		if(result == null)
+			return Stream.empty();
+		
+		
+		
+		return IntStream.range(0, result.getLength()).mapToObj(result::item).map(Node::getTextContent);
+	}
+	
+	
+	Document readFile(Path p) {
+		Document document = null;
+		try {
+			// parse an XML document into a DOM tree
+			DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+			factory.setNamespaceAware(true);
+			DocumentBuilder parser = factory.newDocumentBuilder();
+			document = parser.parse(p.toFile());
+
+
+
+			// create a Validator instance, which can be used to validate an instance document
+			Validator validator = schema.newValidator();
+
+			// validate the DOM tree
+
+			validator.validate(new DOMSource(document));
+		} catch (SAXException | IOException | ParserConfigurationException e) {
+			throw new ParseException(e);
+		}
+
+		return document;
+	}
+
+	
+
+}
+
+Alright, so I'm trying to figure out if the given Java code has the InefficientDataFormatAndParser performance issue. From what I understand, this issue occurs when the code uses a TreeParser, which is slower, instead of a more efficient StreamParser.   Looking at the code, I see that the ConfigReader class uses several XML parsing classes. Specifically, in the readFile method, it uses DocumentBuilderFactory to create a DocumentBuilder, which then parses the XML file into a Document object. This Document object is part of the DOM (Document Object Model) parsing, which is a type of tree-based parsing.   Tree-based parsers like DocumentBuilder are known to be less efficient because they load the entire XML document into memory, creating a tree structure. This can be slow, especially for large files, since it requires more memory and processing power to handle the entire document at once.  On the other hand, StreamParser, which is part of the StAX (Streaming API for XML) API, processes the XML in a streaming fashion. It doesn't load the entire document into memory but instead parses it incrementally, which is more efficient in terms of both speed and memory usage.  In the provided code, the use of DocumentBuilder and the resulting Document object indicates that the code is using a tree-based approach. There's no sign of using XmlPullParser or any other stream-based parser. Therefore, this code is likely suffering from the InefficientDataFormatAndParser issue because it's using a less efficient parsing method.  Additionally, the code imports classes like org.w3c.dom.Document and org.w3c.dom.NodeList, which are part of the DOM API, further confirming that it's using tree-based parsing. There's no mention or use of stream-based parsing classes like javax.xml.stream.XMLStreamReader or javax.xml.stream.XMLInputFactory, which would be indicative of a more efficient approach.  So, putting it all together, the code does use the inefficient TreeParser approach and should be replaced with a StreamParser to improve performance.   The code provided uses the DocumentBuilderFactory and DocumentBuilder to parse XML files, which are part of the DOM parsing approach. This method is less efficient as it loads the entire XML document into memory, creating a tree structure. To improve performance, it's recommended to switch to a streaming parser like XmlPullParser, which processes the XML incrementally without loading the entire document into memory.  Exists

@@ -1,0 +1,248 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.sdex.activityrunner.intent;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.v7.widget.RecyclerView;
+import android.view.Menu;
+import android.widget.TextView;
+import com.sdex.activityrunner.R;
+import com.sdex.activityrunner.db.ActivityModel;
+import com.sdex.activityrunner.intent.dialog.MultiSelectionDialog;
+import com.sdex.activityrunner.intent.dialog.SingleSelectionDialog;
+import com.sdex.activityrunner.intent.dialog.ValueInputDialog;
+import com.sdex.activityrunner.intent.dialog.source.ActionSource;
+import com.sdex.activityrunner.intent.dialog.source.CategoriesSource;
+import com.sdex.activityrunner.intent.dialog.source.FlagsSource;
+import com.sdex.activityrunner.intent.dialog.source.MimeTypeSource;
+import com.sdex.activityrunner.intent.dialog.source.SelectionDialogSource;
+import com.sdex.activityrunner.util.IntentUtils;
+import com.sdex.commons.BaseActivity;
+import java.util.ArrayList;
+
+public class LaunchParamsActivity extends BaseActivity
+  implements ValueInputDialog.OnValueInputDialogCallback,
+  SingleSelectionDialog.OnItemSelectedCallback,
+  MultiSelectionDialog.OnItemsSelectedCallback {
+
+  private static final String ARG_ACTIVITY_MODEL = "arg_activity_model";
+
+  private final LaunchParams launchParams = new LaunchParams();
+
+  private TextView packageNameView;
+  private TextView classNameView;
+  private TextView dataView;
+  private TextView actionView;
+  private TextView mimeTypeView;
+  private LaunchParamsListAdapter categoriesAdapter;
+  private LaunchParamsListAdapter flagsAdapter;
+
+  public static void start(Context context, ActivityModel activityModel) {
+    Intent starter = new Intent(context, LaunchParamsActivity.class);
+    starter.putExtra(ARG_ACTIVITY_MODEL, activityModel);
+    context.startActivity(starter);
+  }
+
+  @Override
+  protected int getLayout() {
+    return R.layout.activity_launch_params;
+  }
+
+  @Override
+  protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    enableBackButton();
+    final ActivityModel activityModel = (ActivityModel)
+      getIntent().getSerializableExtra(ARG_ACTIVITY_MODEL);
+    if (activityModel != null) {
+      setTitle(activityModel.getName());
+      launchParams.setPackageName(activityModel.getPackageName());
+      launchParams.setClassName(activityModel.getClassName());
+    }
+
+    packageNameView = findViewById(R.id.package_name);
+    classNameView = findViewById(R.id.class_name);
+    dataView = findViewById(R.id.data);
+    actionView = findViewById(R.id.action);
+    mimeTypeView = findViewById(R.id.mime_type);
+
+    RecyclerView listCategoriesView = findViewById(R.id.list_categories);
+    configureRecyclerView(listCategoriesView);
+    RecyclerView listFlagsView = findViewById(R.id.list_flags);
+    configureRecyclerView(listFlagsView);
+    categoriesAdapter = new LaunchParamsListAdapter();
+    categoriesAdapter.setHasStableIds(true);
+    listCategoriesView.setAdapter(categoriesAdapter);
+    flagsAdapter = new LaunchParamsListAdapter();
+    flagsAdapter.setHasStableIds(true);
+    listFlagsView.setAdapter(flagsAdapter);
+
+    bindInputValueDialog(R.id.container_package_name,
+      R.string.launch_param_package_name, launchParams.getPackageName());
+    bindInputValueDialog(R.id.container_class_name,
+      R.string.launch_param_class_name, launchParams.getClassName());
+    bindInputValueDialog(R.id.container_data,
+      R.string.launch_param_data, launchParams.getData());
+    bindSingleSelectionDialog(R.id.container_action, R.string.launch_param_action,
+      new ActionSource());
+    bindSingleSelectionDialog(R.id.container_mime_type, R.string.launch_param_mime_type,
+      new MimeTypeSource());
+    bindMultiSelectionDialog(R.id.categories_click_interceptor, R.string.launch_param_categories,
+      new CategoriesSource());
+    bindMultiSelectionDialog(R.id.flags_click_interceptor, R.string.launch_param_flags,
+      new FlagsSource());
+
+    findViewById(R.id.launch).setOnClickListener(v -> {
+      LaunchParamsIntentConverter converter = new LaunchParamsIntentConverter(launchParams);
+      final Intent intent = converter.convert();
+      IntentUtils.launchActivity(LaunchParamsActivity.this, intent);
+    });
+
+    showLaunchParams();
+  }
+
+  @Override
+  public boolean onCreateOptionsMenu(Menu menu) {
+    return true;
+  }
+
+  @Override
+  public void onValueSet(int type, String value) {
+    switch (type) {
+      case R.string.launch_param_package_name:
+        launchParams.setPackageName(value);
+        break;
+      case R.string.launch_param_class_name:
+        launchParams.setClassName(value);
+        break;
+      case R.string.launch_param_data:
+        launchParams.setData(value);
+        break;
+    }
+    showLaunchParams();
+  }
+
+  @Override
+  public void onItemSelected(int type, int position) {
+    switch (type) {
+      case R.string.launch_param_action:
+        launchParams.setAction(position);
+        break;
+      case R.string.launch_param_mime_type:
+        launchParams.setMimeType(position);
+        break;
+    }
+    showLaunchParams();
+  }
+
+  @Override
+  public void onItemsSelected(int type, ArrayList<Integer> positions) {
+    switch (type) {
+      case R.string.launch_param_categories:
+        launchParams.setCategories(positions);
+        break;
+      case R.string.launch_param_flags:
+        launchParams.setFlags(positions);
+        break;
+    }
+    showLaunchParams();
+  }
+
+  private void configureRecyclerView(RecyclerView recyclerView) {
+    recyclerView.setNestedScrollingEnabled(false);
+    recyclerView.setHasFixedSize(true);
+  }
+
+  private void bindInputValueDialog(int viewId, int type, String initialValue) {
+    findViewById(viewId).setOnClickListener(v -> {
+      ValueInputDialog dialog = ValueInputDialog.newInstance(type, initialValue);
+      dialog.show(getSupportFragmentManager(), ValueInputDialog.TAG);
+    });
+  }
+
+  private void bindSingleSelectionDialog(int viewId, int type, SelectionDialogSource source) {
+    findViewById(viewId).setOnClickListener(v -> {
+      int initialPosition = getSingleSelectionInitialPosition(type);
+      SingleSelectionDialog dialog =
+        SingleSelectionDialog.newInstance(type, source, initialPosition);
+      dialog.show(getSupportFragmentManager(), SingleSelectionDialog.TAG);
+    });
+  }
+
+  private void bindMultiSelectionDialog(int viewId, int type, SelectionDialogSource source) {
+    findViewById(viewId).setOnClickListener(v -> {
+      ArrayList<Integer> initialPositions = getMultiSelectionInitialPositions(type);
+      MultiSelectionDialog dialog =
+        MultiSelectionDialog.newInstance(type, source, initialPositions);
+      dialog.show(getSupportFragmentManager(), MultiSelectionDialog.TAG);
+    });
+  }
+
+  private int getSingleSelectionInitialPosition(int type) {
+    switch (type) {
+      case R.string.launch_param_action:
+        return launchParams.getAction();
+      case R.string.launch_param_mime_type:
+        return launchParams.getMimeType();
+      default:
+        throw new IllegalStateException("Unknown type " + type);
+    }
+  }
+
+  private ArrayList<Integer> getMultiSelectionInitialPositions(int type) {
+    switch (type) {
+      case R.string.launch_param_categories:
+        return launchParams.getCategories();
+      case R.string.launch_param_flags:
+        return launchParams.getFlags();
+      default:
+        throw new IllegalStateException("Unknown type " + type);
+    }
+  }
+
+  private void showLaunchParams() {
+    packageNameView.setText(launchParams.getPackageName());
+    classNameView.setText(launchParams.getClassName());
+    dataView.setText(launchParams.getData());
+    actionView.setText(launchParams.getActionValue());
+    mimeTypeView.setText(launchParams.getMimeTypeValue());
+    categoriesAdapter.setItems(launchParams.getCategoriesValues());
+    flagsAdapter.setItems(launchParams.getFlagsValues());
+  }
+}
+
+
+    Identify any of these issues:
+    ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string; just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+BigIntegerInstantiation: 
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+No issues detected

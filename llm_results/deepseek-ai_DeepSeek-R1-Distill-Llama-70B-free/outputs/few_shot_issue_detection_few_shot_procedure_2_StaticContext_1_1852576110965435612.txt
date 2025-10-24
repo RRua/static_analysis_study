@@ -1,0 +1,127 @@
+
+    Given the following performance issue:
+    StaticContext
+    In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public static Context sContext = MainActivity.this;
+
+
+
+Expected fix:
+
+
+
+public static WeakReference<Context> activity;
+
+
+Example 2:
+public static Context sContext = fragment.this;
+
+
+
+Expected fix:
+
+
+public static WeakReference<Context> fragment;
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.lubenard.oring_reminder;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.util.Log;
+import android.widget.RemoteViews;
+
+import androidx.preference.PreferenceManager;
+
+import com.lubenard.oring_reminder.custom_components.RingModel;
+import com.lubenard.oring_reminder.ui.MainFragment;
+import com.lubenard.oring_reminder.utils.Utils;
+
+import java.util.Calendar;
+import java.util.Date;
+import java.util.concurrent.TimeUnit;
+
+public class CurrentSessionWidgetProvider extends AppWidgetProvider {
+
+    private static SharedPreferences sharedPreferences;
+    private static DbManager dbManager;
+    private static RemoteViews remoteViews;
+    private static Context context;
+    private AppWidgetManager appWidgetManager;
+
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        final int N = appWidgetIds.length;
+
+        this.context = context;
+        this.appWidgetManager = appWidgetManager;
+        dbManager = new DbManager(context);
+
+        // Perform this loop procedure for each App Widget that belongs to this provider
+        for (int i = 0; i < N; i++) {
+            int appWidgetId = appWidgetIds[i];
+
+            // Create an Intent to launch ExampleActivity
+            //Intent intent = new Intent(context, MainFragment.class);
+            //PendingIntent pendingIntent = PendingIntent.getActivity(context, 0, intent, 0);
+
+            // Get the layout for the App Widget and attach an on-click listener
+            // to the button
+            remoteViews = new RemoteViews(context.getPackageName(), R.layout.widget_layout);
+
+            sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
+
+            RingModel lastEntry = dbManager.getLastRunningEntry();
+
+            if (lastEntry != null) {
+                long wornFor = Utils.getDateDiff(lastEntry.getDatePut(), Utils.getdateFormatted(new Date()), TimeUnit.MINUTES);
+
+                Calendar calendar = Calendar.getInstance();
+                calendar.setTime(Utils.getdateParsed(lastEntry.getDatePut()));
+                calendar.add(Calendar.HOUR_OF_DAY, Integer.parseInt(sharedPreferences.getString("myring_wearing_time", "15")));
+
+                int texteRessourceWhenGetItOff;
+
+                long timeBeforeRemove = Utils.getDateDiff(Utils.getdateFormatted(new Date()), Utils.getdateFormatted(calendar.getTime()), TimeUnit.MINUTES);
+
+                if (timeBeforeRemove >= 0)
+                    texteRessourceWhenGetItOff = R.string.in_about_entry_details;
+                else {
+                    texteRessourceWhenGetItOff = R.string.when_get_it_off_negative;
+                    timeBeforeRemove *= -1;
+                }
+
+                remoteViews.setTextViewText(R.id.widget_date_from, lastEntry.getDatePut());
+                remoteViews.setTextViewText(R.id.widget_worn_for, String.format("%dh%02dm", wornFor / 60, wornFor % 60));
+                remoteViews.setTextViewText(R.id.widget_time_remaining, String.format(context.getString(texteRessourceWhenGetItOff), timeBeforeRemove / 60, timeBeforeRemove % 60));
+            } else {
+                remoteViews.setTextViewText(R.id.widget_date_from, context.getString(R.string.no_running_session));
+                remoteViews.setTextViewText(R.id.widget_worn_for, context.getString(R.string.no_running_session));
+                remoteViews.setTextViewText(R.id.widget_time_remaining, context.getString(R.string.no_running_session));
+            }
+            // Update the widget view.
+            appWidgetManager.updateAppWidget(appWidgetId, remoteViews);
+        }
+    }
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        super.onReceive(context, intent);
+        Log.d("Widget", "Widget receives OnRecieve command to update");
+
+        AppWidgetManager appWidgetManager = AppWidgetManager.getInstance(context);
+        ComponentName thisAppWidget = new ComponentName(context.getPackageName(), CurrentSessionWidgetProvider.class.getName());
+        int[] appWidgetIds = appWidgetManager.getAppWidgetIds(thisAppWidget);
+
+        onUpdate(context, appWidgetManager, appWidgetIds);
+    }
+}
+
+Okay, so I'm trying to figure out if there's a memory leak in this Android code. The issue mentioned is about declaring a static Context field, which can cause a memory leak because the garbage collector can't collect it. Let me look at the code provided.  First, I see that the class is CurrentSessionWidgetProvider, which extends AppWidgetProvider. Inside, there are several static fields: sharedPreferences, dbManager, remoteViews, and context. Oh, wait, the context is declared as static. That's a red flag because static fields can hold onto objects even when they're no longer needed, especially in Android where Contexts can be tied to Activities or Fragments that might be destroyed.  Looking at the onUpdate method, it assigns the provided context to this.context. Since context is static, it means that every time onUpdate is called, it's storing a reference to that Context. If this Context is an Activity or Fragment context, it could prevent those components from being garbage collected, leading to a memory leak.  Also, the onReceive method calls onUpdate again, which further assigns the context to the static field. This could happen multiple times, each time potentially holding onto a new Context without releasing the old one.  I should check if the static context is necessary. In this case, the context is used within the loop in onUpdate, but since it's a static field, it's not tied to the lifecycle of any specific component. However, in Android, especially with widgets, the context provided is usually the application context, which is safe to hold onto because it exists for the lifetime of the application. But if it's an activity context, that's a problem.  Wait, in the onUpdate method, the context passed is from the widget, which is likely the application context. So maybe it's not a memory leak in this specific case. But the problem arises if the context is an activity's context, which isn't the case here. So perhaps the static context here isn't causing a leak because it's the application context.  But the initial examples provided in the problem showed that static Context fields are problematic. So maybe the presence of a static Context field, regardless of what it holds, is considered a potential issue. Therefore, the code does have the performance issue because it declares a static Context field, even if in this specific scenario it's not leaking memory.  So, the answer is that the issue exists because there's a static Context field declared.   The code contains a static Context field, which can potentially lead to a memory leak. Even though the context provided is likely the application context, the presence of a static Context field is considered a performance issue as per the given examples.  Answer: Exists

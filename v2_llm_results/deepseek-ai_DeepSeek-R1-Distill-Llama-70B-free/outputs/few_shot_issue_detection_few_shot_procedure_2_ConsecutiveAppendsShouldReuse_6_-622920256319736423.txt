@@ -1,0 +1,155 @@
+
+    Given the following performance issue:
+    ConsecutiveAppendsShouldReuse
+    Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+String foo = " ";
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello");
+buf.append(foo);
+buf.append("World");
+
+
+
+Expected fix:
+
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello").append(foo).append("World");
+
+Example 2:
+String foo = " ";
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello"); 
+buf.append(foo);
+buf.append("World");
+
+
+
+Expected fix:
+
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello").append(foo).append("World");
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package androdns.android.leetdreams.ch.androdns;
+import android.util.Log;
+
+import org.xbill.DNS.DNSKEYRecord;
+import org.xbill.DNS.DNSSEC;
+import org.xbill.DNS.RRSIGRecord;
+import org.xbill.DNS.RRset;
+import org.xbill.DNS.Name;
+import org.xbill.DNS.Record;
+import org.xbill.DNS.Type;
+
+import java.util.HashSet;
+import java.util.Hashtable;
+import java.util.Iterator;
+
+public class DNSSECVerifier {
+    private Hashtable<String,DNSKEYRecord> knownDNSKeys = new Hashtable<String,DNSKEYRecord>();
+    private static final String TAG="DNSSECVerifier";
+
+    public void verifySignature(RRset rrset, RRSIGRecord rrsig) throws DNSSEC.DNSSECException,DNSKEYUnavailableException {
+        Name ownerName = rrsig.getSigner();
+        int keyTag = rrsig.getFootprint();
+
+        DNSKEYRecord dnskey=getDNSKEY(ownerName,keyTag);
+        if(dnskey==null){
+            Log.d(TAG,"missing DNSKEY "+hskey(ownerName.toString(),keyTag));
+            throw new DNSKEYUnavailableException("DNSKEY "+ownerName+"/"+keyTag+" not available");
+        }
+
+        DNSSEC.verify(rrset, rrsig, dnskey);
+
+    }
+
+    private String hskey(DNSKEYRecord dnskey){
+        return hskey(dnskey.getName().toString(),dnskey.getFootprint());
+    }
+    private String hskey(String ownerName, int keyTag){
+        return ownerName.toLowerCase()+"-"+keyTag;
+    }
+
+    public DNSKEYRecord getDNSKEY(Name ownerName, int keyTag){
+
+        String hsKey = hskey(ownerName.toString(),keyTag);
+        if (!knownDNSKeys.containsKey(hsKey)){
+            return null;
+        }
+        return knownDNSKeys.get(hsKey);
+
+    }
+
+    public void addDNSKEY(DNSKEYRecord dnskey){
+        knownDNSKeys.put(hskey(dnskey),dnskey);
+        Log.d(TAG,"learned DNSKEY  "+hskey(dnskey));
+    }
+
+    public String verificationStatusString(RRset[] rrsets){
+        StringBuffer buf = new StringBuffer();
+        for(RRset rrset:rrsets) {
+            Iterator<RRSIGRecord> sigs = rrset.sigs();
+
+            while (sigs.hasNext()) {
+                RRSIGRecord rrsig = sigs.next();
+                int keyID = rrsig.getFootprint();
+                buf.append(keyID);
+                buf.append("/");
+                buf.append(rrsig.getSigner().toString());
+                buf.append(":");
+                buf.append(Type.string(rrset.getType()));
+
+                buf.append("=");
+                try {
+                    this.verifySignature(rrset, rrsig);
+                    buf.append("verified");
+                } catch (DNSKEYUnavailableException dku) {
+                    buf.append("have to learn DNSKEY");
+                } catch (DNSSEC.DNSSECException dse) {
+                    if (dse instanceof DNSSEC.SignatureExpiredException) {
+                        buf.append("expired");
+                    } else if (dse instanceof DNSSEC.SignatureNotYetValidException) {
+                        buf.append("not yet valid");
+                    } else if (dse instanceof DNSSEC.UnsupportedAlgorithmException) {
+                        buf.append("unsupported alg");
+                    } else {
+                        buf.append(dse.getMessage());
+                    }
+                }
+                buf.append("\n");
+            }
+        }
+        String validationStatus = buf.toString();
+        Log.d(TAG,"Validation status: "+validationStatus);
+        return validationStatus;
+    }
+
+    public void learnDNSSECKeysFromRRSETs(RRset[] rrsets){
+        Iterator it;
+        int i;
+
+        for (i = 0; i < rrsets.length; i++) {
+            RRset rrset = rrsets[i];
+            if (rrset.getType()!=Type.DNSKEY){
+                continue;
+            }
+            it = rrset.rrs();
+
+            while (it.hasNext()) {
+                DNSKEYRecord r = (DNSKEYRecord) it.next();
+                addDNSKEY(r);
+            }
+
+
+        }
+
+    }
+}
+
+Okay, so I'm trying to figure out if the given Java code has the performance issue called ConsecutiveAppendsShouldReuse. From what I understand, this issue happens when you make multiple calls to the append method of a StringBuffer or StringBuilder object without chaining them. Instead of using separate append calls, you should chain them together to improve performance by reducing bytecode and overhead.  Looking at the code provided, I need to check if there are any instances where consecutive append calls are made on a StringBuffer or StringBuilder without chaining. The code in question is the verificationStatusString method in the DNSSECVerifier class.  In the verificationStatusString method, there's a StringBuffer called buf. Inside a loop, there are several buf.append() calls. Let me go through them one by one.  First, buf.append(keyID); then buf.append("/"); then buf.append(rrsig.getSigner().toString()); then buf.append(":"); then buf.append(Type.string(rrset.getType())); then buf.append("="); and finally, inside the try block, buf.append("verified") or other strings depending on exceptions.  Each of these append calls is separate, not chained. For example, it's written as:  buf.append(keyID); buf.append("/"); buf.append(rrsig.getSigner().toString());  Instead of:  buf.append(keyID).append("/").append(rrsig.getSigner().toString());  Since each append returns the same StringBuffer instance, chaining them would make the code more efficient. The current code makes multiple separate method calls, which could lead to more bytecode and potential overhead.  I don't see any other instances of StringBuffer or StringBuilder in the provided code, so the issue is isolated to this method. Therefore, the performance issue ConsecutiveAppendsShouldReuse does exist in this code.   The code contains multiple consecutive calls to `StringBuffer.append()` without chaining, which can lead to performance issues. Chaining these calls would optimize the code.  Exists

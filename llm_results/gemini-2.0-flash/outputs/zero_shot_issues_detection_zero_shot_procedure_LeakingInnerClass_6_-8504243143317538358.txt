@@ -1,0 +1,134 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package at.flausch_productions.amsprung;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.support.annotation.NonNull;
+import android.support.v7.widget.RecyclerView;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.room.AppDatabase;
+import at.flausch_productions.amsprung.persistance.room.model.Stop;
+import at.flausch_productions.amsprung.wienerlinienapi.LineBadgeHelper;
+
+class SearchResultsAdapter extends RecyclerView.Adapter<SearchResultsAdapter.ViewHolder> {
+
+    private final AppDatabase db;
+    private volatile List<Stop> stops;
+    private final SearchResultClickListener listener;
+
+    public SearchResultsAdapter(Context applicationContext, SearchResultClickListener listener) {
+        db = AppDatabase.via(applicationContext);
+        stops = Arrays.asList();
+        this.listener = listener;
+    }
+
+    public void updateQuery(final String query) {
+        new AsyncTask<Void, Void, Void>() {
+            @Override
+            protected Void doInBackground(Void... voids) {
+
+                if (query == null) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                        return null;
+                    }
+                }
+
+                if (query.length() >= 3) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = db.stopDao().findByName("%" + query + "%");
+                    }
+                } else {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                    }
+                }
+                return null;
+            }
+
+            @Override
+            protected void onPostExecute(Void aVoid) {
+                notifyDataSetChanged();
+                super.onPostExecute(aVoid);
+            }
+        }.execute();
+    }
+
+    @NonNull
+    @Override
+    public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        View view = LayoutInflater.from(parent.getContext())
+                .inflate(R.layout.item_stop, parent, false);
+        return new ViewHolder(view);
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
+        synchronized (SearchResultsAdapter.this) {
+            if (position < stops.size()) {
+                Stop stop = stops.get(position);
+
+                holder.stopName.setText(stop.getName());
+                holder.communeName.setText(stop.getCommuneName());
+                LineBadgeHelper.lineBadgesForStop(stop.getId(), holder.lines);
+
+                final int stopId = stop.getId();
+                holder.clicky.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onClicked(stopId);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    @Override
+    public int getItemCount() {
+        synchronized (SearchResultsAdapter.this) {
+            return stops.size();
+        }
+    }
+
+    public static class ViewHolder extends RecyclerView.ViewHolder {
+
+        View clicky;
+        TextView stopName;
+        TextView communeName;
+        TextView distance;
+        LinearLayout lines;
+
+        public ViewHolder(View itemView) {
+            super(itemView);
+            clicky = itemView.findViewById(R.id.item);
+            stopName = (TextView) itemView.findViewById(R.id.stopName);
+            communeName = (TextView) itemView.findViewById(R.id.stopCommune);
+            distance = (TextView) itemView.findViewById(R.id.distance);
+            lines = (LinearLayout) itemView.findViewById(R.id.lines);
+        }
+    }
+
+    interface SearchResultClickListener {
+        void onClicked(int stopId);
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+- Synchronizing the entire `updateQuery` method, `onBindViewHolder`, and `getItemCount` on `SearchResultsAdapter.this` is likely unnecessary and introduces contention, hindering performance. Synchronizing is generally expensive, and unless there's a clear and specific reason why these operations need to be mutually exclusive with each other, it's best to avoid it. Double check if synchronization is needed in the first place.
+- The `updateQuery` method uses an `AsyncTask`. While `AsyncTask` is simple, it's easy to misuse and can lead to memory leaks or concurrency problems, especially with long-running operations. Consider using `Executor` or `Coroutine` for more robust background task management and cancellation.
+- The database query `db.stopDao().findByName("%" + query + "%")` uses `LIKE` with leading wildcards (`%`). This can significantly slow down database performance because it prevents the database from using indexes effectively. Consider if full-text search or other indexing strategies could improve search speed.
+- Creating a new `Arrays.asList()` every time the query is null or less than 3 characters. The overhead might be small, but creating objects repeatedly can be inefficient. Consider reusing a static empty list.
+- The `LineBadgeHelper.lineBadgesForStop` method call inside `onBindViewHolder` might be performing I/O or complex calculations on the UI thread, which can cause frame drops and jank. If this method is slow, it should be moved to a background thread and its result cached or handled with an `AsyncTask`.

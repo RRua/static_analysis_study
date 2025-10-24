@@ -1,0 +1,104 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package ch.bubendorf.locusaddon.gsakdatabase.receiver;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.util.Log;
+import android.widget.Toast;
+
+import ch.bubendorf.locusaddon.gsakdatabase.util.GeocacheAsyncTask;
+import ch.bubendorf.locusaddon.gsakdatabase.util.GsakReader;
+import ch.bubendorf.locusaddon.gsakdatabase.util.Pair;
+
+import java.util.List;
+
+import locus.api.android.ActionDisplayPoints;
+import locus.api.objects.extra.Location;
+
+/**
+ * PointLoader
+ *
+ * @author Radim -kuratkoo- Vaculik <kuratkoo@gmail.com>
+ */
+public class PointLoader {
+
+    private static final String TAG = "PointLoader";
+    private static PointLoader instance;
+
+    private Context context;
+    private MapLoadAsyncTask mapLoadAsyncTask;
+
+    public static PointLoader getInstance() {
+        if (instance == null) {
+            instance = new PointLoader();
+        }
+        return instance;
+    }
+
+    private PointLoader() {
+    }
+
+    public void setContext(final Context context) {
+        this.context = context;
+    }
+
+    public void run(final Location center, final Location topLeft, final Location bottomRight) {
+//        Log.d(TAG, "run(" + center + ")");
+        if (mapLoadAsyncTask != null && mapLoadAsyncTask.getStatus() != AsyncTask.Status.FINISHED) {
+            mapLoadAsyncTask.cancel(true);
+        }
+        mapLoadAsyncTask = new MapLoadAsyncTask();
+        mapLoadAsyncTask.execute(center, topLeft, bottomRight);
+    }
+
+    private class MapLoadAsyncTask extends GeocacheAsyncTask {
+
+        @Override
+        protected void onPreExecute() {
+            super.onPreExecute();
+            openDatabases(context);
+        }
+
+        @Override
+        protected Exception doInBackground(final Location... locations) {
+            try {
+                if (isCancelled()) {
+                    return null;
+                }
+
+                final List<Pair> gcCodes = GsakReader.readGCCodes(PointLoader.this.context, this,
+                        db, db2, db3, locations[0], locations[1], locations[2]);
+                packPoints = GsakReader.readGeocaches(this, gcCodes);
+                return null;
+            } catch (final Exception e) {
+                return e;
+            }
+        }
+
+        @Override
+        protected void onPostExecute(final Exception exception) {
+            super.onPostExecute(exception);
+            closeDatabases();
+
+            if (exception != null) {
+//                Log.w(TAG, exception);
+                Toast.makeText(context, "Error: " + exception.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            try {
+                ActionDisplayPoints.INSTANCE.sendPackSilent(PointLoader.this.context, packPoints, false);
+            } catch (final Exception e) {
+                Toast.makeText(PointLoader.this.context, "Error: " + e.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+*   **Main Thread Blocking (I/O):** `openDatabases()` is called on the UI thread in `onPreExecute`, which can cause ANRs if the operation is blocking or takes significant time. `closeDatabases()` in `onPostExecute` also runs on the UI thread and could potentially cause blocking.
+*   **Context Memory Leak:** The `PointLoader` singleton holds a reference to an `android.content.Context`. If an Activity context is passed to `setContext()` and the Activity is destroyed, the singleton instance holding its reference can prevent the Activity from being garbage collected, leading to a memory leak.
+*   **AsyncTask Deprecation and Cancellation:** `AsyncTask` is deprecated and should be replaced with more modern alternatives like `ExecutorService`, Kotlin Coroutines, or RxJava. Furthermore, the current cancellation logic `mapLoadAsyncTask.cancel(true)` might not immediately stop the `GsakReader` operations within `doInBackground` if those operations don't frequently check `isCancelled()`, potentially leading to wasted work on cancelled tasks.

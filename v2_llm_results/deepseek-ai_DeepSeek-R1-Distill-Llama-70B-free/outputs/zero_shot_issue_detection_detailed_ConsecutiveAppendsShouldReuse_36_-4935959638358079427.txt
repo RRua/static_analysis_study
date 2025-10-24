@@ -1,0 +1,279 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.mendhak.gpslogger.loggers.opengts;
+
+import com.mendhak.gpslogger.common.Maths;
+import com.mendhak.gpslogger.common.SerializableLocation;
+import com.mendhak.gpslogger.common.Strings;
+import com.mendhak.gpslogger.common.events.UploadEvents;
+import com.mendhak.gpslogger.common.slf4j.Logs;
+import com.path.android.jobqueue.Job;
+import com.path.android.jobqueue.Params;
+import de.greenrobot.event.EventBus;
+import org.slf4j.Logger;
+
+import java.net.*;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+public class OpenGTSJob extends Job {
+
+    String server;
+    int port ;
+    String accountName ;
+    String path ;
+    String deviceId ;
+    String communication;
+    SerializableLocation[] locations;
+    private static final Logger LOG = Logs.of(OpenGTSJob.class);
+
+    public OpenGTSJob(String server, int port, String accountName, String path, String deviceId, String communication, SerializableLocation[] locations){
+        super(new Params(1).requireNetwork().persist());
+
+        this.server = server;
+        this.port = port;
+        this.accountName = accountName;
+        this.path = path;
+        this.deviceId = deviceId;
+        this.communication = communication;
+        this.locations = locations;
+    }
+
+    @Override
+    public void onAdded() {
+
+    }
+
+    @Override
+    public void onRun() throws Throwable {
+
+        LOG.debug("Running OpenGTS Job");
+
+        if(communication.equalsIgnoreCase("UDP")){
+            sendRAW(deviceId, accountName, locations);
+        }
+        else{
+            sendHTTP(deviceId, accountName, locations);
+        }
+
+        EventBus.getDefault().post(new UploadEvents.OpenGTS().succeeded());
+    }
+
+    @Override
+    protected void onCancel() {
+
+    }
+
+    @Override
+    protected boolean shouldReRunOnThrowable(Throwable throwable) {
+        LOG.error("Could not send to OpenGTS", throwable);
+        EventBus.getDefault().post(new UploadEvents.OpenGTS().failed("Could not send to OpenGTS", throwable));
+        return false;
+    }
+
+
+
+    /**
+     * Send locations sing HTTP GET request to the server
+     * <p/>
+     * See <a href="http://opengts.sourceforge.net/OpenGTS_Config.pdf">OpenGTS_Config.pdf</a>
+     * section 9.1.2 Default "gprmc" Configuration
+     *
+     * @param id        id of the device
+     * @param locations locations
+     */
+
+    public void sendHTTP(String id, String accountName, SerializableLocation[] locations) throws Exception {
+
+        for (SerializableLocation loc : locations) {
+
+            URL url = getUrl(id, accountName, loc);
+
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(30000);
+
+            Scanner s;
+            if(conn.getResponseCode() != 200){
+                s = new Scanner(conn.getErrorStream());
+                LOG.error("Status code: " + String.valueOf(conn.getResponseCode()));
+                if(s.hasNext()){
+                    LOG.error(s.useDelimiter("\\A").next());
+                }
+            } else {
+                LOG.debug("Status code: " + String.valueOf(conn.getResponseCode()));
+            }
+
+        }
+
+    }
+
+    URL getUrl(String id, String accountName, SerializableLocation loc) throws Exception {
+        List<AbstractMap.SimpleEntry<String,String>> qparams = new ArrayList<>();
+        qparams.add(new AbstractMap.SimpleEntry<>("id", id));
+        qparams.add(new AbstractMap.SimpleEntry<>("dev", id));
+        if (!Strings.isNullOrEmpty(accountName)) {
+            qparams.add(new AbstractMap.SimpleEntry<>("acct", accountName));
+        } else {
+            qparams.add(new AbstractMap.SimpleEntry<>("acct", id));
+        }
+
+        //OpenGTS 2.5.5 requires batt param or it throws exception...
+        qparams.add(new AbstractMap.SimpleEntry<>("batt", "0"));
+        qparams.add(new AbstractMap.SimpleEntry<>("code", "0xF020"));
+        qparams.add(new AbstractMap.SimpleEntry<>("alt", String.valueOf(loc.getAltitude())));
+        qparams.add(new AbstractMap.SimpleEntry<>("gprmc", gprmcEncode(loc)));
+
+        if(path.startsWith("/")){
+            path = path.replaceFirst("/","");
+        }
+
+        //URI uri = URIUtils.createURI("http", server, port, path, getQuery(qparams), null);
+        URL url = new URL(String.format("%s://%s:%d/%s?%s","http",server,port,path,getQuery(qparams)));
+        return url;
+    }
+
+    private String getQuery(List<AbstractMap.SimpleEntry<String, String>> params)
+    {
+        StringBuilder result = new StringBuilder();
+        boolean first = true;
+
+        for (AbstractMap.SimpleEntry<String, String> pair : params)
+        {
+            if (first) {
+                first = false;
+            }
+            else {
+                result.append("&");
+            }
+
+            result.append(pair.getKey());
+            result.append("=");
+            result.append(pair.getValue());
+        }
+
+        return result.toString();
+    }
+
+    public void sendRAW(String id, String accountName, SerializableLocation[] locations) throws Exception {
+        for (SerializableLocation loc : locations) {
+            if(Strings.isNullOrEmpty(accountName)){
+                accountName = id;
+            }
+            String message = accountName + "/" + id + "/" + gprmcEncode(loc);
+            DatagramSocket socket = new DatagramSocket();
+            byte[] buffer = message.getBytes();
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length, InetAddress.getByName(server), port);
+            LOG.debug("Sending UDP " + message);
+            socket.send(packet);
+            socket.close();
+        }
+    }
+
+
+
+    /**
+     * Encode a location as GPRMC string data.
+     * <p/>
+     * For details check org.opengts.util.Nmea0183#_parse_GPRMC(String)
+     * (OpenGTS source)
+     *
+     * @param loc location
+     * @return GPRMC data
+     */
+    public static String gprmcEncode(SerializableLocation loc) {
+        DecimalFormatSymbols dfs = new DecimalFormatSymbols(Locale.US);
+        DecimalFormat f = new DecimalFormat("0.000000", dfs);
+
+        String gprmc = String.format("%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,,",
+                "$GPRMC",
+                getNmeaGprmcTime(new Date(loc.getTime())),
+                "A",
+                getNmeaGprmcCoordinates(Math.abs(loc.getLatitude())),
+                (loc.getLatitude() >= 0) ? "N" : "S",
+                getNmeaGprmcCoordinates(Math.abs(loc.getLongitude())),
+                (loc.getLongitude() >= 0) ? "E" : "W",
+                f.format(Maths.mpsToKnots(loc.getSpeed())),
+                f.format(loc.getBearing()),
+                getNmeaGprmcDate(new Date(loc.getTime()))
+        );
+
+        gprmc += "*" + getNmeaChecksum(gprmc);
+
+        return gprmc;
+    }
+
+    public static String getNmeaGprmcTime(Date dateToFormat) {
+        SimpleDateFormat sdf = new SimpleDateFormat("HHmmss");
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(dateToFormat);
+    }
+
+    public static String getNmeaGprmcDate(Date dateToFormat) {
+        SimpleDateFormat sdf = new SimpleDateFormat("ddMMyy");
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(dateToFormat);
+    }
+
+    public static String getNmeaGprmcCoordinates(double coord) {
+        // “DDDMM.MMMMM”
+        int degrees = (int) coord;
+        double minutes = (coord - degrees) * 60;
+
+        DecimalFormat df = new DecimalFormat("00.00000", new DecimalFormatSymbols(Locale.US));
+        StringBuilder rCoord = new StringBuilder();
+        rCoord.append(degrees);
+        rCoord.append(df.format(minutes));
+
+        return rCoord.toString();
+    }
+
+
+    public static String getNmeaChecksum(String msg) {
+        int chk = 0;
+        for (int i = 1; i < msg.length(); i++) {
+            chk ^= msg.charAt(i);
+        }
+        String chk_s = Integer.toHexString(chk).toUpperCase();
+        while (chk_s.length() < 2) {
+            chk_s = "0" + chk_s;
+        }
+        return chk_s;
+    }
+}
+
+
+    Identify any of these issues:
+    BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+ConsecutiveAppendsShouldReuse,ConsecutiveLiteralAppends,InefficientStringBuffering,UseStringBufferForStringAppends

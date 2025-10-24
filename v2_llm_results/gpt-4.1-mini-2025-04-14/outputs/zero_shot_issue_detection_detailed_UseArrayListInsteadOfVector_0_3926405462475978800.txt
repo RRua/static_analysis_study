@@ -1,0 +1,314 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * (C) Copyright 2015 by fr3ts0n <erwin.scheuch-heilig@gmx.at>
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of
+ * the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston,
+ * MA 02111-1307 USA
+ */
+
+package com.fr3ts0n.ecu;
+
+import com.fr3ts0n.ecu.prot.obd.Messages;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.util.HashMap;
+import java.util.Vector;
+import java.util.logging.Logger;
+
+/**
+ * Collection of all known data items:
+ * <pre>
+ * The data structure looks as follows:
+ * Service -- PID -- EcuDataItem
+ *         |      |- EcuDataItem
+ *         |      |- ...
+ * ...     |- PID -- EcuDataItem
+ *         |      |- ...
+ *         |- ... -- ...
+ * Service ...
+ * </pre>
+ *
+ * @author erwin
+ */
+public class EcuDataItems extends HashMap<Integer, HashMap<Integer, Vector<EcuDataItem>>>
+{
+	/** SerialVerion UID */
+	private static final long serialVersionUID = 5525561909111851836L;
+	/** CSV field positions */
+	enum FLD
+	{
+		SVC,
+		PID,
+		OFS,
+		LEN,
+		BIT_OFS,
+		BIT_LEN,
+		BIT_MASK,
+		FORMULA,
+		FORMAT,
+		MIN,
+		MAX,
+		MNEMONIC,
+		LABEL,
+		DESCRIPTION,
+		NUMBEROFFIELDS
+	}
+
+	// set of all conversions
+	public static EcuConversions cnv;
+	// the data logger
+	static Logger log = Logger.getLogger("data.items");
+
+	/**
+	 * Create data items from default CSV pidResource files
+	 * (prot/obd/res/pids.csv, prot/obd/res/conversions.csv)
+	 */
+	public EcuDataItems()
+	{
+		this( "prot/obd/res/pids.csv",
+              "prot/obd/res/conversions.csv",
+              "com.fr3ts0n.ecu.prot.obd.res.messages");
+	}
+
+	/**
+	 * Create data items from CSV pidResource file
+	 * @param pidResource resource file for PIDs (csv)
+	 * @param conversionResource resource file for conversions (csv)
+	 */
+	public EcuDataItems(String pidResource, String conversionResource, String resourceBundleName)
+	{
+		Messages.init(resourceBundleName);
+		cnv = new EcuConversions(conversionResource);
+		loadFromResource(pidResource);
+	}
+
+	/**
+	 * read data from resource file into data structure
+	 *
+	 * @param resource the resource file (csv)
+	 */
+	private void loadFromResource(String resource)
+	{
+		try
+		{
+			loadFromStream(getClass().getResource(resource).openStream());
+		}
+		catch (IOException e)
+		{
+			e.printStackTrace();
+		}
+	}
+
+	/**
+	 * read data from input stream (csv) into data structure
+	 *
+	 * @param inStr the csv input stream
+	 */
+	public void loadFromStream(InputStream inStr)
+	{
+		BufferedReader rdr;
+		String currLine;
+		String[] params;
+		Conversion[] currCnvSet;
+		EcuDataItem newItm;
+		int line = 0;
+		try
+		{
+			rdr = new BufferedReader(new InputStreamReader(inStr));
+			// loop through all lines of the file ...
+			while ((currLine = rdr.readLine()) != null)
+			{
+				// ignore first line
+				if (++line == 1 || currLine.startsWith("#")) //$NON-NLS-1$
+				{
+					continue;
+				}
+				// repalce all optional quotes from CSV code list
+				currLine = currLine.replaceAll("\"", ""); //$NON-NLS-1$ //$NON-NLS-2$
+				// split CSV line into parameters
+				params = currLine.split("\t"); //$NON-NLS-1$
+
+				currCnvSet = cnv.get(params[FLD.FORMULA.ordinal()]);
+				if (currCnvSet == null)
+				{
+					log.warning("Conversion not found: " + params[FLD.FORMULA.ordinal()] + " " + currLine); //$NON-NLS-1$ //$NON-NLS-2$
+				}
+				// try to use MIN/MAX values from CSV
+				Float minVal = null;
+				Float maxVal = null;
+				try {	minVal = Float.parseFloat(params[FLD.MIN.ordinal()]);	}
+				catch(NumberFormatException ex) {	/* ignore */ }
+				try {	maxVal = Float.parseFloat(params[FLD.MAX.ordinal()]);	}
+				catch(NumberFormatException e) { /* ignore */	}
+				String label = Messages.getString(params[FLD.MNEMONIC.ordinal()],
+				                                  params[FLD.LABEL.ordinal()]);
+				// create linear conversion
+				newItm = new EcuDataItem(Integer.decode(params[FLD.PID.ordinal()]).intValue(),
+										 Integer.parseInt(params[FLD.OFS.ordinal()]),
+										 Integer.parseInt(params[FLD.LEN.ordinal()]),
+									     Integer.parseInt(params[FLD.BIT_OFS.ordinal()]),
+									     Integer.parseInt(params[FLD.BIT_LEN.ordinal()]),
+									     Long.decode(params[FLD.BIT_MASK.ordinal()]).longValue(),
+									     currCnvSet,
+										 params[FLD.FORMAT.ordinal()],
+										 minVal,
+										 maxVal,
+										 label,
+					                     params[FLD.MNEMONIC.ordinal()]);
+
+				// enter data item for all specified services
+				String[] services = params[FLD.SVC.ordinal()].split(","); //$NON-NLS-1$
+				for (String service : services)
+				{
+					int svcId = Integer.decode(service);
+					appendItemToService(svcId, newItm);
+				}
+			}
+			rdr.close();
+		} catch (IOException e)
+		{
+			e.printStackTrace();
+		}
+	}
+
+	/**
+	 * get all data items for selected service and PID
+	 *
+	 * @param service service to search data items for
+	 * @param pid     pid to search data items for
+	 * @return Vector to data items - or null if no data items exist
+	 */
+	public Vector<EcuDataItem> getPidDataItems(int service, int pid)
+	{
+		Vector<EcuDataItem> currVec = null;
+		HashMap<Integer, Vector<EcuDataItem>> currSvc = get(service);
+		if (currSvc != null)
+		{
+			currVec = currSvc.get(pid);
+		}
+		return (currVec);
+	}
+
+	/**
+	 * get all data items for selected service
+	 *
+	 * @param service service to search data items for
+	 * @return Vector to data items - or null if no data items exist
+	 */
+	public Vector<EcuDataItem> getSvcDataItems(int service)
+	{
+		Vector<EcuDataItem> result = new Vector<EcuDataItem>();
+		HashMap<Integer, Vector<EcuDataItem>> currSvc = get(service);
+		if (currSvc != null)
+		{
+			for(Vector<EcuDataItem> currVec : currSvc.values())
+			{
+				result.addAll(currVec);
+			}
+		}
+		return (result);
+	}
+
+	/**
+	 * append new data item to specified service
+	 * @param service service to add item to
+	 * @param newItem EcuDataItem to be added
+	 */
+	public void appendItemToService(int service, EcuDataItem newItem)
+	{
+		// check if service existes already
+		HashMap<Integer, Vector<EcuDataItem>> currSvc = get(service);
+		// if not - create it
+		if (currSvc == null)
+		{
+			currSvc = new HashMap<Integer, Vector<EcuDataItem>>();
+			log.finer("+SVC: " + service + " - " + currSvc); //$NON-NLS-1$ //$NON-NLS-2$
+		}
+
+		// check if item list exists for current PID
+		Vector<EcuDataItem> currVec = currSvc.get(newItem.pid);
+		// if not -- create it
+		if (currVec == null)
+		{
+			currVec = new Vector<EcuDataItem>();
+			log.finer("+PID: " + newItem.pid + " - " + currVec); //$NON-NLS-1$ //$NON-NLS-2$
+		}
+		// enter data item into list of items / PID
+		currVec.add(newItem);
+		// and update list in into the pid map for corresponding service
+		currSvc.put(newItem.pid, currVec);
+		// update map of services
+		put(service, currSvc);
+		// debug message of new enty
+		log.finer("+" + service + "/" + String.format("0x%02X",newItem.pid) + " - " + currVec); //$NON-NLS-1$ //$NON-NLS-2$ //$NON-NLS-3$ //$NON-NLS-4$
+	}
+
+	/**
+	 * Update all EcuDataItems with new data from buffer
+	 *
+	 * @param service service of current data
+	 * @param pid     pid of current data
+	 * @param buffer  data buffer to do conversions on
+	 */
+	public void updateDataItems(int service, int pid, char[] buffer)
+	{
+		EcuDataItem currItm;
+		Vector<EcuDataItem> currItms = getPidDataItems(service, pid);
+
+		for (EcuDataItem currItm1 : currItms)
+		{
+			currItm = currItm1;
+			currItm.updatePvFomBuffer(buffer);
+		}
+	}
+
+}
+
+
+
+    Identify any of these issues:
+    TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseArrayListInsteadOfVector, UseValueOf, LogConditional

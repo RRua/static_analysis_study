@@ -1,0 +1,96 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    /*
+ * Copyright (C) 2020 by olie.xdev@googlemail.com All Rights Reserved
+ */
+
+package com.health.openworkout.gui.training;
+
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+
+import androidx.annotation.Keep;
+import androidx.annotation.NonNull;
+import androidx.fragment.app.Fragment;
+import androidx.navigation.Navigation;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.health.openworkout.R;
+import com.health.openworkout.core.OpenWorkout;
+import com.health.openworkout.core.datatypes.TrainingPlan;
+import com.health.openworkout.core.datatypes.User;
+
+import java.util.List;
+
+public class TrainingFragment extends Fragment {
+    @Keep
+    public enum TRAINING_FRAGMENT_MODE {SELECT, EDIT}
+
+    private RecyclerView trainingsView;
+    private TRAINING_FRAGMENT_MODE fragmentMode;
+
+    public View onCreateView(@NonNull LayoutInflater inflater,
+                             ViewGroup container, Bundle savedInstanceState) {
+        View root = inflater.inflate(R.layout.fragment_training, container, false);
+
+        trainingsView = root.findViewById(R.id.trainingsView);
+
+        trainingsView.setHasFixedSize(true);
+        trainingsView.setLayoutManager(new LinearLayoutManager(getContext()));
+
+        fragmentMode = TrainingFragmentArgs.fromBundle(getArguments()).getFragmentMode();
+
+        init();
+
+        return root;
+    }
+
+    public void init() {
+        final List<TrainingPlan> trainingPlanList = OpenWorkout.getInstance().getTrainingPlans();
+
+        TrainingsAdapter trainingsAdapter = new TrainingsAdapter(getContext(), trainingPlanList);
+        trainingsView.setAdapter(trainingsAdapter);
+
+        trainingsAdapter.setOnItemClickListener(new TrainingsAdapter.OnTrainingClickListener() {
+            @Override
+            public void onItemClick(int position, View v) {
+                TrainingPlan trainingPlan = trainingPlanList.get(position);
+
+                switch (fragmentMode) {
+                    case SELECT:
+                        onSelectModeClick(trainingPlan);
+                        break;
+                    case EDIT:
+                        onEditModeClick(trainingPlan);
+                        break;
+                }
+            }
+        });
+    }
+
+    private void onSelectModeClick(TrainingPlan trainingPlan) {
+        User user = OpenWorkout.getInstance().getCurrentUser();
+        user.setTrainingsPlanId(trainingPlan.getTrainingPlanId());
+        OpenWorkout.getInstance().updateUser(user);
+        Navigation.findNavController(getActivity(), R.id.nav_host_fragment).navigateUp();
+    }
+
+    private void onEditModeClick(TrainingPlan trainingPlan) {
+        TrainingFragmentDirections.ActionTrainingFragmentToSessionFragment action = TrainingFragmentDirections.actionTrainingFragmentToSessionFragment();
+        action.setTrainingPlanId(trainingPlan.getTrainingPlanId());
+        Navigation.findNavController(getActivity(), R.id.nav_host_fragment).navigate(action);
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **Potential Blocking Operation on UI Thread:** `OpenWorkout.getInstance().getTrainingPlans()` likely involves database access or other potentially long-running operations. If this takes significant time, it will block the UI thread, causing a poor user experience. It should be moved to a background thread.
+
+2.  **Context Leak:** Passing `getContext()` to the `TrainingsAdapter` can potentially lead to a context leak if the adapter outlives the fragment. Using `requireContext()` is safer because it throws an exception if the context is null, indicating a programming error. Alternatively, using `getApplicationContext()` would avoid a direct activity context dependency but might not be suitable depending on adapter requirements (e.g., themes).
+
+3.  **Unnecessary `setHasFixedSize(true)`:** While `setHasFixedSize(true)` can improve performance if the RecyclerView's size is fixed, it's only beneficial if the adapter content *truly* doesn't change the overall size of the RecyclerView. If items are dynamically added, removed, or significantly resized, this might not provide any performance benefit and can even hinder dynamic layout changes.
+
+4.  **Inefficient Navigation:** Repeatedly calling `Navigation.findNavController(getActivity(), R.id.nav_host_fragment)` inside the `onSelectModeClick` and `onEditModeClick` methods is inefficient. The NavController can be retrieved once in `onCreateView` or `init` and reused. Also, using `getActivity()` might be unsafe. `requireActivity()` would be a better choice, as it would throw an exception if the Fragment is not attached to an Activity.

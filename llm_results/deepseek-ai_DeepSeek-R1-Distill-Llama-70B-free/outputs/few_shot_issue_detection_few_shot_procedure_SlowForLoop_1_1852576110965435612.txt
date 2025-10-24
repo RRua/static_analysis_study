@@ -1,0 +1,192 @@
+
+    Given the following performance issue:
+    SlowForLoop
+    The standard version of the for loop is slower than the for-each loop. Therefore, Android developers should always use an enhanced version of the loop to improve the efﬁciency of the app.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+int[] numbers = getLargeList();
+for (int i = 0; i < numbers.length; i++) {
+    process(numbers[i]);
+}
+
+
+
+Expected fix:
+
+
+int[] numbers = getLargeList();
+for (int number : numbers) {
+    process(number);
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.bytesforge.linkasanote.laano.favorites;
+
+import android.support.annotation.NonNull;
+import android.util.SparseBooleanArray;
+
+import com.bytesforge.linkasanote.data.Favorite;
+import com.bytesforge.linkasanote.data.source.Repository;
+import com.bytesforge.linkasanote.utils.EspressoIdlingResource;
+import com.bytesforge.linkasanote.utils.schedulers.BaseSchedulerProvider;
+
+import java.util.List;
+
+import javax.inject.Inject;
+
+import rx.Observer;
+import rx.Subscription;
+import rx.subscriptions.CompositeSubscription;
+
+public final class FavoritesPresenter implements FavoritesContract.Presenter {
+
+    private static final String TAG = FavoritesPresenter.class.getSimpleName();
+
+    private final Repository repository;
+    private final FavoritesContract.View view;
+    private final FavoritesContract.ViewModel viewModel;
+    private final BaseSchedulerProvider schedulerProvider;
+
+    @NonNull
+    private final CompositeSubscription subscription;
+
+    private boolean firstLoad = true;
+
+    @Inject
+    FavoritesPresenter(
+            Repository repository, FavoritesContract.View view,
+            FavoritesContract.ViewModel viewModel,
+            BaseSchedulerProvider schedulerProvider) {
+        this.repository = repository;
+        this.view = view;
+        this.viewModel = viewModel;
+        this.schedulerProvider = schedulerProvider;
+
+        subscription = new CompositeSubscription();
+    }
+
+    @Inject
+    void setupView() {
+        view.setPresenter(this);
+        view.setViewModel(viewModel);
+        viewModel.setPresenter(this);
+    }
+
+    @Override
+    public void subscribe() {
+        loadFavorites(false);
+    }
+
+    @Override
+    public void unsubscribe() {
+        subscription.clear();
+    }
+
+    @Override
+    public void onTabSelected() {
+
+    }
+
+    @Override
+    public void onTabDeselected() {
+        view.disableActionMode();
+    }
+
+    @Override
+    public void addFavorite() {
+        view.showAddFavorite();
+    }
+
+    @Override
+    public void loadFavorites(final boolean forceUpdate) {
+        loadFavorites(forceUpdate || firstLoad, true);
+        firstLoad = false;
+    }
+
+    private void loadFavorites(boolean forceUpdate, final boolean showLoading) {
+        // TODO: implement SwipeRefreshLayout and cache invalidation
+        EspressoIdlingResource.increment();
+        subscription.clear();
+
+        Subscription subscription = repository.getFavorites()
+                // TODO: implement filter
+                //.flatMap(Observable::from)
+                //.filter(favorite -> {...})
+                //.toList()
+                .subscribeOn(schedulerProvider.computation())
+                .observeOn(schedulerProvider.ui())
+                .doOnTerminate(() -> {
+                    if (!EspressoIdlingResource.getIdlingResource().isIdleNow()) {
+                        EspressoIdlingResource.decrement();
+                    }
+                })
+                .subscribe(new Observer<List<Favorite>>() {
+
+                    @Override
+                    public void onCompleted() {
+                    }
+
+                    @Override
+                    public void onError(Throwable e) {
+                    }
+
+                    @Override
+                    public void onNext(List<Favorite> favorites) {
+                        view.showFavorites(favorites);
+                    }
+                });
+        this.subscription.add(subscription);
+    }
+
+    @Override
+    public void onFavoriteClick(int position) {
+        if (viewModel.isActionMode()) {
+            onFavoriteSelected(position);
+        }
+    }
+
+    @Override
+    public boolean onFavoriteLongClick(int position) {
+        view.enableActionMode();
+        onFavoriteSelected(position);
+        return true;
+    }
+
+    @Override
+    public void onCheckboxClick(int position) {
+        onFavoriteSelected(position);
+    }
+
+    private void onFavoriteSelected(int position) {
+        viewModel.toggleSelection(position);
+        view.selectionChanged(position);
+    }
+
+    @Override
+    public void onEditClick(@NonNull String favoriteId) {
+        view.showEditFavorite(favoriteId);
+    }
+
+    @Override
+    public void onToLinksClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onToNotesClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onDeleteClick() {
+        SparseBooleanArray selectedIds = viewModel.getSelectedIds();
+        int size = selectedIds.size();
+        for (int i = size - 1; i >= 0; i--) {
+            int key = selectedIds.keyAt(i);
+            viewModel.removeSelection(key);
+            String favoriteId = view.removeFavorite(key).getId();
+            repository.deleteFavorite(favoriteId);
+        }
+    } // onDeleteClick
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to using a slow for loop instead of an enhanced for-each loop. From the example provided, the issue is that the standard for loop is slower than the for-each loop, so developers should use the enhanced version to improve efficiency.  Looking at the code, I need to check if there are any for loops that could be replaced with for-each loops. The code provided is a Java class, specifically a Presenter in an MVP architecture. It deals with handling favorites, subscriptions, and various user interactions.  I'll start by scanning through the methods. The first place to look is the `onDeleteClick` method. Here's the relevant part:  ```java SparseBooleanArray selectedIds = viewModel.getSelectedIds(); int size = selectedIds.size(); for (int i = size - 1; i >= 0; i--) {     int key = selectedIds.keyAt(i);     viewModel.removeSelection(key);     String favoriteId = view.removeFavorite(key).getId();     repository.deleteFavorite(favoriteId); } ```  This is a standard for loop iterating over the indices of a `SparseBooleanArray`. The loop starts from the last index and moves backward. The purpose here is to delete selected favorites.  Now, I need to consider if this loop can be converted into an enhanced for-each loop. The enhanced for-each loop in Java is typically used for iterating over collections and arrays, but `SparseBooleanArray` is a bit different. It's a specialized container from Android that's similar to a map, where keys are integers and values are booleans.  The enhanced for-each loop works with objects that implement the `Iterable` interface. `SparseBooleanArray` doesn't implement `Iterable`, so using a for-each loop directly on it isn't straightforward. However, we can extract the keys or entries and iterate over them using an iterator.  But wait, in the example provided, the fix was to replace a standard for loop on an array with a for-each loop. In this case, the code is using a `SparseBooleanArray`, which isn't an array but a collection. So, the situation is a bit different.  If I try to use a for-each loop on `selectedIds`, it won't work because `SparseBooleanArray` doesn't support it. Therefore, the standard for loop is necessary here. However, perhaps there's a more efficient way to iterate, but given the nature of `SparseBooleanArray`, the current approach might be the best available.  Another thing to consider is the direction of iteration. The loop is going from the last index to the first, which might be necessary to avoid issues when removing items (like index shifting). Using a for-each loop might not allow for such control, especially if the order of processing matters.  So, in this case, the standard for loop is being used appropriately, and there's no direct way to replace it with a for-each loop without changing the underlying data structure or adding extra steps to make it iterable. Therefore, the performance issue mentioned in the problem statement doesn't apply here because the code isn't using a standard array but a `SparseBooleanArray`, which requires a different approach.  I should also check if there are any other for loops in the code that might be candidates for replacement. Looking through the rest of the class, I don't see any other for loops. Most of the iteration is handled through RxJava Observables or other constructs that don't involve explicit loops.  In conclusion, the `onDeleteClick` method uses a standard for loop on a `SparseBooleanArray`, which isn't replaceable with a for-each loop without significant changes. Therefore, the performance issue related to using a slow for loop doesn't exist in this code.   Does not exist

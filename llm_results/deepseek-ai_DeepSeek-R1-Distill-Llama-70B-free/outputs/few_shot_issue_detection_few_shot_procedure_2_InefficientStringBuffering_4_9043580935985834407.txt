@@ -1,0 +1,243 @@
+
+    Given the following performance issue:
+    InefficientStringBuffering
+    Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+    and these Android code samples containing such issue:
+    Example 1:
+StringBuffer sb = new StringBuffer("potato = "+ getNumberOfPotatoes());
+
+
+
+
+Example 2:
+StringBuffer sb = new StringBuffer("tmp = "+System.getProperty("java.io.tmpdir"));
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright 2014 A.C.R. Development
+ */
+package acr.browser.lightning.constant;
+
+import android.app.Activity;
+import android.app.Application;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.support.annotation.NonNull;
+import android.support.annotation.Nullable;
+import android.text.TextUtils;
+
+import com.anthonycr.bonsai.Single;
+import com.anthonycr.bonsai.SingleAction;
+import com.anthonycr.bonsai.SingleOnSubscribe;
+import com.anthonycr.bonsai.SingleSubscriber;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.util.List;
+
+import javax.inject.Inject;
+
+import acr.browser.lightning.R;
+import acr.browser.lightning.BrowserApp;
+import acr.browser.lightning.database.HistoryItem;
+import acr.browser.lightning.database.bookmark.BookmarkModel;
+import acr.browser.lightning.favicon.FaviconModel;
+import acr.browser.lightning.favicon.FaviconUtils;
+import acr.browser.lightning.utils.Preconditions;
+import acr.browser.lightning.utils.ThemeUtils;
+import acr.browser.lightning.utils.Utils;
+
+public final class BookmarkPage {
+
+    /**
+     * The bookmark page standard suffix
+     */
+    public static final String FILENAME = "bookmarks.html";
+
+    private static final String HEADING_1 = "<!DOCTYPE html><html xmlns=http://www.w3.org/1999/xhtml>\n" +
+        "<head>\n" +
+        "<meta content=en-us http-equiv=Content-Language />\n" +
+        "<meta content='text/html; charset=utf-8' http-equiv=Content-Type />\n" +
+        "<meta name=viewport content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'>\n" +
+        "<title>";
+
+    private static final String HEADING_2 = "</title>\n" +
+        "</head>\n" +
+        "<style>body{background: #E5E5E5; padding-top: 5px;max-width:100%;min-height:100%}" +
+        "#content{width:100%;max-width:800px;margin:0 auto;text-align:center}" +
+        ".box{vertical-align:middle;text-align:center;position:relative;display:inline-block;height:45px;width:150px;margin:6px;padding:4px;background-color:#fff;border: 1px solid #d2d2d2;border-top-width: 0;border-bottom-width: 2px;font-family:Arial;color:#444;font-size:12px;-moz-border-radius:2px;-webkit-border-radius:2px;border-radius:2px}" +
+        ".box-content{height:25px;width:100%;vertical-align:middle;text-align:center;display:table-cell}" +
+        "p.ellipses{width:130px;font-size: small;font-family: Arial, Helvetica, 'sans-serif';white-space:nowrap;overflow:hidden;text-align:left;vertical-align:middle;margin:auto;text-overflow:ellipsis;-o-text-overflow:ellipsis;-ms-text-overflow:ellipsis}" +
+        ".box a{width:100%;height:100%;position:absolute;left:0;top:0}" +
+        "img{vertical-align:middle;margin-right:10px;width:20px;height:20px;}" +
+        ".margin{margin:10px}</style>\n" +
+        "<body><div id=content>";
+
+    private static final String PART1 = "<div class=box><a href='";
+
+    private static final String PART2 = "'></a>\n" +
+        "<div class=margin>\n" +
+        "<div class=box-content>\n" +
+        "<p class=ellipses>\n" +
+        "<img src='";
+
+    private static final String PART3 = "https://www.google.com/s2/favicons?domain=";
+
+    private static final String PART4 = "' />";
+
+    private static final String PART5 = "</p></div></div></div>";
+
+    private static final String END = "</div></body></html>";
+
+    private static final String FOLDER_ICON = "folder.png";
+    private static final String DEFAULT_ICON = "default.png";
+
+    @NonNull
+    public static File getBookmarkPage(@NonNull Application application, @Nullable String folder) {
+        String prefix = !TextUtils.isEmpty(folder) ? folder + '-' : "";
+        return new File(application.getFilesDir(), prefix + FILENAME);
+    }
+
+    @NonNull
+    private static File getFaviconFile(@NonNull Application application) {
+        return new File(application.getCacheDir(), FOLDER_ICON);
+    }
+
+    @NonNull
+    private static File getDefaultIconFile(@NonNull Application application) {
+        return new File(application.getCacheDir(), DEFAULT_ICON);
+    }
+
+    @Inject Application mApp;
+    @Inject BookmarkModel mBookmarkModel;
+    @Inject FaviconModel mFaviconModel;
+
+    @NonNull private final Bitmap mFolderIcon;
+    @NonNull private final String mTitle;
+
+    public BookmarkPage(@NonNull Activity activity) {
+        BrowserApp.getAppComponent().inject(this);
+        mFolderIcon = ThemeUtils.getThemedBitmap(activity, R.drawable.ic_folder, false);
+        mTitle = mApp.getString(R.string.action_bookmarks);
+    }
+
+    @NonNull
+    public Single<String> getBookmarkPage() {
+        return Single.create(new SingleAction<String>() {
+            @Override
+            public void onSubscribe(@NonNull SingleSubscriber<String> subscriber) {
+                cacheIcon(mFolderIcon, getFaviconFile(mApp));
+                cacheIcon(mFaviconModel.getDefaultBitmapForString(null), getDefaultIconFile(mApp));
+                buildBookmarkPage(null);
+
+                File bookmarkWebPage = getBookmarkPage(mApp, null);
+
+                subscriber.onItem(Constants.FILE + bookmarkWebPage);
+                subscriber.onComplete();
+            }
+        });
+    }
+
+    private void cacheIcon(@NonNull Bitmap icon, @NonNull File file) {
+        FileOutputStream outputStream = null;
+        try {
+            outputStream = new FileOutputStream(file);
+            icon.compress(Bitmap.CompressFormat.PNG, 100, outputStream);
+            icon.recycle();
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+        } finally {
+            Utils.close(outputStream);
+        }
+    }
+
+    private void buildBookmarkPage(@Nullable final String folder) {
+        mBookmarkModel.getBookmarksFromFolderSorted(folder)
+            .subscribe(new SingleOnSubscribe<List<HistoryItem>>() {
+                @Override
+                public void onItem(@Nullable final List<HistoryItem> list) {
+                    Preconditions.checkNonNull(list);
+
+                    if (folder == null) {
+                        mBookmarkModel.getFoldersSorted()
+                            .subscribe(new SingleOnSubscribe<List<HistoryItem>>() {
+                                @Override
+                                public void onItem(@Nullable List<HistoryItem> item) {
+                                    Preconditions.checkNonNull(item);
+
+                                    list.addAll(item);
+
+                                    buildPageHtml(list, null);
+                                }
+                            });
+                    } else {
+                        buildPageHtml(list, folder);
+                    }
+                }
+            });
+    }
+
+    private void buildPageHtml(@NonNull List<HistoryItem> bookmarksAndFolders, @Nullable String folder) {
+        final File bookmarkWebPage = getBookmarkPage(mApp, folder);
+
+        final StringBuilder bookmarkBuilder = new StringBuilder(HEADING_1 + mTitle + HEADING_2);
+
+        final String folderIconPath = getFaviconFile(mApp).toString();
+
+        for (int n = 0, size = bookmarksAndFolders.size(); n < size; n++) {
+            final HistoryItem item = bookmarksAndFolders.get(n);
+            bookmarkBuilder.append(PART1);
+            if (item.isFolder()) {
+                final File folderPage = getBookmarkPage(mApp, item.getTitle());
+                bookmarkBuilder.append(Constants.FILE).append(folderPage);
+                bookmarkBuilder.append(PART2);
+                bookmarkBuilder.append(folderIconPath);
+                buildBookmarkPage(item.getTitle());
+            } else {
+
+                Uri bookmarkUri = FaviconUtils.safeUri(item.getUrl());
+
+                String faviconFileUrl;
+
+                if (bookmarkUri != null) {
+                    File faviconFile = FaviconModel.getFaviconCacheFile(mApp, bookmarkUri);
+                    if (!faviconFile.exists()) {
+                        Bitmap defaultFavicon = mFaviconModel.getDefaultBitmapForString(item.getTitle());
+                        mFaviconModel.cacheFaviconForUrl(defaultFavicon, item.getUrl()).subscribe();
+                    }
+
+                    faviconFileUrl = Constants.FILE + faviconFile;
+                } else {
+                    faviconFileUrl = Constants.FILE + getDefaultIconFile(mApp);
+                }
+
+
+                bookmarkBuilder.append(item.getUrl());
+                bookmarkBuilder.append(PART2).append(faviconFileUrl);
+            }
+            bookmarkBuilder.append(PART4);
+            bookmarkBuilder.append(item.getTitle());
+            bookmarkBuilder.append(PART5);
+        }
+        bookmarkBuilder.append(END);
+        FileWriter bookWriter = null;
+        try {
+            //noinspection IOResourceOpenedButNotSafelyClosed
+            bookWriter = new FileWriter(bookmarkWebPage, false);
+            bookWriter.write(bookmarkBuilder.toString());
+        } catch (IOException e) {
+            e.printStackTrace();
+        } finally {
+            Utils.close(bookWriter);
+        }
+    }
+
+}
+
+Alright, I'm trying to figure out if the provided Android code has the "InefficientStringBuffering" performance issue. From what I understand, this issue occurs when using `StringBuffer` in a way that concatenates non-literal strings, especially in the constructor or `append()` method. This can cause the JVM to create and destroy intermediate buffers, which is inefficient.  Looking at the code, I see that `StringBuffer` is used in two examples:  1. `StringBuffer sb = new StringBuffer("potato = "+ getNumberOfPotatoes());` 2. `StringBuffer sb = new StringBuffer("tmp = "+System.getProperty("java.io.tmpdir"));`  In both cases, the constructor is called with a concatenated string. This means that before the `StringBuffer` is created, the string concatenation happens, which can lead to intermediate `String` objects being created and then copied into the `StringBuffer`. This is inefficient because it can cause multiple buffer allocations and copies.  In the provided code, I'm scanning through the `BookmarkPage` class. I notice that the code uses `StringBuilder` instead of `StringBuffer`. For example, in the `buildPageHtml` method, there's a `StringBuilder bookmarkBuilder = new StringBuilder(...);`. Since `StringBuilder` is used, which is more efficient than `StringBuffer` because it's not thread-safe and thus faster in single-threaded scenarios, this might mitigate some inefficiencies.  However, the key point is whether non-literal strings are being concatenated in the `StringBuilder` constructor or `append()` methods. In the code, the `StringBuilder` is initialized with a concatenated string:  `new StringBuilder(HEADING_1 + mTitle + HEADING_2)`  Here, `HEADING_1`, `mTitle`, and `HEADING_2` are all strings, and their concatenation happens before the `StringBuilder` is created. This could lead to intermediate string objects being created, which is similar to the issue described with `StringBuffer`.  Additionally, in the loop where `bookmarkBuilder.append()` is used, there are multiple appends of non-literal strings, such as `item.getUrl()`, `faviconFileUrl`, etc. Each `append()` call might cause the `StringBuilder` to resize its internal buffer, which can be inefficient if done excessively.  But wait, the initial example uses `StringBuffer` in the constructor with concatenated strings, which is the specific issue. The provided code uses `StringBuilder`, which, while more efficient, still might have the same underlying issue if the initial concatenation is done outside of `append()` calls.  So, the performance issue exists because the code is concatenating non-literal strings in the `StringBuilder` constructor, leading to intermediate buffers being created and destroyed. Even though `StringBuilder` is more efficient than `StringBuffer`, the way it's being used here still causes the same kind of inefficiency described in the issue.  Therefore, the answer is that the performance issue exists in the provided code.   Exists

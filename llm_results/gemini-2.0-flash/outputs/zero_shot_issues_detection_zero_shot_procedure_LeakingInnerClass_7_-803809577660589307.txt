@@ -1,0 +1,106 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package ch.bubendorf.locusaddon.gsakdatabase.receiver;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.util.Log;
+import android.widget.Toast;
+
+import ch.bubendorf.locusaddon.gsakdatabase.util.GeocacheAsyncTask;
+import ch.bubendorf.locusaddon.gsakdatabase.util.GsakReader;
+import ch.bubendorf.locusaddon.gsakdatabase.util.Pair;
+
+import java.util.List;
+
+import locus.api.android.ActionDisplayPoints;
+import locus.api.objects.extra.Location;
+
+/**
+ * PointLoader
+ *
+ * @author Radim -kuratkoo- Vaculik <kuratkoo@gmail.com>
+ */
+public class PointLoader {
+
+    private static final String TAG = "PointLoader";
+    private static PointLoader instance;
+
+    private Context context;
+    private MapLoadAsyncTask mapLoadAsyncTask;
+
+    public static PointLoader getInstance() {
+        if (instance == null) {
+            instance = new PointLoader();
+        }
+        return instance;
+    }
+
+    private PointLoader() {
+    }
+
+    public void setContext(final Context context) {
+        this.context = context;
+    }
+
+    public void run(final Location center, final Location topLeft, final Location bottomRight) {
+//        Log.d(TAG, "run(" + center + ")");
+        if (mapLoadAsyncTask != null && mapLoadAsyncTask.getStatus() != AsyncTask.Status.FINISHED) {
+            mapLoadAsyncTask.cancel(true);
+        }
+        mapLoadAsyncTask = new MapLoadAsyncTask();
+        mapLoadAsyncTask.execute(center, topLeft, bottomRight);
+    }
+
+    private class MapLoadAsyncTask extends GeocacheAsyncTask {
+
+        @Override
+        protected void onPreExecute() {
+            super.onPreExecute();
+            openDatabases(context);
+        }
+
+        @Override
+        protected Exception doInBackground(final Location... locations) {
+            try {
+                if (isCancelled()) {
+                    return null;
+                }
+
+                final List<Pair> gcCodes = GsakReader.readGCCodes(PointLoader.this.context, this,
+                        db, db2, db3, locations[0], locations[1], locations[2]);
+                packPoints = GsakReader.readGeocaches(this, gcCodes);
+                return null;
+            } catch (final Exception e) {
+                return e;
+            }
+        }
+
+        @Override
+        protected void onPostExecute(final Exception exception) {
+            super.onPostExecute(exception);
+            closeDatabases();
+
+            if (exception != null) {
+//                Log.w(TAG, exception);
+                Toast.makeText(context, "Error: " + exception.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            try {
+                ActionDisplayPoints.INSTANCE.sendPackSilent(PointLoader.this.context, packPoints, false);
+            } catch (final Exception e) {
+                Toast.makeText(PointLoader.this.context, "Error: " + e.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+* **Potential Memory Leak:** The `PointLoader` is a singleton and holds a reference to the `Context`. If the `Context` is an Activity, this can lead to a memory leak if the Activity is destroyed while the `PointLoader` still holds a reference to it. Using `ApplicationContext` instead of `Activity` context can resolve the issue.
+* **AsyncTask Thread Pool Exhaustion:** Repeatedly canceling and starting `MapLoadAsyncTask` could lead to thread pool exhaustion in the `AsyncTask` framework, especially if the tasks take a significant amount of time to complete. Although there's a check for `mapLoadAsyncTask.getStatus() != AsyncTask.Status.FINISHED`, rapid calls to `run()` could still result in multiple tasks being queued and competing for resources. Consider using an `Executor` with a fixed thread pool or a more robust task management system.
+* **Database Access on UI Thread (indirectly):**  While the database operations are performed in the `doInBackground` method of the `AsyncTask`, the `openDatabases(context)` and `closeDatabases()` methods are called in `onPreExecute` and `onPostExecute`, respectively. If these methods contain significant database operations (opening and closing database connections can be costly), they can potentially block the UI thread.  Opening and closing of database connections should ideally be done inside the `doInBackground` method.
+* **Toast on Configuration Change:** The `Toast` messages in `onPostExecute` might not be displayed correctly if a configuration change (e.g., screen rotation) occurs while the `AsyncTask` is running.  Consider using a mechanism to preserve the state of the task and display the `Toast` after the configuration change is complete.
+* **Hardcoded TAG:** The TAG String is hardcoded which could be problematic for refactoring.

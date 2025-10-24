@@ -1,0 +1,99 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2008 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.android.deskclock;
+
+import android.content.Context;
+import android.os.PowerManager;
+
+/**
+ * Hold a wakelock that can be acquired in the AlarmReceiver and
+ * released in the AlarmAlert activity
+ */
+class AlarmAlertWakeLock {
+
+    private static PowerManager.WakeLock sCpuWakeLock;
+
+    static PowerManager.WakeLock createPartialWakeLock(Context context) {
+        PowerManager pm =
+                (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        return pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, Log.LOGTAG);
+    }
+
+    static void acquireCpuWakeLock(Context context) {
+        if (sCpuWakeLock != null) {
+            return;
+        }
+
+        sCpuWakeLock = createPartialWakeLock(context);
+        sCpuWakeLock.acquire();
+    }
+
+    static void releaseCpuLock() {
+        if (sCpuWakeLock != null) {
+            sCpuWakeLock.release();
+            sCpuWakeLock = null;
+        }
+    }
+}
+
+Okay, so I'm trying to figure out if the provided code has a WakeLock performance issue. Let me start by understanding what a WakeLock is. From what I remember, a WakeLock is used by an application to keep the device awake, which can be useful for tasks that need to run without the screen turning off. But if not handled properly, it can drain the battery because the device stays in a high power mode longer than necessary.  The user mentioned that failing to release a WakeLock properly is a common issue. They provided an example where the WakeLock is acquired in onCreate() but not released in onPause() or onDestroy(). The fix involved setting a timeout and releasing the lock in both onPause() and onDestroy(). They also suggested using FLAG_KEEP_SCREEN_ON as an alternative if the only purpose is to keep the screen on.  Now, looking at the code provided:  It's a class called AlarmAlertWakeLock in the com.android.deskclock package. The class has a static WakeLock sCpuWakeLock. There are methods to create a partial WakeLock, acquire it, and release it.  In createPartialWakeLock, it creates a new WakeLock using PowerManager.PARTIAL_WAKE_LOCK. The acquireCpuWakeLock method checks if sCpuWakeLock is null; if not, it returns. Otherwise, it creates the lock and acquires it. The releaseCpuLock method releases the lock if it's not null and sets it to null.  I need to check if there's any issue with how the WakeLock is being managed here. Let me think about possible problems:  1. **Not Releasing in All Code Paths**: The acquire method is called, but is the release method always called in all possible scenarios? If an exception occurs after acquiring, does it get released? In this code, release is only called when releaseCpuLock() is explicitly invoked. If the application crashes or if there's an unexpected flow, the lock might not be released.  2. **Static Variable Usage**: The WakeLock is a static variable. This could lead to issues if multiple instances or different parts of the app try to acquire or release it. For example, if acquireCpuWakeLock is called multiple times, it might not re-acquire if sCpuWakeLock is already set, but that's probably intended. However, if the release is called when the lock is already released, it might throw an exception, but the code checks for null before releasing.  3. **No Timeout Set**: The example fix sets a timeout when acquiring the WakeLock. The provided code doesn't set a timeout, which means the lock could potentially hold indefinitely if not released properly. Without a timeout, the system won't automatically release it, leading to prolonged high power usage.  4. **Release in Multiple Lifecycle Methods**: The example fix releases the lock in both onPause() and onDestroy(). In the provided code, the release is done through releaseCpuLock(), which is a static method. It's unclear where this method is called from. If it's only called once, like in onDestroy(), but not in onPause(), the lock might not be released when the activity is paused, leading to unnecessary power consumption.  5. **Using Partial WakeLock Instead of Screen On Flag**: The note suggests using FLAG_KEEP_SCREEN_ON if the purpose is just to keep the screen on. The provided code uses a PARTIAL_WAKE_LOCK, which is more about keeping the CPU running. If the intention is to keep the screen on, using the flag would be more appropriate and less error-prone.  Putting it all together, the code doesn't set a timeout when acquiring the WakeLock, which could lead to it being held longer than necessary. Additionally, without ensuring that the release method is called in all appropriate places (like when the activity pauses), there's a risk of the lock not being released, causing battery drain. Also, using a PARTIAL_WAKE_LOCK when perhaps the screen flag would suffice might not be the best approach.  So, I think the performance issue exists in this code because it doesn't handle the WakeLock release properly in all necessary cases and doesn't set a timeout, which could lead to the device staying awake longer than intended.   The performance issue exists in the provided code.   **Step-by-Step Explanation:**  1. **WakeLock Acquisition Without Timeout**: The code acquires a PARTIAL_WAKE_LOCK without setting a timeout. This means the lock could be held indefinitely if not explicitly released, leading to prolonged high power consumption.  2. **Release Method Not Called in All Scenarios**: The releaseCpuLock() method is a static call, but it's unclear if it's invoked in all necessary lifecycle events (e.g., onPause()). If not called in such events, the lock may remain active longer than needed.  3. **Potential for Improper Release Handling**: The static nature of the WakeLock could lead to issues if multiple parts of the app interact with it. While checks are in place, improper release handling could still occur, especially in error scenarios.  4. **Use of PARTIAL_WAKE_LOCK Instead of Screen Flag**: If the intent is to keep the screen on, using FLAG_KEEP_SCREEN_ON would be more appropriate and less prone to misuse.  **Conclusion**: The code does not properly manage the WakeLock, risking battery drain due to improper release handling and lack of timeout.

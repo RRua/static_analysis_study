@@ -1,0 +1,206 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.github.yeriomin.smsscheduler;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+
+import java.util.ArrayList;
+import java.util.Calendar;
+
+public class DbHelper extends SQLiteOpenHelper {
+
+    private static DbHelper dbHelper;
+
+    private static final String DATABASE_NAME = "SmsScheduler.db";
+    private static final int DATABASE_VERSION = 1;
+
+    public static final String TABLE_SMS = "sms";
+
+    public static final String COLUMN_TIMESTAMP_CREATED = "datetimeCreated";
+    public static final String COLUMN_TIMESTAMP_SCHEDULED = "datetimeScheduled";
+    public static final String COLUMN_RECIPIENT_NUMBER = "recipientNumber";
+    public static final String COLUMN_RECIPIENT_NAME = "recipientName";
+    public static final String COLUMN_MESSAGE = "message";
+    public static final String COLUMN_STATUS = "status";
+    public static final String COLUMN_RESULT = "result";
+
+    public DbHelper(Context context) {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+    }
+
+    public DbHelper(Context context, SQLiteDatabase.CursorFactory factory) {
+        super(context, DATABASE_NAME, factory, DATABASE_VERSION);
+    }
+
+    static public DbHelper getDbHelper(Context context) {
+        if (null == dbHelper) {
+            dbHelper = new DbHelper(context);
+        }
+        return dbHelper;
+    }
+
+    static public void closeDbHelper() {
+        if (dbHelper != null) {
+            dbHelper.close();
+        }
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        String CREATE_SMS_TABLE = "CREATE TABLE " + TABLE_SMS +
+                "(" +
+                COLUMN_TIMESTAMP_CREATED + " BIGINTEGER PRIMARY KEY," +
+                COLUMN_TIMESTAMP_SCHEDULED + " BIGINTEGER," +
+                COLUMN_RECIPIENT_NUMBER + " TEXT," +
+                COLUMN_RECIPIENT_NAME + " TEXT," +
+                COLUMN_MESSAGE + " TEXT," +
+                COLUMN_STATUS + " TEXT," +
+                COLUMN_RESULT + " TEXT" +
+                ")";
+        db.execSQL(CREATE_SMS_TABLE);
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion != newVersion) {
+            db.execSQL("DROP TABLE IF EXISTS " + TABLE_SMS);
+            onCreate(db);
+        }
+    }
+
+    public void save(SmsModel sms) {
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_TIMESTAMP_SCHEDULED, sms.getTimestampScheduled());
+        values.put(COLUMN_RECIPIENT_NAME, sms.getRecipientName());
+        values.put(COLUMN_RECIPIENT_NUMBER, sms.getRecipientNumber());
+        values.put(COLUMN_MESSAGE, sms.getMessage());
+        values.put(COLUMN_STATUS, sms.getStatus());
+        values.put(COLUMN_RESULT, sms.getResult());
+        if (sms.getTimestampCreated() > 0) {
+            String whereClause = COLUMN_TIMESTAMP_CREATED + "=?";
+            String[] whereArgs = new String[] {sms.getTimestampCreated().toString()};
+            dbHelper.getWritableDatabase().update(TABLE_SMS, values, whereClause, whereArgs);
+        } else {
+            long timestampCreated = Calendar.getInstance().getTimeInMillis();
+            sms.setTimestampCreated(timestampCreated);
+            values.put(COLUMN_TIMESTAMP_CREATED, timestampCreated);
+            dbHelper.getWritableDatabase().insert(TABLE_SMS, null, values);
+        }
+    }
+
+    public Cursor getCursor() {
+        String selection = "";
+        return getCursor(selection);
+    }
+
+    public Cursor getCursor(String status) {
+        String[] columns = new String[] { "*", COLUMN_TIMESTAMP_CREATED + " AS _id" };
+        String selection = "";
+        String[] selectionArgs = new String[]{};
+        if (null != status && status.length() > 0) {
+            selection = COLUMN_STATUS + "=?";
+            selectionArgs = new String[] {status};
+        }
+        String orderBy = COLUMN_TIMESTAMP_CREATED + " DESC";
+        return dbHelper.getReadableDatabase().query(TABLE_SMS, columns, selection, selectionArgs, null, null, orderBy);
+    }
+
+    public SmsModel get(long timestampCreated) {
+        Cursor cursor = dbHelper.getReadableDatabase().query(
+                false,
+                TABLE_SMS,
+                new String[]{"*", COLUMN_TIMESTAMP_CREATED + " AS _id"},
+                COLUMN_TIMESTAMP_CREATED + "=?",
+                new String[]{Long.toString(timestampCreated)},
+                null,
+                null,
+                null,
+                "1"
+        );
+        if (cursor != null) {
+            ArrayList<SmsModel> results = getObjects(cursor);
+            cursor.close();
+            if (results.size() > 0) {
+                return results.get(0);
+            }
+        }
+        return null;
+    }
+
+    public ArrayList<SmsModel> get(String status) {
+        Cursor cursor = getCursor(status);
+        if (cursor != null) {
+            ArrayList<SmsModel> results = getObjects(cursor);
+            cursor.close();
+            return results;
+        }
+        return null;
+    }
+
+    public void delete(Long timestampCreated) {
+        String selection = COLUMN_TIMESTAMP_CREATED + "=?";
+        String[] selectionArgs = new String[] {timestampCreated.toString()};
+        dbHelper.getReadableDatabase().delete(TABLE_SMS, selection, selectionArgs);
+    }
+
+    private ArrayList<SmsModel> getObjects(Cursor cursor) {
+        ArrayList<SmsModel> result = new ArrayList<>();
+        int indexTimestampCreated = cursor.getColumnIndex(COLUMN_TIMESTAMP_CREATED);
+        int indexTimestampScheduled = cursor.getColumnIndex(COLUMN_TIMESTAMP_SCHEDULED);
+        int indexRecipientNumber = cursor.getColumnIndex(COLUMN_RECIPIENT_NUMBER);
+        int indexRecipientName = cursor.getColumnIndex(COLUMN_RECIPIENT_NAME);
+        int indexMessage = cursor.getColumnIndex(COLUMN_MESSAGE);
+        int indexStatus = cursor.getColumnIndex(COLUMN_STATUS);
+        int indexResult = cursor.getColumnIndex(COLUMN_RESULT);
+        SmsModel object;
+        while (cursor.moveToNext()) {
+            object = new SmsModel();
+            object.setTimestampCreated(cursor.getLong(indexTimestampCreated));
+            object.setTimestampScheduled(cursor.getLong(indexTimestampScheduled));
+            object.setRecipientNumber(cursor.getString(indexRecipientNumber));
+            object.setRecipientName(cursor.getString(indexRecipientName));
+            object.setMessage(cursor.getString(indexMessage));
+            object.setStatus(cursor.getString(indexStatus));
+            object.setResult(cursor.getString(indexResult));
+            result.add(object);
+        }
+        return result;
+    }
+}
+
+
+    Identify any of these issues:
+    AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+BigIntegerInstantiation: 
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+AvoidCalendarDateCreation  InefficientStringBuffering  StringInstantiation  UseStringBufferForStringAppends  ConsecutiveLiteralAppends  InsufficientStringBufferDeclaration  RedundantFieldInitializer  UseArrayListInsteadOfVector  UseArraysAsList  UseIndexOfChar  UseIOStreamsWithApacheCommonsFileItem  UseStringBufferLength  AddEmptyString  AvoidInstantiatingObjectsInLoops  AvoidArrayLoops  OptimizableToArrayCall  InefficientEmptyStringCheck  ConsecutiveAppendsShouldReuse  TooFewBranchesForSwitch  StringToString  BigIntegerInstantiation

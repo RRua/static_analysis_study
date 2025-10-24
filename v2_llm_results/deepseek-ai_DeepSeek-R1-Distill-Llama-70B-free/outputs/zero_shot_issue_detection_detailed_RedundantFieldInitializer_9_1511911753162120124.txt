@@ -1,0 +1,227 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright 2016 Allan Pichardo
+ * Copyright 2016 Niko Strijbol
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package be.ugent.zeus.hydra.urgent.player;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.support.v4.media.session.MediaSessionCompat;
+import android.util.Log;
+
+import org.threeten.bp.Instant;
+import org.threeten.bp.temporal.ChronoUnit;
+
+/**
+ * A simple implementation of a session callback that maps the methods to the {@link Playback}.
+ *
+ * This is the main controller for the state of the playback: all user-generated events are directed to this class.
+ *
+ * We handle streaming, not playing songs; this influences how the commands are translated:
+ * <ul>
+ *     <li>A pause command will result in a 'stop' call. This means the buffering also stops.</li>
+ *     <li>A stop command will result in the media player being destroyed.</li>
+ * </ul>
+ *
+ * This class will also handle the {@link AudioManager#ACTION_AUDIO_BECOMING_NOISY} case, by stopping the playback.
+ *
+ * @author Niko Strijbol.
+ */
+public class SimpleSessionCallback extends MediaSessionCompat.Callback implements AudioManager.OnAudioFocusChangeListener, MediaStateListener {
+
+    public static final String TAG = "SimpleSessionCallback";
+
+    private final IntentFilter intentFilter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+    private final BecomingNoisyReceiver myNoisyAudioStreamReceiver = new BecomingNoisyReceiver();
+
+    private Playback mediaManager;
+    private final Context context;
+    private final UrgentTrackProvider provider;
+    private boolean registered = false;
+    private final Runnable metadataUpdater;
+    private Runnable nextUpdate;
+
+    private final Handler handler = new Handler();
+
+    public SimpleSessionCallback(Context context, UrgentTrackProvider provider, Runnable metadataUpdater) {
+        this.context = context.getApplicationContext();
+        this.provider = provider;
+        this.metadataUpdater = metadataUpdater;
+    }
+
+    public void setMediaManager(Playback mediaManager) {
+        if (this.mediaManager != null) {
+            this.mediaManager.removeMediaStateListener(this);
+        }
+        this.mediaManager = mediaManager;
+        this.mediaManager.addMediaStateListener(this);
+    }
+
+    @Override
+    public void onPause() {
+        // Stop the media manager, but do not release everything.
+        mediaManager.stop(false);
+    }
+
+    @Override
+    public void onPlayFromMediaId(String mediaId, Bundle extras) {
+        if (UrgentTrackProvider.URGENT_ID.equals(mediaId)) {
+            onPlay();
+        }
+    }
+
+    @Override
+    public void onPlay() {
+        // Do nothing if we are already preparing or there is nothing to play.
+        if (provider.hasTrackInformation()) {
+            // Try and get audio focus
+            handlePlay();
+        } else {
+            provider.prepareMedia(success -> {
+                if (success) {
+                    handlePlay();
+                }
+            });
+        }
+    }
+
+    private void handlePlay() {
+        mediaManager.play(provider.getTrack());
+        scheduleMetadataUpdate();
+    }
+
+    @Override
+    public void onStop() {
+        cancelMetadataUpdate();
+        mediaManager.stop(true);
+    }
+
+    @Override
+    public void onAudioFocusChange(int focusChange) {
+        switch (focusChange) {
+            case AudioManager.AUDIOFOCUS_LOSS:
+                onStop();
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                onPause();
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                mediaManager.setVolume(0.5f, 0.5f);
+                break;
+            case AudioManager.AUDIOFOCUS_GAIN:
+                mediaManager.setVolume(1f, 1f);
+                onPlay();
+                break;
+        }
+    }
+
+    @Override
+    public void onStateChanged(int oldState, int newState) {
+        // If we are playing, register the receiver, otherwise not.
+        if (newState == MediaState.STARTED) {
+            if (!registered) {
+                context.registerReceiver(myNoisyAudioStreamReceiver, intentFilter);
+                registered = true;
+            }
+        } else {
+            if (registered) {
+                context.unregisterReceiver(myNoisyAudioStreamReceiver);
+                registered = false;
+            }
+        }
+    }
+
+    private class BecomingNoisyReceiver extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                // Stop the playback
+                onStop();
+            }
+        }
+    }
+
+    private void scheduleMetadataUpdate() {
+        Log.d(TAG, "scheduleMetadataUpdate");
+        cancelMetadataUpdate();
+        nextUpdate = getMetadataUpdate();
+
+        Instant time = Instant.now().plus(1, ChronoUnit.HOURS)
+                .truncatedTo(ChronoUnit.HOURS)
+                .plus(1, ChronoUnit.MINUTES);
+
+        long millis = Instant.now().until(time, ChronoUnit.MILLIS);
+        Log.d(TAG, "scheduleMetadataUpdate: scheduling update in " + millis + " millis.");
+        handler.postDelayed(nextUpdate, millis);
+    }
+
+    private void cancelMetadataUpdate() {
+        if (nextUpdate != null) {
+            Log.d(TAG, "cancelMetadataUpdate");
+            handler.removeCallbacks(nextUpdate);
+            nextUpdate = null;
+        }
+    }
+
+    private Runnable getMetadataUpdate() {
+        return () -> provider.prepareMedia(aBoolean -> {
+            if (aBoolean && metadataUpdater != null) {
+                metadataUpdater.run();
+                if (mediaManager.getState() == MediaState.STARTED || mediaManager.getState() == MediaState.PAUSED) {
+                    scheduleMetadataUpdate();
+                }
+            }
+        });
+    }
+}
+
+    Identify any of these issues:
+    OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+instances where `Arrays.asList()` could be used instead of manual loops, so this isn't applicable.  8. **UseIndexOfChar**: The code doesn't use `indexOf` for single characters, so this isn't relevant.  9. **UseIOStreamsWithApacheCommonsFileItem**: No file operations are present, so this isn't an issue.  10. **UseStringBufferForStringAppends**: There are no string concatenations in loops that would benefit from `StringBuilder` or `StringBuffer`.  11. **UseStringBufferLength**: No `StringBuffer` operations are present.  12. **AddEmptyString**: No instances of adding empty strings to literals.  13. **UselessParent** and **UselessLeaf**: These are layout issues, and the code provided doesn't involve UI layouts, so they don't apply.  14. **AnimatorKeep**: No animators or reflection accesses are present.  15. **ObsoleteSdkInt**: No SDK version checks are in the code.  16. **DuplicateDivider**: Not applicable as there's no RecyclerView usage.  17. **UseValueOf**: The code doesn't directly instantiate wrapper classes

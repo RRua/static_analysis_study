@@ -1,0 +1,145 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.inspiredandroid.linuxcommandbibliotheca.sql;
+
+import android.content.Context;
+import android.database.Cursor;
+
+import com.inspiredandroid.linuxcommandbibliotheca.models.CommandsDBTableModel;
+import com.readystatesoftware.sqliteasset.SQLiteAssetHelper;
+
+import java.util.ArrayList;
+
+/**
+ * Created by Simon Schubert
+ * TODO: replace with realm(?)
+ */
+public class CommandsDbHelper extends SQLiteAssetHelper {
+
+    // Update database version after update/schema change
+    public static final int DATABASE_VERSION = 4;
+    public static final String DATABASE_NAME = "commands.db";
+
+    public CommandsDbHelper(Context context)
+    {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        // needs to be set to recreate database after version change
+        setForcedUpgrade();
+    }
+
+    /**
+     * Get total counts of commands
+     *
+     * @return total count
+     */
+    public int getCommandsCount()
+    {
+        Cursor cursor = getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    /**
+     * Get all available commands
+     *
+     * @return
+     */
+    public Cursor getAllCommands(String bookmarks)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY case when " + CommandsDBTableModel.COL_ID + " in (" + bookmarks + ") then -1 else " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE end", null);
+        // return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE ASC", null);
+    }
+
+    /**
+     * Search commands and sort in a useful way. Example search for "man"
+     * 1. man
+     * 2. manpath
+     * 3. xman
+     *
+     * @param query search
+     * @return
+     */
+    public Cursor searchCommands(String query)
+    {
+        return getReadableDatabase().rawQuery("Select * from " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '%" + query + "%' " +
+                "ORDER BY " + CommandsDBTableModel.COL_NAME + " = '" + query + "' DESC," +
+                CommandsDBTableModel.COL_NAME + " LIKE '" + query + "%' DESC", null);
+    }
+
+    /**
+     * Fetch command from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_ID + " = " + id, null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandPagesFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES + " WHERE commandid = " + id, null);
+    }
+
+    /**
+     * Fetch command page
+     *
+     * @return
+     */
+    public Cursor getAllCommandPages()
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES, null);
+    }
+
+    /**
+     * @param difficulty maximum difficulty
+     * @param commands   list of commands which shouldn't be fetched because they were already used in the quiz session
+     * @return
+     */
+    public Cursor getQuiz(int difficulty, ArrayList<String> commands, int type)
+    {
+        String wherePart = CommandsDBTableModel.COL_NAME + " NOT LIKE ";
+        String whereClause = " AND type = " + type + " AND ";
+        for (String command : commands) {
+            whereClause += wherePart + "'" + command + "' AND ";
+        }
+
+        whereClause = whereClause.substring(0, whereClause.length() - 4);
+
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_DIFFICULTY + " <= '" + difficulty + "' " + whereClause, null);
+    }
+
+    /**
+     * Fetch quiz model from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getQuizCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **SQL Injection Vulnerability**: The `getAllCommands`, `searchCommands`, `getCommandFromName`, `getQuiz` methods are vulnerable to SQL injection attacks because they directly concatenate user input into the SQL query string.  2. **Potential Performance Issue**: The `getCommandsCount` method fetches all rows from the `TABLE_COMMANDS` table and then counts them, which can be inefficient for large tables. It would be better to use a `COUNT(*)` query instead. 3. **Potential Performance Issue**: The `searchCommands` method uses a `LIKE` query with a wildcard at the beginning and end of the search term, which can be slow for large tables because it prevents the database from using an index. 4. **Potential Performance Issue**: The `getQuiz` method builds a `WHERE` clause by concatenating strings, which can lead to a large number of different queries being executed. This can cause the database to spend a lot of time parsing and optimizing the queries, rather than executing them. 5. **Resource Leak**: Although the `getCommandsCount` method closes the cursor after use, other methods return the cursor without closing it, which can lead to resource leaks if the caller forgets to close the cursor. 6. **Potential Performance Issue**: The `getQuiz` method uses a `NOT LIKE` operator in a loop, which can be slow for large tables. It would be better to use a `NOT IN` operator with a single query. 7. **Potential Performance Issue**: The `getAllCommands` method uses a complex `ORDER BY` clause with a `CASE` expression, which can be slow for large tables. It would be better to use a simpler `ORDER BY` clause or to use an index on the `COL_NAME` column.

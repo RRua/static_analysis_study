@@ -1,0 +1,156 @@
+
+    Given the following performance issue:
+    DroppedData
+    on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+
+EditText emailField = findViewById(R.id.email);
+
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onSaveInstanceState(Bundle outState) {
+    outState.putString("email", emailField.getText().toString());
+    super.onSaveInstanceState(outState);
+}
+
+@Override
+protected void onRestoreInstanceState(Bundle savedInstanceState) {
+    emailField.setText(savedInstanceState.getString("email"));
+}
+
+
+Example 2:
+public class MyFragment extends Fragment {
+    private String inputData;
+}
+
+
+
+Expected fix:
+
+
+public class MyFragment extends Fragment {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setRetainInstance(true);
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.sdex.activityrunner.shortcut;
+
+import android.app.Dialog;
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.annotation.NonNull;
+import android.support.design.widget.TextInputLayout;
+import android.support.v4.app.DialogFragment;
+import android.support.v7.app.AlertDialog;
+import android.text.TextUtils;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.ImageView;
+
+import com.bumptech.glide.request.RequestOptions;
+import com.sdex.activityrunner.R;
+import com.sdex.activityrunner.db.activity.ActivityModel;
+import com.sdex.activityrunner.db.history.HistoryModel;
+import com.sdex.activityrunner.glide.GlideApp;
+import com.sdex.activityrunner.intent.LaunchParams;
+import com.sdex.activityrunner.intent.converter.HistoryToLaunchParamsConverter;
+import com.sdex.activityrunner.intent.converter.LaunchParamsToIntentConverter;
+import com.sdex.activityrunner.util.IntentUtils;
+import com.sdex.activityrunner.util.ObjectsCompat;
+
+public class AddShortcutDialogFragment extends DialogFragment {
+
+  public static final String TAG = "AddShortcutDialogFragment";
+
+  public static final String ARG_ACTIVITY_MODEL = "arg_activity_model";
+  public static final String ARG_HISTORY_MODEL = "arg_history_model";
+
+  public static AddShortcutDialogFragment newInstance(ActivityModel activityModel) {
+    Bundle args = new Bundle(1);
+    args.putSerializable(AddShortcutDialogFragment.ARG_ACTIVITY_MODEL, activityModel);
+    AddShortcutDialogFragment fragment = new AddShortcutDialogFragment();
+    fragment.setArguments(args);
+    return fragment;
+  }
+
+  public static AddShortcutDialogFragment newInstance(HistoryModel historyModel) {
+    Bundle args = new Bundle(1);
+    args.putSerializable(AddShortcutDialogFragment.ARG_HISTORY_MODEL, historyModel);
+    AddShortcutDialogFragment fragment = new AddShortcutDialogFragment();
+    fragment.setArguments(args);
+    return fragment;
+  }
+
+  @NonNull
+  @Override
+  public Dialog onCreateDialog(Bundle savedInstanceState) {
+    final ActivityModel activityModel =
+      (ActivityModel) ObjectsCompat.requireNonNull(getArguments())
+        .getSerializable(ARG_ACTIVITY_MODEL);
+    final HistoryModel historyModel =
+      (HistoryModel) ObjectsCompat.requireNonNull(getArguments())
+        .getSerializable(ARG_HISTORY_MODEL);
+
+    AlertDialog.Builder builder =
+      new AlertDialog.Builder(ObjectsCompat.requireNonNull(getActivity()));
+    View view = View.inflate(getActivity(), R.layout.dialog_add_shortcut, null);
+    final TextInputLayout labelViewLayout = view.findViewById(R.id.value_layout);
+    final EditText textName = view.findViewById(R.id.shortcut_name);
+    if (activityModel != null) {
+      textName.setText(activityModel.getName());
+      textName.setSelection(textName.getText().length());
+    }
+    final ImageView imageIcon = view.findViewById(R.id.app_icon);
+    GlideApp.with(this)
+      .load(activityModel != null ? activityModel : R.mipmap.ic_launcher)
+      .apply(new RequestOptions()
+        .fitCenter())
+      .into(imageIcon);
+    builder.setTitle(R.string.context_action_edit)
+      .setView(view)
+      .setPositiveButton(R.string.context_action_shortcut, null)
+      .setNegativeButton(android.R.string.cancel, null);
+    AlertDialog alertDialog = builder.create();
+    alertDialog.setOnShowListener(dialog -> alertDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+      .setOnClickListener(v -> {
+        labelViewLayout.setError(null);
+        String shortcutName = textName.getText().toString();
+        if (TextUtils.isEmpty(shortcutName)) {
+          labelViewLayout.setError(getString(R.string.shortcut_name_empty));
+          return;
+        }
+        if (activityModel != null) {
+          activityModel.setName(shortcutName);
+          IntentUtils.createLauncherIcon(getActivity(), activityModel);
+        } else {
+          createHistoryModelShortcut(historyModel, shortcutName);
+        }
+        dismiss();
+      }));
+    return alertDialog;
+  }
+
+  private void createHistoryModelShortcut(HistoryModel historyModel, String shortcutName) {
+    HistoryToLaunchParamsConverter historyToLaunchParamsConverter =
+      new HistoryToLaunchParamsConverter(historyModel);
+    LaunchParams launchParams = historyToLaunchParamsConverter.convert();
+    LaunchParamsToIntentConverter converter = new LaunchParamsToIntentConverter(launchParams);
+    Intent intent = converter.convert();
+    IntentUtils.createLauncherIcon(getActivity(), shortcutName, intent, R.mipmap.ic_launcher);
+  }
+}
+
+Okay, so I'm trying to figure out if the provided code has the DroppedData performance issue. From the examples given, the issue occurs when an Android app doesn't save and restore data properly when the activity or fragment is interrupted, like when the screen rotates or the app is paused. The fix involves using onSaveInstanceState and onRestoreInstanceState to save and restore the data.  Looking at the code, it's a DialogFragment called AddShortcutDialogFragment. It inflates a view with an EditText for the shortcut name. The problem is whether the text in this EditText is saved when the fragment's state changes.  In the current code, when the dialog is created (onCreateDialog), it sets the text of textName based on activityModel or historyModel. But I don't see any overridden methods like onSaveInstanceState or onRestoreInstanceState in the fragment. That means if the fragment is destroyed and recreated, the user's input in textName would be lost because it's not being saved anywhere.  So, if the user types something and then the device rotates, the dialog would restart, and the text would revert to whatever was set in activityModel or historyModel, not what the user entered. This is exactly the DroppedData issue described.  Therefore, the code does not handle saving and restoring the EditText's content, so the performance issue exists.   Exists

@@ -1,0 +1,125 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package ch.logixisland.anuto.view.level;
+
+import android.app.Activity;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.lang.ref.WeakReference;
+import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.List;
+
+import ch.logixisland.anuto.R;
+import ch.logixisland.anuto.business.level.LevelInfo;
+import ch.logixisland.anuto.business.level.LevelRepository;
+import ch.logixisland.anuto.business.score.HighScores;
+
+class LevelsAdapter extends BaseAdapter {
+
+    private final WeakReference<Activity> mActivityRef;
+    private final HighScores mHighScores;
+    private final List<LevelInfo> mLevelInfos;
+    private final List<Bitmap> mLevelThumbs;
+
+    LevelsAdapter(Activity activity, LevelRepository levelRepository, HighScores highScores) {
+        mActivityRef = new WeakReference<>(activity);
+        mLevelInfos = levelRepository.getLevels();
+        mHighScores = highScores;
+
+        mLevelThumbs = new ArrayList<>();
+        LevelThumbGenerator thumbGenerator = new LevelThumbGenerator();
+        for (LevelInfo levelInfo : mLevelInfos) {
+            mLevelThumbs.add(thumbGenerator.generateThumb(
+                    activity.getResources(),
+                    levelInfo.getLevelDataResId()));
+        }
+    }
+
+    static private class ViewHolder {
+        ImageView img_thumb;
+        TextView txt_name;
+        TextView txt_highscore;
+
+        ViewHolder(View view) {
+            img_thumb = (ImageView) view.findViewById(R.id.img_thumb);
+            txt_name = (TextView) view.findViewById(R.id.txt_name);
+            txt_highscore = (TextView) view.findViewById(R.id.txt_highscore);
+        }
+    }
+
+    @Override
+    public int getCount() {
+        return mLevelInfos.size();
+    }
+
+    @Override
+    public Object getItem(int position) {
+        return mLevelInfos.get(position);
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return 0;
+    }
+
+    @Override
+    public View getView(int position, View convertView, ViewGroup parent) {
+        Activity activity = mActivityRef.get();
+
+        if (activity == null) {
+            return convertView;
+        }
+
+        View levelItemView;
+
+        if (convertView == null) {
+            levelItemView = LayoutInflater.from(activity).inflate(R.layout.item_level_select, parent, false);
+        } else {
+            levelItemView = convertView;
+        }
+
+        Resources resources = activity.getResources();
+        LevelInfo levelInfo = mLevelInfos.get(position);
+        ViewHolder viewHolder = new ViewHolder(levelItemView);
+
+        viewHolder.txt_name.setText(resources.getString(levelInfo.getLevelNameResId()));
+        viewHolder.img_thumb.setImageBitmap(mLevelThumbs.get(position));
+
+        DecimalFormat fmt = new DecimalFormat("###,###,###,###");
+        String highScore = fmt.format(mHighScores.getHighScore(levelInfo.getLevelId()));
+        viewHolder.txt_highscore.setText(resources.getString(R.string.score) + ": " + highScore);
+
+        return levelItemView;
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. ViewHolder Pattern Misuse:
+   - A new ViewHolder instance is created every time in getView(), regardless of whether convertView is reused.
+   - This defeats the purpose of the ViewHolder pattern, which is to cache view lookups.
+   - The correct approach is to set the ViewHolder as a tag on the convertView when inflating it, and reuse it when convertView is non-null.
+
+2. DecimalFormat Instantiation in getView():
+   - A new DecimalFormat instance is created on every call to getView().
+   - Since getView() is called frequently during scrolling, this causes unnecessary object allocations and CPU overhead.
+   - DecimalFormat should be instantiated once (e.g., as a static or instance field) and reused.
+
+3. getItemId Returns Constant Zero:
+   - getItemId() always returns 0, which is not ideal if the adapter is used in views that rely on stable item IDs.
+   - Returning a unique ID (e.g., level ID) improves performance for some adapters by enabling view recycling optimizations.
+
+4. WeakReference to Activity:
+   - While this avoids memory leaks, if the activity is garbage collected, getView() returns the recycled convertView without rebinding data.
+   - This may cause inconsistent UI behavior.
+   - Proper lifecycle handling is recommended.
+
+No other significant performance issues detected.

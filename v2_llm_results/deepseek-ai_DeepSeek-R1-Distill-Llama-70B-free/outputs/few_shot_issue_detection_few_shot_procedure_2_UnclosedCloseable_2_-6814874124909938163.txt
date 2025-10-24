@@ -1,0 +1,197 @@
+
+    Given the following performance issue:
+    UnclosedCloseable
+    A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+FileInputStream fis = new FileInputStream(file);
+byte[] data = new byte[fis.available()];
+fis.read(data);
+
+
+
+Expected fix:
+
+
+try (FileInputStream fis = new FileInputStream(file)) {
+    byte[] data = new byte[fis.available()];
+    fis.read(data);
+}
+
+
+Example 2:
+
+Cursor cursor = db.rawQuery(...);
+// ... use cursor
+// Missing cursor.close()
+
+
+
+Expected fix:
+
+
+try (Cursor cursor = db.rawQuery(...)) {
+    // ... use cursor
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /* Copyright (C) 2017  olie.xdev <olie.xdev@googlemail.com>
+*
+*    This program is free software: you can redistribute it and/or modify
+*    it under the terms of the GNU General Public License as published by
+*    the Free Software Foundation, either version 3 of the License, or
+*    (at your option) any later version.
+*
+*    This program is distributed in the hope that it will be useful,
+*    but WITHOUT ANY WARRANTY; without even the implied warranty of
+*    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+*    GNU General Public License for more details.
+*
+*    You should have received a copy of the GNU General Public License
+*    along with this program.  If not, see <http://www.gnu.org/licenses/>
+*/
+
+package com.health.openscale.core.bluetooth;
+
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.preference.PreferenceManager;
+
+import com.health.openscale.core.OpenScale;
+import com.health.openscale.core.datatypes.ScaleMeasurement;
+import com.health.openscale.core.datatypes.ScaleUser;
+import com.health.openscale.core.utils.Converters;
+
+import java.util.Date;
+import java.util.Random;
+import java.util.UUID;
+
+public class BluetoothYunmaiMini extends BluetoothCommunication {
+    private final UUID WEIGHT_MEASUREMENT_SERVICE = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb");
+    private final UUID WEIGHT_MEASUREMENT_CHARACTERISTIC = UUID.fromString("0000ffe4-0000-1000-8000-00805f9b34fb");
+    private final UUID WEIGHT_CMD_SERVICE = UUID.fromString("0000ffe5-0000-1000-8000-00805f9b34fb");
+    private final UUID WEIGHT_CMD_CHARACTERISTIC = UUID.fromString("0000ffe9-0000-1000-8000-00805f9b34fb");
+
+    private final UUID WEIGHT_MEASUREMENT_CONFIG = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+
+    public BluetoothYunmaiMini(Context context) {
+        super(context);
+    }
+
+    @Override
+    public String deviceName() {
+        return "Yunmai Mini";
+    }
+
+    @Override
+    boolean nextInitCmd(int stateNr) {
+        switch (stateNr) {
+            case 0:
+                int user_id = getUniqueNumber();
+
+                final ScaleUser selectedUser = OpenScale.getInstance(context).getSelectedScaleUser();
+                byte sex = selectedUser.getGender().isMale() ? (byte)0x01 : (byte)0x02;
+                byte display_unit = selectedUser.getScaleUnit() == Converters.WeightUnit.KG ? (byte) 0x01 : (byte) 0x02;
+
+                byte[] user_add_or_query = new byte[]{(byte)0x0d, (byte)0x12, (byte)0x10, (byte)0x01, (byte)0x00, (byte) 0x00, (byte) ((user_id & 0xFF00) >> 8), (byte) ((user_id & 0xFF) >> 0), (byte)selectedUser.getBodyHeight(), (byte)sex, (byte) selectedUser.getAge(new Date()), (byte) 0x55, (byte) 0x5a, (byte) 0x00, (byte)0x00, (byte) display_unit, (byte) 0x03, (byte) 0x00 };
+                user_add_or_query[17] = xor_checksum(user_add_or_query);
+                writeBytes(WEIGHT_CMD_SERVICE, WEIGHT_CMD_CHARACTERISTIC, user_add_or_query);
+                break;
+            case 1:
+                long unix_time = new Date().getTime() / 1000;
+
+                byte[] set_time = new byte[]{(byte)0x0d, (byte) 0x0d, (byte) 0x11, (byte)((unix_time & 0xFF000000) >> 32), (byte)((unix_time & 0xFF0000) >> 16), (byte)((unix_time & 0xFF00) >> 8), (byte)((unix_time & 0xFF) >> 0), (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00, (byte)0x00};
+
+                set_time[12] = xor_checksum(set_time);
+                writeBytes(WEIGHT_CMD_SERVICE, WEIGHT_CMD_CHARACTERISTIC, set_time);
+                break;
+            case 2:
+                setNotificationOn(WEIGHT_MEASUREMENT_SERVICE, WEIGHT_MEASUREMENT_CHARACTERISTIC, WEIGHT_MEASUREMENT_CONFIG);
+                break;
+            case 3:
+                byte[] magic_bytes = new byte[]{(byte)0x0d, (byte)0x05, (byte)0x13, (byte)0x00, (byte)0x16};
+                writeBytes(WEIGHT_CMD_SERVICE, WEIGHT_CMD_CHARACTERISTIC, magic_bytes);
+                break;
+            default:
+                return false;
+        }
+
+        return true;
+    }
+
+    @Override
+    boolean nextBluetoothCmd(int stateNr) {
+        return false;
+    }
+
+    @Override
+    boolean nextCleanUpCmd(int stateNr) {
+        return false;
+    }
+
+    @Override
+    public void onBluetoothDataChange(BluetoothGatt bluetoothGatt, BluetoothGattCharacteristic gattCharacteristic) {
+        final byte[] data = gattCharacteristic.getValue();
+
+        if (data != null && data.length > 0) {
+
+            // if finished weighting?
+            if (data[3] == 0x02) {
+                parseBytes(data);
+            }
+        }
+    }
+
+    private void parseBytes(byte[] weightBytes) {
+        long unix_timestamp = ((weightBytes[5] & 0xFF) << 24) | ((weightBytes[6] & 0xFF) << 16) | ((weightBytes[7] & 0xFF) << 8) | (weightBytes[8] & 0xFF);
+        Date btDate = new Date();
+        btDate.setTime(unix_timestamp*1000);
+
+        float weight = (float) (((weightBytes[13] & 0xFF) << 8) | (weightBytes[14] & 0xFF)) / 100.0f;
+        float fat = (float)(((weightBytes[17] & 0xFF) << 8) | (weightBytes[18] & 0xFF)) / 100.0f;
+
+        ScaleMeasurement scaleBtData = new ScaleMeasurement();
+
+        final ScaleUser selectedUser = OpenScale.getInstance(context).getSelectedScaleUser();
+
+        scaleBtData.setConvertedWeight(weight, selectedUser.getScaleUnit());
+        scaleBtData.setFat(fat);
+        scaleBtData.setDateTime(btDate);
+
+        addScaleData(scaleBtData);
+    }
+
+    private int getUniqueNumber() {
+        int uniqueNumber;
+
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+
+        uniqueNumber = prefs.getInt("uniqueNumber", 0x00);
+
+        if (uniqueNumber == 0x00) {
+            Random r = new Random();
+            uniqueNumber = r.nextInt(65535 - 100 + 1) + 100;
+
+            prefs.edit().putInt("uniqueNumber", uniqueNumber).commit();
+        }
+
+        int userId = OpenScale.getInstance(context).getSelectedScaleUserId();
+
+        return uniqueNumber + userId;
+    }
+
+    private byte xor_checksum(byte[] data) {
+        byte checksum = 0x00;
+
+        for (int i=0; i<data.length-1; i++) {
+            checksum ^= data[i];
+        }
+
+        return checksum;
+    }
+}
+
+Alright, I'm trying to figure out if the provided Android code has the "UnclosedCloseable" performance issue. From the examples given, this issue occurs when a class implementing `java.io.Closeable` doesn't properly close its resources, like not calling `close()` or not using a try-with-resources block.  Looking at the code, I see that `BluetoothYunmaiMini` extends `BluetoothCommunication`. I'm not sure what's in `BluetoothCommunication`, but I can check the code provided. The class uses `BluetoothGatt`, `BluetoothGattCharacteristic`, and other Android Bluetooth classes. These classes implement `Closeable` or similar interfaces that require proper resource management.  In the `nextInitCmd` method, there are calls to `writeBytes()`, which probably writes data to a characteristic. I don't see any `close()` calls on `BluetoothGatt` or `BluetoothGattCharacteristic` objects here. Also, in the `onBluetoothDataChange` method, the code reads data from a characteristic but doesn't close anything.  I should check if any `Closeable` objects are being opened but not closed. For example, if `bluetoothGatt` is obtained and used, it should be closed when done. In the provided code, I don't see any `close()` calls on `bluetoothGatt` or any other `Closeable` resources. This could lead to resource leaks.  Additionally, the examples provided in the problem use try-with-resources blocks to ensure that resources are closed automatically. The code here doesn't use such blocks, which means manual closing is necessary, but it's not happening.  So, based on this analysis, the code likely has the "UnclosedCloseable" issue because it's not properly closing the Bluetooth resources it uses.   The code does not properly close resources like `BluetoothGatt` and `BluetoothGattCharacteristic`, leading to potential resource leaks. Therefore, the performance issue exists.  Exists

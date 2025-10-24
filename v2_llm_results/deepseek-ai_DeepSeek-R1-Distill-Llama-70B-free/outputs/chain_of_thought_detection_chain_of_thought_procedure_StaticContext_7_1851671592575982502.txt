@@ -1,0 +1,332 @@
+
+    Given the following performance issue:
+    In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code is inefficient because it can cause a memory leak by holding a static reference to the activity context.
+public static Context sContext = MainActivity.this; // Leaks!
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a WeakReference to avoid memory leaks by allowing the garbage collector to collect the activity context when it's no longer needed.
+public static WeakReference<Context> activity;
+
+
+Example 2:
+// Inefficient: This code is inefficient because it can cause a memory leak by holding a static reference to the activity context.
+public static Context sContext = fragment.this;
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a WeakReference to avoid memory leaks by allowing the garbage collector to collect the activity context when it's no longer needed.
+public static WeakReference<Context> fragment;
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /*
+ * Copyright © 2014 Jeff Corcoran
+ *
+ * This file is part of Hangar.
+ *
+ * Hangar is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Hangar is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Hangar.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+package ca.mimic.apphangar;
+
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.RemoteViews;
+
+import java.util.ArrayList;
+
+import ca.mimic.apphangar.Settings.PrefsGet;
+
+public class AppsWidget extends AppWidgetProvider {
+
+    protected static Context mContext;
+    protected static PrefsGet prefs;
+
+    protected static final int SMALL_ICONS = 0;
+    protected static final int LARGE_ICONS = 2;
+
+    protected static final int ICON_SMALL_HEIGHT = 40;
+    protected static final int ICON_SMALL_WIDTH = 36;
+    protected static final int ICON_MEDIUM_HEIGHT = 54;
+    protected static final int ICON_MEDIUM_WIDTH = 50;
+    protected static final int ICON_LARGE_HEIGHT = 70;
+    protected static final int ICON_LARGE_WIDTH = 64;
+
+    @Override
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        Tools.HangarLog("onUpdate [" + this.getClass().getCanonicalName() + "]");
+        mContext = context;
+
+        // (re?)start service.  This is specifically so if hangar gets updated the service
+        // is restarted
+        Intent intent = new Intent(context, WatchfulService.class);
+        context.startService(intent);
+    }
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        Tools.HangarLog("onReceive [" + this.getClass().getCanonicalName() + "]");
+        if (mContext == null)
+            mContext = context;
+
+        AppWidgetManager mgr = AppWidgetManager.getInstance(context);
+
+        int[] ids = mgr.getAppWidgetIds(new ComponentName(context, AppsWidget.class));
+
+        for(int id : ids) {
+            Tools.HangarLog("per id: " + id);
+            try {
+                Bundle options=mgr.getAppWidgetOptions(id);
+                updateAppWidget(context, mgr, id, options);
+            } catch (NullPointerException e) {
+                e.printStackTrace();
+                Tools.HangarLog("NPE onReceive");
+            }
+        }
+        super.onReceive(context, intent);
+    }
+
+    static int findDimensions(int widgetDimension, int itemDimension) {
+        return (int) Math.floor(widgetDimension / itemDimension);
+    }
+
+    static void updateAppWidget(Context context, AppWidgetManager appWidgetManager,
+            int appWidgetId, Bundle options) {
+
+        Tools.HangarLog("updateAppWidget (AppsWidget)");
+        prefs = new PrefsGet(context.getSharedPreferences("AppsWidget", Context.MODE_PRIVATE));
+
+        SharedPreferences mPrefs = prefs.prefsGet();
+
+        int rowLayout = R.layout.apps_widget_row;
+        int itemLayout = R.layout.apps_widget_item;
+
+        int itemHeight = ICON_MEDIUM_HEIGHT;
+        int itemWidth = ICON_MEDIUM_WIDTH;
+
+        final int TOP_ROW = 1;
+        final int BOT_ROW = 2;
+
+        int iconSize = Integer.parseInt(mPrefs.getString(Settings.ICON_SIZE_PREFERENCE, Integer.toString(Settings.ICON_SIZE_DEFAULT)));
+        int mGravity = Integer.parseInt(mPrefs.getString(Settings.ALIGNMENT_PREFERENCE, Integer.toString(Settings.ALIGNMENT_DEFAULT)));
+
+        // setSize
+        switch (iconSize) {
+            case SMALL_ICONS:
+                rowLayout = R.layout.apps_widget_row_small;
+                itemHeight = ICON_SMALL_HEIGHT;
+                itemWidth = ICON_SMALL_WIDTH;
+                break;
+            case LARGE_ICONS:
+                rowLayout = R.layout.apps_widget_row_large;
+                itemHeight = ICON_LARGE_HEIGHT;
+                itemWidth = ICON_LARGE_WIDTH;
+                break;
+        }
+
+        boolean appsNoByWidgetSize = mPrefs.getBoolean(Settings.APPS_BY_WIDGET_SIZE_PREFERENCE, Settings.APPS_BY_WIDGET_SIZE_DEFAULT);
+        int appsNoH;
+        int appsNoW;
+        boolean autoHeight = true;
+
+        Tools.HangarLog("minHeight: " + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT));
+        Tools.HangarLog("maxHeight: " + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT));
+        Tools.HangarLog("minWidth: " + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH));
+        Tools.HangarLog("maxWidth: " + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH));
+        appsNoH = findDimensions(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT), itemHeight);
+        appsNoW = findDimensions(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH), itemWidth);
+        Tools.HangarLog("appsNoH: " + appsNoH + " appsNoW: " + appsNoW);
+
+        if (appsNoH == 0) {
+            appsNoH = 1;
+            autoHeight = false;
+        }
+
+        if (context.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE){
+            float widgetHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT);
+
+            appsNoH = findDimensions((int) widgetHeight, itemHeight);
+            int origWidgetHeight = appsNoH;
+
+            if (iconSize > SMALL_ICONS) {
+                if (iconSize == LARGE_ICONS) {
+                    appsNoH = findDimensions(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT), itemHeight);
+
+                    if (appsNoH == 0 && widgetHeight > 0) {
+                        Tools.HangarLog("Widget height > 0 but < 1 for iconSize.  Setting lower size");
+                        rowLayout = R.layout.apps_widget_row;
+                        itemWidth = ICON_MEDIUM_WIDTH;
+                    }
+                }
+                // Are we medium (either originally or via the above if?
+                if (itemWidth == ICON_MEDIUM_WIDTH) {
+                    appsNoH = findDimensions(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT), ICON_MEDIUM_HEIGHT);
+
+                    if (appsNoH == 0 && widgetHeight > 0) {
+                        Tools.HangarLog("Widget height > 0 but < 1 for iconSize.  Setting lower size");
+                        rowLayout = R.layout.apps_widget_row_small;
+                        itemWidth = ICON_SMALL_WIDTH;
+                        // Get rid of the alignment wonkiness when forcing small icons
+                        mGravity = Settings.ALIGNMENT_DEFAULT;
+                    }
+                }
+            }
+
+            if (origWidgetHeight == 0) {
+                appsNoH = 1;
+                autoHeight = false;
+            }
+
+            appsNoW = findDimensions(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH), itemWidth);
+            if (appsNoByWidgetSize && appsNoW > 0) {
+                Tools.HangarLog("Landscape! appsNoByWidgetSize=true, appsNo=" + appsNoW);
+            } else {
+                appsNoW = Integer.parseInt(mPrefs.getString(Settings.STATS_WIDGET_APPSNO_LS_PREFERENCE, Integer.toString(Settings.APPS_WIDGET_APPSNO_LS_DEFAULT)));
+            }
+            Tools.HangarLog("LANDSCAPE");
+        } else {
+            if (appsNoByWidgetSize && appsNoW > 0) {
+                Tools.HangarLog("appsNoByWidgetSize=true, appsNo=" + appsNoH);
+            } else {
+                appsNoW = Integer.parseInt(mPrefs.getString(Settings.STATS_WIDGET_APPSNO_PREFERENCE, Integer.toString(Settings.APPS_WIDGET_APPSNO_DEFAULT)));
+            }
+        }
+
+        int getBackgroundColor = mPrefs.getInt(Settings.BACKGROUND_COLOR_PREFERENCE, Settings.BACKGROUND_COLOR_DEFAULT);
+
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.apps_widget);
+
+        views.setInt(R.id.viewCont, "setGravity", mGravity);
+
+        TasksDataSource db = TasksDataSource.getInstance(context);
+        db.open();
+
+        int gridSize = (appsNoH * appsNoW);
+        // numOfIcons should not exceed 35 (CPU reasons, etc)
+        int numOfIcons = (appsNoH * appsNoW > Settings.TASKLIST_QUEUE_SIZE) ? Settings.TASKLIST_QUEUE_SIZE : (appsNoH * appsNoW);
+
+        if (autoHeight && !appsNoByWidgetSize) {
+            // Manual app # is selected.  Icons are split automatically from height.
+            numOfIcons = appsNoW;
+        }
+        int queueSize = (Math.ceil(numOfIcons * 1.2f)) < Settings.APPLIST_QUEUE_SIZE ? Settings.APPLIST_QUEUE_SIZE : (int) Math.ceil(numOfIcons * 1.2f);
+
+        String taskPackage = context.getPackageName();
+
+        boolean weightedRecents = mPrefs.getBoolean(Settings.WEIGHTED_RECENTS_PREFERENCE,
+                Settings.WEIGHTED_RECENTS_DEFAULT);
+        ArrayList<Tools.TaskInfo> appList = Tools.buildTaskList(context, db, queueSize, weightedRecents, true);
+
+        boolean ignorePinned = mPrefs.getBoolean(Settings.IGNORE_PINNED_PREFERENCE,
+                Settings.IGNORE_PINNED_DEFAULT);
+        if (!ignorePinned) {
+            ArrayList<Tools.TaskInfo> pinnedList = Tools.buildPinnedList(mContext, db);
+            appList = new Tools().getPinnedTasks(context, pinnedList, appList, numOfIcons, false);
+        }
+
+        db.close();
+
+        int imageButtonLayout = context.getResources().getIdentifier("imageButton", "id", taskPackage);
+        int imageContLayout = context.getResources().getIdentifier("imageCont", "id", taskPackage);
+
+        AppDrawer appDrawer = new AppDrawer(taskPackage);
+        appDrawer.createRow(rowLayout, R.id.viewRow);
+        appDrawer.setImageLayouts(imageButtonLayout, imageContLayout);
+        appDrawer.setPrefs(mPrefs);
+        appDrawer.setContext(mContext);
+        appDrawer.setRowBackgroundColor(getBackgroundColor, TOP_ROW);
+        appDrawer.setCount(numOfIcons, Settings.TASKLIST_QUEUE_SIZE, true);
+
+        if (autoHeight && !appsNoByWidgetSize) {
+            appsNoW = (int) Math.ceil((double) appsNoW / appsNoH);
+            Tools.HangarLog("autoHeight true (start), appsNoW=" + appsNoW);
+        }
+        int filledConts = 0;
+        int filledRows = 1;
+
+        Tools.HangarLog("appsNoW: " + appsNoW + " appList.size(): " + appList.size() + " numOfIcons: " + numOfIcons);
+
+        views.removeAllViews(R.id.viewCont);
+
+        for (int i=0; i <= gridSize; i++) {
+            if (filledConts == appsNoW || i == gridSize) {
+                Tools.HangarLog("i: " + i + " filledConts: " + filledConts);
+                views.addView(R.id.viewCont, appDrawer.getRow());
+                if (i >= numOfIcons && !appsNoByWidgetSize)
+                    break;
+                boolean lineBreak = (appsNoByWidgetSize && appList.size() > i) || (!appsNoByWidgetSize && numOfIcons > i);
+                if (filledRows < appsNoH && filledConts < numOfIcons && lineBreak) {
+                    appDrawer.createRow(rowLayout, R.id.viewRow);
+                    appDrawer.setRowBackgroundColor(getBackgroundColor);
+
+                    filledConts = 0;
+                    filledRows++;
+                } else {
+                    break;
+                }
+            }
+
+            Tools.TaskInfo newItemTask;
+            if (i >= appList.size()) {
+                newItemTask = new Tools.TaskInfo(null);
+            } else {
+                newItemTask = appList.get(i);
+            }
+
+            boolean newItem = appDrawer.newItem(newItemTask, itemLayout);
+
+            if (!newItem) {
+                numOfIcons++;
+                continue;
+            }
+
+            filledConts += 1;
+
+            if (i >= numOfIcons || i >= appList.size()) {
+                appDrawer.setItemVisibility(View.INVISIBLE);
+                appDrawer.addItem();
+                continue;
+            }
+
+            appDrawer.addItem();
+        }
+        // Last row is bottom row
+        appDrawer.setRowBackgroundColor(getBackgroundColor, BOT_ROW);
+        // Instruct the widget manager to update the widget
+        appWidgetManager.updateAppWidget(appWidgetId, views);
+    }
+
+}
+
+
+
+Alright, let's tackle this problem step by step. The issue at hand is whether declaring a static Context field in an Android application leads to a memory leak. From the examples provided, it seems that holding a static reference to a Context, like an Activity or Fragment, can indeed cause memory leaks because the garbage collector cannot collect the Context as long as there's a strong reference to it.  Looking at the code provided, I see that there's a class called `AppsWidget` which extends `AppWidgetProvider`. Inside this class, there are two static fields:  1. `protected static Context mContext;` 2. `protected static PrefsGet prefs;`  The `mContext` is assigned in two places: once in the `onUpdate` method and again in the `onReceive` method. This immediately raises a red flag because `mContext` is a static field, meaning it's associated with the class itself, not an instance of the class. Since `AppsWidget` is likely used across the application, this static Context could persist long after the Activity or Fragment it references has been destroyed.  In the `onUpdate` method, `mContext = context;` assigns the current Context to this static field. Similarly, in `onReceive`, if `mContext` is null, it assigns the Context again. This means that as long as `AppsWidget` is used, `mContext` will hold onto a Context that might not be needed anymore, preventing it from being garbage collected and potentially causing a memory leak.  The `prefs` field is also static, but since it's an instance of `PrefsGet` which likely holds a reference to SharedPreferences, it's less directly problematic than `mContext`. However, it's still worth considering whether it needs to be static or if it can be managed differently to avoid unnecessary memory retention.  To fix this issue, the examples provided suggest using a `WeakReference<Context>` instead of a strong reference. A `WeakReference` allows the garbage collector to collect the referenced object when there are no more strong references to it, which would prevent the memory leak.  So, the plan is to replace the static `Context` field with a static `WeakReference<Context>`. This way, the Context can be garbage collected when it's no longer needed, preventing a memory leak.  However, I need to ensure that wherever `mContext` is used, it's properly checked for null and that the `WeakReference` is handled correctly. This might involve getting the Context from the `WeakReference` each time it's needed and ensuring that it's not null before using it.  Another thing to consider is whether `mContext` is necessary at all. If the Context is only needed within specific methods, perhaps it can be passed as a parameter instead of being stored in a static field. This would eliminate the need for a static reference altogether.  In summary, the key steps are:  1. Identify all static Context fields that could lead to memory leaks. 2. Replace strong references with `WeakReference` to allow garbage collection. 3. Ensure that the Context is properly retrieved and checked before use. 4. Consider alternative approaches, like passing the Context as a parameter, to avoid static references when possible.  By following these steps, the memory leak issue can be effectively addressed.   To address the memory leak issue caused by the static Context field in the `AppsWidget` class, we will replace the strong reference with a `WeakReference`. This allows the garbage collector to collect the Context when it is no longer needed, preventing a memory leak. Here's the step-by-step solution:  1. **Replace the static Context field with a WeakReference:**    - Change `protected static Context mContext;` to `protected static WeakReference<Context> mContext;`.  2. **Update the assignments to use the WeakReference:**    - In the `onUpdate` method, assign the context using `mContext = new WeakReference<>(context);`.    - Similarly, in the `onReceive` method, assign the context using `mContext = new WeakReference<>(context);`.  3. **Retrieve the Context safely when needed:**    - When accessing `mContext`, first check if it is not null and then get the Context using `mContext.get()`.    - Ensure that the retrieved Context is not null before using it to avoid NullPointerExceptions.  4. **Consider alternative approaches:**    - If possible, pass the Context as a parameter to methods instead of storing it statically. This can further reduce the risk of memory leaks.  By implementing these changes, the static Context field will no longer prevent the garbage collector from doing its job, thus mitigating the memory leak issue.  **Fixed Code Example:**  ```java public class AppsWidget extends AppWidgetProvider {      protected static WeakReference<Context> mContext;     protected static PrefsGet prefs;      // ... rest of the class remains unchanged ...      @Override     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {         Tools.HangarLog("onUpdate [" + this.getClass().getCanonicalName() + "]");         mContext = new WeakReference<>(context);          // (re?)start service.  This is specifically so if hangar gets updated the service         // is restarted         Intent intent = new Intent(context, WatchfulService.class);         context.startService(intent);     }      @Override     public void onReceive(Context context, Intent intent) {         Tools.HangarLog("onReceive [" + this.getClass().getCanonicalName() + "]");         if (mContext == null || mContext.get() == null)             mContext = new WeakReference<>(context);          // ... rest of the method remains unchanged ...     }      // ... rest of the class remains unchanged ... } ```  **Note:** When using `mContext.get()`, always check for null to prevent potential NullPointerExceptions.

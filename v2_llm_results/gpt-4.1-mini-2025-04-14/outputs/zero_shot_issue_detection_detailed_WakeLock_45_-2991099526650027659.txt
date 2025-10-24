@@ -1,0 +1,586 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2015 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.android.deskclock.stopwatch;
+
+import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.support.annotation.NonNull;
+import android.support.v7.widget.LinearLayoutManager;
+import android.support.v7.widget.RecyclerView;
+import android.support.v7.widget.SimpleItemAnimator;
+import android.transition.AutoTransition;
+import android.transition.Transition;
+import android.transition.TransitionManager;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+
+import com.android.deskclock.DeskClockFragment;
+import com.android.deskclock.LogUtils;
+import com.android.deskclock.R;
+import com.android.deskclock.Utils;
+import com.android.deskclock.data.DataModel;
+import com.android.deskclock.data.Lap;
+import com.android.deskclock.data.Stopwatch;
+import com.android.deskclock.events.Events;
+import com.android.deskclock.timer.CountingTimerView;
+import com.android.deskclock.uidata.TabListener;
+import com.android.deskclock.uidata.UiDataModel;
+import com.android.deskclock.uidata.UiDataModel.Tab;
+
+import static android.content.Context.ACCESSIBILITY_SERVICE;
+import static android.view.View.GONE;
+import static android.view.View.INVISIBLE;
+import static android.view.View.VISIBLE;
+import static com.android.deskclock.FabContainer.UpdateType.FAB_AND_BUTTONS_IMMEDIATE;
+import static com.android.deskclock.uidata.UiDataModel.Tab.STOPWATCH;
+
+/**
+ * Fragment that shows the stopwatch and recorded laps.
+ */
+public final class StopwatchFragment extends DeskClockFragment {
+
+    private static final String TAG = "StopwatchFragment";
+
+    /**
+     * Keep the screen on when this tab is selected.
+     */
+    private final TabListener mTabWatcher = new TabWatcher();
+
+    /**
+     * Scheduled to update the stopwatch time and current lap time while stopwatch is running.
+     */
+    private final Runnable mTimeUpdateRunnable = new TimeUpdateRunnable();
+
+    /**
+     * Used to determine when talk back is on in order to lower the time update rate.
+     */
+    private AccessibilityManager mAccessibilityManager;
+
+    /**
+     * {@code true} while the {@link #mLapsList} is transitioning between shown and hidden.
+     */
+    private boolean mLapsListIsTransitioning;
+
+    /**
+     * The data source for {@link #mLapsList}.
+     */
+    private LapsAdapter mLapsAdapter;
+
+    /**
+     * The layout manager for the {@link #mLapsAdapter}.
+     */
+    private LinearLayoutManager mLapsLayoutManager;
+
+    /**
+     * Draws the reference lap while the stopwatch is running.
+     */
+    private StopwatchCircleView mTime;
+
+    /**
+     * Displays the recorded lap times.
+     */
+    private RecyclerView mLapsList;
+
+    /**
+     * Displays the current stopwatch time.
+     */
+    private CountingTimerView mTimeText;
+
+    /**
+     * The public no-arg constructor required by all fragments.
+     */
+    public StopwatchFragment() {
+        super(STOPWATCH);
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle state) {
+        mLapsAdapter = new LapsAdapter(getActivity());
+        mLapsLayoutManager = new LinearLayoutManager(getActivity());
+
+        final View v = inflater.inflate(R.layout.stopwatch_fragment, container, false);
+        mTime = (StopwatchCircleView) v.findViewById(R.id.stopwatch_time);
+        mLapsList = (RecyclerView) v.findViewById(R.id.laps_list);
+        ((SimpleItemAnimator) mLapsList.getItemAnimator()).setSupportsChangeAnimations(false);
+        mLapsList.setLayoutManager(mLapsLayoutManager);
+        mLapsList.setAdapter(mLapsAdapter);
+
+        // Timer text serves as a virtual start/stop button.
+        mTimeText = (CountingTimerView) v.findViewById(R.id.stopwatch_time_text);
+        mTimeText.setVirtualButtonEnabled(true);
+        mTimeText.registerVirtualButtonAction(new ToggleStopwatchRunnable());
+
+        return v;
+    }
+
+    @Override
+    public void onActivityCreated(Bundle savedInstanceState) {
+        super.onActivityCreated(savedInstanceState);
+
+        mAccessibilityManager =
+                (AccessibilityManager) getActivity().getSystemService(ACCESSIBILITY_SERVICE);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+
+        // Conservatively assume the data in the adapter has changed while the fragment was paused.
+        mLapsAdapter.notifyDataSetChanged();
+
+        // Draw the current stopwatch and lap times.
+        updateTime();
+
+        // Start updates if the stopwatch is running; blink text if it is paused.
+        switch (getStopwatch().getState()) {
+            case RUNNING:
+                acquireWakeLock();
+                mTime.update();
+                startUpdatingTime();
+                break;
+            case PAUSED:
+                mTimeText.blinkTimeStr(true);
+                break;
+        }
+
+        // Adjust the visibility of the list of laps.
+        showOrHideLaps(false);
+
+        // Start watching for page changes away from this fragment.
+        UiDataModel.getUiDataModel().addTabListener(mTabWatcher);
+
+        // View is hidden in onPause, make sure it is visible now.
+        final View view = getView();
+        if (view != null) {
+            view.setVisibility(VISIBLE);
+        }
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+
+        final View view = getView();
+        if (view != null) {
+            // Make the view invisible because when the lock screen is activated, the window stays
+            // active under it. Later, when unlocking the screen, we see the old stopwatch time for
+            // a fraction of a second.
+            getView().setVisibility(INVISIBLE);
+        }
+
+        // Stop all updates while the fragment is not visible.
+        stopUpdatingTime();
+        mTimeText.blinkTimeStr(false);
+
+        // Stop watching for page changes away from this fragment.
+        UiDataModel.getUiDataModel().removeTabListener(mTabWatcher);
+
+        // Release the wake lock if it is currently held.
+        releaseWakeLock();
+    }
+
+    @Override
+    public void onFabClick(@NonNull ImageView fab) {
+        toggleStopwatchState();
+    }
+
+    @Override
+    public void onLeftButtonClick(@NonNull ImageButton left) {
+        switch (getStopwatch().getState()) {
+            case RUNNING:
+                doAddLap();
+                break;
+            case PAUSED:
+                doReset();
+                break;
+        }
+    }
+
+    @Override
+    public void onRightButtonClick(@NonNull ImageButton right) {
+        doShare();
+    }
+
+    @Override
+    public void onUpdateFab(@NonNull ImageView fab) {
+        if (getStopwatch().isRunning()) {
+            fab.setImageResource(R.drawable.ic_pause_white_24dp);
+            fab.setContentDescription(fab.getResources().getString(R.string.sw_pause_button));
+        } else {
+            fab.setImageResource(R.drawable.ic_start_white_24dp);
+            fab.setContentDescription(fab.getResources().getString(R.string.sw_start_button));
+        }
+        fab.setVisibility(VISIBLE);
+    }
+
+    @Override
+    public void onUpdateFabButtons(@NonNull ImageButton left, @NonNull ImageButton right) {
+        right.setImageResource(R.drawable.ic_share);
+        right.setContentDescription(right.getResources().getString(R.string.sw_share_button));
+
+        switch (getStopwatch().getState()) {
+            case RESET:
+                left.setEnabled(false);
+                left.setVisibility(INVISIBLE);
+                right.setVisibility(INVISIBLE);
+                break;
+            case RUNNING:
+                left.setImageResource(R.drawable.ic_lap);
+                left.setContentDescription(left.getResources().getString(R.string.sw_lap_button));
+                left.setEnabled(canRecordMoreLaps());
+                left.setVisibility(canRecordMoreLaps() ? VISIBLE : INVISIBLE);
+                right.setVisibility(INVISIBLE);
+                break;
+            case PAUSED:
+                left.setEnabled(true);
+                left.setImageResource(R.drawable.ic_reset);
+                left.setContentDescription(left.getResources().getString(R.string.sw_reset_button));
+                left.setVisibility(VISIBLE);
+                right.setVisibility(VISIBLE);
+                break;
+        }
+    }
+
+    /**
+     * Start the stopwatch.
+     */
+    private void doStart() {
+        Events.sendStopwatchEvent(R.string.action_start, R.string.label_deskclock);
+
+        // Update the stopwatch state.
+        DataModel.getDataModel().startStopwatch();
+
+        // Start UI updates.
+        startUpdatingTime();
+        mTime.update();
+        mTimeText.blinkTimeStr(false);
+
+        // Update button states.
+        updateFab(FAB_AND_BUTTONS_IMMEDIATE);
+
+        // Acquire the wake lock.
+        acquireWakeLock();
+    }
+
+    /**
+     * Pause the stopwatch.
+     */
+    private void doPause() {
+        Events.sendStopwatchEvent(R.string.action_pause, R.string.label_deskclock);
+
+        // Update the stopwatch state
+        DataModel.getDataModel().pauseStopwatch();
+
+        // Redraw the paused stopwatch time.
+        updateTime();
+
+        // Stop UI updates.
+        stopUpdatingTime();
+        mTimeText.blinkTimeStr(true);
+
+        // Update button states.
+        updateFab(FAB_AND_BUTTONS_IMMEDIATE);
+
+        // Release the wake lock.
+        releaseWakeLock();
+    }
+
+    /**
+     * Reset the stopwatch.
+     */
+    private void doReset() {
+        Events.sendStopwatchEvent(R.string.action_reset, R.string.label_deskclock);
+
+        // Update the stopwatch state.
+        DataModel.getDataModel().resetStopwatch();
+
+        // Clear the laps.
+        showOrHideLaps(true);
+
+        // Clear the times.
+        mTime.postInvalidateOnAnimation();
+        mTimeText.setTime(0, true, true);
+        mTimeText.blinkTimeStr(false);
+
+        // Update button states.
+        updateFab(FAB_AND_BUTTONS_IMMEDIATE);
+
+        // Release the wake lock.
+        releaseWakeLock();
+    }
+
+    /**
+     * Send stopwatch time and lap times to an external sharing application.
+     */
+    private void doShare() {
+        final String[] subjects = getResources().getStringArray(R.array.sw_share_strings);
+        final String subject = subjects[(int) (Math.random() * subjects.length)];
+        final String text = mLapsAdapter.getShareText();
+
+        @SuppressLint("InlinedApi")
+        @SuppressWarnings("deprecation")
+        final Intent shareIntent = new Intent(Intent.ACTION_SEND)
+                .addFlags(Utils.isLOrLater() ? Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+                        : Intent.FLAG_ACTIVITY_CLEAR_WHEN_TASK_RESET)
+                .putExtra(Intent.EXTRA_SUBJECT, subject)
+                .putExtra(Intent.EXTRA_TEXT, text)
+                .setType("text/plain");
+
+        final Context context = getActivity();
+        final String title = context.getString(R.string.sw_share_button);
+        final Intent shareChooserIntent = Intent.createChooser(shareIntent, title);
+        try {
+            context.startActivity(shareChooserIntent);
+        } catch (ActivityNotFoundException anfe) {
+            LogUtils.e("No compatible receiver is found");
+        }
+    }
+
+    /**
+     * Record and add a new lap ending now.
+     */
+    private void doAddLap() {
+        Events.sendStopwatchEvent(R.string.action_lap, R.string.label_deskclock);
+
+        // Record a new lap.
+        final Lap lap = mLapsAdapter.addLap();
+        if (lap == null) {
+            return;
+        }
+
+        // Update button states.
+        updateFab(FAB_AND_BUTTONS_IMMEDIATE);
+
+        if (lap.getLapNumber() == 1) {
+            // Child views from prior lap sets hang around and blit to the screen when adding the
+            // first lap of the subsequent lap set. Remove those superfluous children here manually
+            // to ensure they aren't seen as the first lap is drawn.
+            mLapsList.removeAllViewsInLayout();
+
+            // Start animating the reference lap.
+            mTime.update();
+
+            // Recording the first lap transitions the UI to display the laps list.
+            showOrHideLaps(false);
+        }
+
+        // Ensure the newly added lap is visible on screen.
+        mLapsList.scrollToPosition(0);
+    }
+
+    /**
+     * Show or hide the list of laps.
+     */
+    private void showOrHideLaps(boolean clearLaps) {
+        final Transition transition = new AutoTransition()
+                .addListener(new Transition.TransitionListener() {
+                    @Override
+                    public void onTransitionStart(Transition transition) {
+                        mLapsListIsTransitioning = true;
+                    }
+
+                    @Override
+                    public void onTransitionEnd(Transition transition) {
+                        mLapsListIsTransitioning = false;
+                    }
+
+                    @Override
+                    public void onTransitionCancel(Transition transition) {
+                    }
+
+                    @Override
+                    public void onTransitionPause(Transition transition) {
+                    }
+
+                    @Override
+                    public void onTransitionResume(Transition transition) {
+                    }
+                });
+
+        final ViewGroup sceneRoot = (ViewGroup) getView();
+        TransitionManager.beginDelayedTransition(sceneRoot, transition);
+
+        if (clearLaps) {
+            mLapsAdapter.clearLaps();
+        }
+
+        final boolean lapsVisible = mLapsAdapter.getItemCount() > 0;
+        mLapsList.setVisibility(lapsVisible ? VISIBLE : GONE);
+    }
+
+    private void acquireWakeLock() {
+        if (isTabSelected()) {
+            getActivity().getWindow()
+                    .addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    private void releaseWakeLock() {
+        getActivity().getWindow()
+                .clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    /**
+     * Either pause or start the stopwatch based on its current state.
+     */
+    private void toggleStopwatchState() {
+        if (getStopwatch().isRunning()) {
+            doPause();
+        } else {
+            doStart();
+        }
+    }
+
+    private Stopwatch getStopwatch() {
+        return DataModel.getDataModel().getStopwatch();
+    }
+
+    private boolean canRecordMoreLaps() {
+        return DataModel.getDataModel().canAddMoreLaps();
+    }
+
+    /**
+     * Post the first runnable to update times within the UI. It will reschedule itself as needed.
+     */
+    private void startUpdatingTime() {
+        // Ensure only one copy of the runnable is ever scheduled by first stopping updates.
+        stopUpdatingTime();
+        mTime.post(mTimeUpdateRunnable);
+    }
+
+    /**
+     * Remove the runnable that updates times within the UI.
+     */
+    private void stopUpdatingTime() {
+        mTime.removeCallbacks(mTimeUpdateRunnable);
+    }
+
+    /**
+     * Update all time displays based on a single snapshot of the stopwatch progress. This includes
+     * the stopwatch time drawn in the circle, the current lap time and the total elapsed time in
+     * the list of laps.
+     */
+    private void updateTime() {
+        // Compute the total time of the stopwatch.
+        final long totalTime = getStopwatch().getTotalTime();
+
+        // Update the total time display.
+        mTimeText.setTime(totalTime, true, true);
+
+        // Update the current lap.
+        final boolean currentLapIsVisible = mLapsLayoutManager.findFirstVisibleItemPosition() == 0;
+        if (!mLapsListIsTransitioning && currentLapIsVisible) {
+            mLapsAdapter.updateCurrentLap(mLapsList, totalTime);
+        }
+    }
+
+    /**
+     * This runnable periodically updates times throughout the UI. It stops these updates when the
+     * stopwatch is no longer running.
+     */
+    private final class TimeUpdateRunnable implements Runnable {
+        @Override
+        public void run() {
+            final long startTime = SystemClock.elapsedRealtime();
+
+            updateTime();
+
+            if (getStopwatch().isRunning()) {
+                // The stopwatch is still running so execute this runnable again after a delay.
+                final boolean talkBackOn = mAccessibilityManager.isTouchExplorationEnabled();
+
+                // Grant longer time between redraws when talk-back is on to let it catch up.
+                final int period = talkBackOn ? 500 : 25;
+
+                // Try to maintain a consistent period of time between redraws.
+                final long endTime = SystemClock.elapsedRealtime();
+                final long delay = Math.max(0, startTime + period - endTime);
+
+                mTime.postDelayed(this, delay);
+            }
+        }
+    }
+
+    /**
+     * Tapping the stopwatch text also toggles the stopwatch state, just like the fab.
+     */
+    private final class ToggleStopwatchRunnable implements Runnable {
+        @Override
+        public void run() {
+            toggleStopwatchState();
+        }
+    }
+
+    /**
+     * Acquire the wake lock if the stopwatch tab is selected and the stopwatch is running; release
+     * it otherwise.
+     */
+    private final class TabWatcher implements TabListener {
+        @Override
+        public void selectedTabChanged(Tab oldSelectedTab, Tab newSelectedTab) {
+            if (isTabSelected() && getStopwatch().isRunning()) {
+                acquireWakeLock();
+            } else {
+                releaseWakeLock();
+            }
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    Recycle: Many resources, such as TypedArrays, VelocityTrackers, etc., should be recycled (with a recycle() call) after use. This lint check looks for missing recycle() calls.
+WakeLock: Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout. If an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+No issues detected

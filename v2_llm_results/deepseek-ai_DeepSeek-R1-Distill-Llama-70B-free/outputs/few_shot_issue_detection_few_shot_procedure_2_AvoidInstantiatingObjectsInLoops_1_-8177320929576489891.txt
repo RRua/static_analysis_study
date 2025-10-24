@@ -1,0 +1,311 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+Example 2:
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    And the following code to be analyzed:
+    
+    package at.flausch_productions.amsprung.persistance;
+
+import android.content.Context;
+import android.location.Location;
+
+import com.google.gson.Gson;
+import com.opencsv.CSVReader;
+
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+import at.flausch_productions.amsprung.R;
+import at.flausch_productions.amsprung.util.MinLog;
+
+/**
+ * Created by uniq on 20.01.17.
+ */
+
+public class StopsHelper {
+
+    public static final char SEPARATOR = ';';
+    public static final char QUOTE_CHAR = '"';
+
+    public static final int IDX_STOP_ID = 0;
+    public static final int IDX_STOP_TYPE = 1;
+    public static final int IDX_STOP_DIVA = 2;
+    public static final int IDX_STOP_NAME = 3;
+    public static final int IDX_STOP_COMMUNE = 4;
+    public static final int IDX_STOP_COMMUNE_ID = 5;
+    public static final int IDX_STOP_LAT = 6;
+    public static final int IDX_STOP_LNG = 7;
+    public static final int IDX_STOP_STATUS = 8;
+
+    public static final int IDX_STAIR_ID = 0;
+    public static final int IDX_STAIR_LINE_ID = 1;
+    public static final int IDX_STAIR_STOP_ID = 2;
+    public static final int IDX_STAIR_DIRECTION = 3;
+    public static final int IDX_STAIR_ORDER = 4;
+    public static final int IDX_STAIR_RBL_NUM = 5;
+    public static final int IDX_STAIR_AREA = 6;
+    public static final int IDX_STAIR_PLATFORM = 7;
+    public static final int IDX_STAIR_LAT = 8;
+    public static final int IDX_STAIR_LON = 9;
+    public static final int IDX_STAIR_STATUS = 10;
+
+    public static final int IDX_LINE_ID = 0;
+    public static final int IDX_LINE_NAME = 1;
+    public static final int IDX_LINE_ORDER = 2;
+    public static final int IDX_LINE_REALTIME_DATA = 3;
+    public static final int IDX_LINE_TYPE = 4;
+    public static final int IDX_LINE_STATUS = 5;
+
+    public static StopModel findStopById(Cache cache, int stopId){
+        return cache.stops.byId.get(stopId);
+    }
+
+    public static List<LineModel> findLinesForStop(Cache cache, StopModel stop) {
+        List<LineModel> lines = new ArrayList<>();
+        List<StairModel> stairs = cache.stairs.byStopId.get(stop.getId());
+        if (stairs != null) {
+            for (StairModel stair : stairs) {
+                LineModel line = cache.lines.byId.get(stair.getLineId());
+                if (line != null) {
+                    lines.add(line);
+                }
+            }
+        }
+        return lines;
+    }
+
+    public static List<StairModel> findStairsForStop(Cache cache, StopModel stop) {
+        List<StairModel> stairs = cache.stairs.byStopId.get(stop.getId());
+        if (stairs == null){
+            return new ArrayList<>();
+        } else {
+            return stairs;
+        }
+    }
+
+    public static class StopsCache{
+        final Map<Integer, StopModel> byId = new HashMap<>();
+    }
+
+    public static class Cache {
+
+        final StopsCache stops;
+        final StairCache stairs;
+        final LinesCache lines;
+
+        public Cache(Context context){
+            stops = loadAllStops(context);
+            stairs = loadAllStairs(context);
+            lines = loadAllLines(context);
+        }
+    }
+
+    protected static StopsCache loadAllStops(Context context){
+
+        StopsCache stopsCache = new StopsCache();
+
+        // read list of stops
+        try {
+            CSVReader r = new CSVReader(new InputStreamReader(context.getResources().openRawResource(R.raw.wienerlinien_ogd_haltestellen)), SEPARATOR, QUOTE_CHAR);
+
+            // skip header
+            r.readNext();
+
+            String[] line = null;
+            while ((line = r.readNext()) != null) {
+                try {
+                    StopModel stop = new StopModel();
+                    stop.setId(Integer.valueOf(line[IDX_STOP_ID]));
+                    stop.setName(line[IDX_STOP_NAME]);
+                    stop.setCommuneName(line[IDX_STOP_COMMUNE]);
+                    stop.setLat(Double.valueOf(line[IDX_STOP_LAT]));
+                    stop.setLng(Double.valueOf(line[IDX_STOP_LNG]));
+                    stopsCache.byId.put(stop.getId(), stop);
+                } catch (NumberFormatException e){
+                    // skip line ... when numbers bad
+                }
+            }
+        } catch (FileNotFoundException e) {
+            MinLog.d(e, "could not open stop-definitions");
+        } catch (IOException e) {
+            MinLog.d(e, "could not read stop-definitions");
+        }
+
+        return stopsCache;
+    }
+
+    public static Map<Long, StopModel> findNearestStops(Cache cache, double currentLng, double currentLat) {
+
+        Collection<StopModel> stops = cache.stops.byId.values();
+
+        float[] dstResult = new float[3];
+
+        Map<Long, StopModel> nearestStops = new TreeMap<>();
+
+        long biggestDist = 0;
+
+        for (StopModel stop : stops) {
+            Location.distanceBetween(currentLat, currentLng, stop.getLat(), stop.getLng(), dstResult);
+            long dist = (long) dstResult[0];
+
+            if (nearestStops.size() < 20){
+                nearestStops.put(dist, stop);
+                if (dist > biggestDist){
+                    biggestDist = dist;
+                }
+            } else {
+                if (biggestDist > dist) {
+                    // remove biggest, insert new one
+                    nearestStops.remove(biggestDist);
+                    nearestStops.put(dist, stop);
+                    // get new biggest dist
+                    biggestDist = 0;
+                    for (long iterDist : nearestStops.keySet()){
+                        if (iterDist > biggestDist) {
+                            biggestDist = iterDist;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (Map.Entry<Long, StopModel> entry : nearestStops.entrySet()) {
+            MinLog.d("%s %s - %dm", entry.getValue().getCommuneName(), entry.getValue().getName(), entry.getKey());
+        }
+
+        return nearestStops;
+    }
+
+    public static class StairCache{
+        final Map<Integer, StairModel> byId = new HashMap<>();
+        final Map<Integer, List<StairModel>> byStopId = new HashMap<>();
+        final Map<Integer, List<StairModel>> byLineId = new HashMap<>();
+    }
+
+    protected static StairCache loadAllStairs(Context context){
+        StairCache stairCache = new StairCache();
+        try {
+            CSVReader r = new CSVReader(new InputStreamReader(context.getResources().openRawResource(R.raw.wienerlinien_ogd_steige)), SEPARATOR, QUOTE_CHAR);
+
+            // skip header
+            r.readNext();
+
+            String[] line = null;
+            while ((line = r.readNext()) != null) {
+                StairModel stair = new StairModel();
+                stair.setId(Integer.valueOf(line[IDX_STAIR_ID]));
+                stair.setLineId(Integer.valueOf(line[IDX_STAIR_LINE_ID]));
+                stair.setStopId(Integer.valueOf(line[IDX_STAIR_STOP_ID]));
+                try {
+                    stair.setRbl(Integer.valueOf(line[IDX_STAIR_RBL_NUM]));
+                } catch (NumberFormatException e){
+                    // mehhhh somtimes they just don't have one
+                }
+
+                // build id index
+                stairCache.byId.put(stair.getId(), stair);
+                // build stopId index
+                if (stairCache.byStopId.get(stair.getStopId()) == null){
+                    stairCache.byStopId.put(stair.getStopId(), new ArrayList<StairModel>());
+                }
+                stairCache.byStopId.get(stair.getStopId()).add(stair);
+                // build line id index
+                if (stairCache.byLineId.get(stair.getLineId()) == null){
+                    stairCache.byLineId.put(stair.getLineId(), new ArrayList<StairModel>());
+                }
+                stairCache.byLineId.get(stair.getLineId()).add(stair);
+            }
+        } catch (IOException e) {
+            MinLog.d(e, "could not read stair-definitions");
+        }
+        MinLog.d("stair cache: byId: %d, byLineId: %d, byStopId: %d", stairCache.byId.size(), stairCache.byLineId.size(), stairCache.byStopId.size());
+        return stairCache;
+    }
+
+    public static class LinesCache{
+        final Map<Integer, LineModel> byId = new HashMap<>();
+    }
+
+    protected static LinesCache loadAllLines(Context context){
+        LinesCache linesCache = new LinesCache();
+        try {
+            CSVReader r = new CSVReader(new InputStreamReader(context.getResources().openRawResource(R.raw.wienerlinien_ogd_linien)), SEPARATOR, QUOTE_CHAR);
+
+            // skip header
+            r.readNext();
+
+            String[] line = null;
+            while ((line = r.readNext()) != null) {
+                LineModel l = new LineModel();
+                l.setId(Integer.valueOf(line[IDX_LINE_ID]));
+                l.setName(line[IDX_LINE_NAME]);
+                l.setRealTimeData("1".equals(line[IDX_LINE_REALTIME_DATA]));
+                l.setType(LineType.fromString(line[IDX_LINE_TYPE]));
+
+                linesCache.byId.put(l.getId(), l);
+                //MinLog.d("line: %s", new Gson().toJson(l));
+            }
+
+        } catch (IOException e) {
+            MinLog.d(e, "could not read line-definitions");
+        }
+        return linesCache;
+    }
+}
+
+    
+    Analyze the code above and evaluate if the AvoidInstantiatingObjectsInLoops issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has an issue called "AvoidInstantiatingObjectsInLoops." From what I understand, this issue refers to creating new objects inside loops when it's more efficient to create them once outside the loop and reuse them. This can help improve performance by reducing unnecessary object creation and garbage collection.  First, I'll look at the examples given to understand the issue better. In Example 1, a `SimpleDateFormat` object is created inside a loop. The fix moves its creation outside the loop so it can be reused. Similarly, in Example 2, a `Foo` object is created inside the loop, and the fix moves it outside to be reused.  Now, I'll examine the provided code to see if there are similar patterns. The code is part of a class called `StopsHelper` and includes several methods and inner classes. I'll focus on the loops within the methods.  Looking at the `loadAllStops` method, there's a `while` loop that reads CSV data. Inside the loop, a new `StopModel` is created for each line. This seems necessary because each stop has unique data, so creating a new object each time is appropriate. There's no object being created that could be reused outside the loop.  Next, in the `loadAllStairs` method, there's another `while` loop reading CSV data. Inside this loop, a new `StairModel` is created for each line. Similar to the previous case, each stair has unique data, so creating a new object each time is necessary and correct.  The `loadAllLines` method also has a `while` loop creating a new `LineModel` for each line of data. Again, each line represents unique data, so creating a new object each time is appropriate.  I also checked other methods like `findStopById`, `findLinesForStop`, and `findStairsForStop`. These methods don't have loops that create new objects inside them. They mainly retrieve data from existing collections.  There are no loops in the provided code where objects are being instantiated unnecessarily. Each object creation inside a loop seems to be required for processing unique data entries. Therefore, there's no "AvoidInstantiatingObjectsInLoops" issue in this code.   The code does not have instances where objects are unnecessarily created inside loops. Each object creation within loops is required for processing unique data entries, aligning with best practices for efficiency and performance.  **Answer:** Does not exist

@@ -1,0 +1,166 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    package com.gabm.tapandturn.sensors;
+
+import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.view.OrientationEventListener;
+
+import com.gabm.tapandturn.AbsoluteOrientation;
+import com.gabm.tapandturn.TapAndTurnApplication;
+import com.gabm.tapandturn.settings.SettingsKeys;
+
+/**
+ * Created by gabm on 30.10.16.
+ */
+
+// borrowed from: http://stackoverflow.com/questions/9021890/get-phone-orientation-but-fix-screen-orientation-to-portrait
+public class PhysicalOrientationSensorNG extends OrientationEventListener {
+
+    private AbsoluteOrientation curScreenOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Portrait);
+    private OrientationListenerNG listener;
+
+    public PhysicalOrientationSensorNG(Context context, int rate, OrientationListenerNG listener) {
+        super(context, rate);
+        setListener(listener);
+    }
+
+    public PhysicalOrientationSensorNG(Context context, int rate) {
+        super(context, rate);
+    }
+
+    public PhysicalOrientationSensorNG(Context context) {
+        super(context);
+    }
+
+    @Override
+    public void onOrientationChanged(int orientation) {
+        if (orientation == -1){
+            return;
+        }
+
+        AbsoluteOrientation newOrientation;
+        if (orientation >= 60 && orientation <= 140){
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Reverse_Landscape);
+        } else if (orientation >= 140 && orientation <= 220) {
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Reverse_Portrait);
+        } else if (orientation >= 220 && orientation <= 300) {
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Landscape);
+        } else {
+            newOrientation = new AbsoluteOrientation(AbsoluteOrientation.Enum.Portrait);
+        }
+
+        if(!newOrientation.equals(curScreenOrientation)) {
+
+            // if the device is in reverse portrait mode
+            if (newOrientation.equals(AbsoluteOrientation.Enum.Reverse_Portrait))
+                // and reverse portrait mode got disabled
+                if (!TapAndTurnApplication.settings.getBoolean(SettingsKeys.USE_REVERSE_PORTRAIT, false))
+                    // then ignore
+                    return;
+
+            curScreenOrientation = newOrientation;
+            if(listener != null){
+                listener.onOrientationChangeNG(curScreenOrientation);
+            }
+        }
+    }
+
+    public void setListener(OrientationListenerNG listener){
+        this.listener = listener;
+    }
+
+    public AbsoluteOrientation getCurScreenOrientation(){
+        return curScreenOrientation;
+    }
+
+    public interface OrientationListenerNG {
+        void onOrientationChangeNG(AbsoluteOrientation screenOrientation);
+    }
+}
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Does not exist

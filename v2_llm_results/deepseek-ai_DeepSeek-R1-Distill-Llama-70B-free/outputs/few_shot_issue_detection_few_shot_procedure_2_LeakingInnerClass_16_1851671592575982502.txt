@@ -1,0 +1,139 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright 2015 Blanyal D'souza.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+
+package com.blanyal.remindme;
+
+import android.app.Service;
+import android.content.Intent;
+import android.os.Binder;
+import android.os.IBinder;
+import android.util.Log;
+
+import java.util.Calendar;
+
+
+public class ReminderScheduleService extends Service {
+    private final IBinder mBinder = new ServiceBinder();
+
+    public class ServiceBinder extends Binder {
+        ReminderScheduleService getService() {
+            return ReminderScheduleService.this;
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        Log.i("ReminderScheduleService", "Received start id " + startId + ": " + intent);
+
+        // We want this service to continue running until it is explicitly stopped, so return sticky.
+        return START_STICKY;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return mBinder;
+    }
+
+    public void setAlarm(Calendar c) {
+        // This starts a new thread to set the alarm
+        new ReminderAlarm(this, c).run();
+    }
+}
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a performance issue related to "LeakingInnerClass," which is described as non-static inner or anonymous classes holding a reference to the outer class, potentially causing memory leaks, especially in Android systems.  First, I'll look at the code provided:  ```java public class ReminderScheduleService extends Service {     private final IBinder mBinder = new ServiceBinder();      public class ServiceBinder extends Binder {         ReminderScheduleService getService() {             return ReminderScheduleService.this;         }     }      @Override     public int onStartCommand(Intent intent, int flags, int startId) {         Log.i("ReminderScheduleService", "Received start id " + startId + ": " + intent);          // We want this service to continue running until it is explicitly stopped, so return sticky.         return START_STICKY;     }      @Override     public IBinder onBind(Intent intent) {         return mBinder;     }      public void setAlarm(Calendar c) {         // This starts a new thread to set the alarm         new ReminderAlarm(this, c).run();     } } ```  I need to check if there are any non-static inner classes that could be holding references to the outer class `ReminderScheduleService`.   Looking at the code, I see that `ServiceBinder` is an inner class of `ReminderScheduleService`. It's defined as `public class ServiceBinder extends Binder`, which means it's a non-static inner class. Non-static inner classes in Java hold an implicit reference to the instance of the outer class they are associated with. This can be problematic in Android because services can have a long lifespan, and if the inner class is not properly managed, it can prevent the outer class (and thus the service) from being garbage collected, leading to a memory leak.  In the `ServiceBinder` class, there's a method `getService()` that returns `ReminderScheduleService.this`, which is a reference to the outer class. This further indicates that instances of `ServiceBinder` hold a reference to `ReminderScheduleService`.  Additionally, in the `setAlarm` method, a new instance of `ReminderAlarm` is created with `this` (the service instance) and a `Calendar` object. If `ReminderAlarm` is an inner class or if it holds a reference to the service, this could also contribute to a memory leak. However, since the definition of `ReminderAlarm` isn't provided, I'll focus on the `ServiceBinder` for this analysis.  To fix this issue, the inner class `ServiceBinder` should be made static to prevent it from holding a reference to the outer class. However, making it static might not be straightforward if `ServiceBinder` needs to access members of `ReminderScheduleService`. Alternatively, using a weak reference or ensuring that the inner class doesn't outlive the service's lifecycle can mitigate the leak.  In summary, the presence of a non-static inner class `ServiceBinder` that holds a reference to `ReminderScheduleService` indicates a potential memory leak, fitting the "LeakingInnerClass" performance issue described.   The code contains a non-static inner class `ServiceBinder` that holds a reference to the outer class `ReminderScheduleService`, which can lead to a memory leak.   **Step-by-Step Explanation:**  1. **Identify Inner Classes:**    - The `ServiceBinder` class is defined as an inner class of `ReminderScheduleService`.  2. **Check if Inner Class is Static:**    - `ServiceBinder` is declared as `public class ServiceBinder extends Binder`, which means it is a non-static inner class.  3. **Implicit Reference in Non-Static Inner Classes:**    - Non-static inner classes in Java hold an implicit reference to the instance of the outer class (`ReminderScheduleService` in this case).  4. **Potential for Memory Leak:**    - Since `ServiceBinder` holds a reference to `ReminderScheduleService`, it can prevent the service from being garbage collected, leading to a memory leak.  5. **Mitigation Strategies:**    - **Make the Inner Class Static:** If `ServiceBinder` does not need to access members of `ReminderScheduleService`, it can be declared as `static`.    - **Use Weak References:** Implement weak references to the outer class to avoid strong references that prevent garbage collection.  **Conclusion:** The code exhibits the "LeakingInnerClass" performance issue because the non-static inner class `ServiceBinder` holds a reference to `ReminderScheduleService`, potentially causing a memory leak.  **Answer:** Exists

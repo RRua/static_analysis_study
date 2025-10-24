@@ -1,0 +1,362 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.example.formfun;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.hardware.Camera;
+import android.os.Build;
+import android.os.Bundle;
+import android.support.v4.app.ActivityCompat;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.app.AppCompatActivity;
+import android.util.Log;
+import android.graphics.PixelFormat;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.Gravity;
+import android.view.View.OnClickListener;
+import android.widget.FrameLayout;
+import android.widget.FrameLayout.LayoutParams;
+import android.widget.Toast;
+import android.widget.Button;
+
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.Camera.Size;
+
+import org.opencv.android.BaseLoaderCallback;
+import org.opencv.android.CameraBridgeViewBase.CvCameraViewFrame;
+import org.opencv.android.CameraBridgeViewBase.CvCameraViewListener2;
+import org.opencv.android.LoaderCallbackInterface;
+import org.opencv.android.OpenCVLoader;
+import org.opencv.core.Core;
+import org.opencv.core.Mat;
+
+import java.util.List;
+
+import com.example.formfun.graphics.GraphicSurface;
+
+
+public class MainActivity extends AppCompatActivity implements OnClickListener, CvCameraViewListener2 {
+
+    private CameraView mOpenCvCameraView;
+    private static final String TAG = "APP::Activity";
+    private int mCameraIndex = 0;
+    private Mat mRgba;
+    private int CAMERA = 10;
+
+    private FindMazesAndBalls findmazesandballs;
+
+    private Button bt;
+    private GraphicSurface gs;
+    private boolean PressedOnce = true;
+
+    private int accelerometerSensor;
+    private int magneticSensor;
+    private SensorManager sensorManager;
+
+    private float[] InR = new float[16];
+    private float[] I = new float[16];
+    private float[] gravity = new float[3];
+    private float[] geomag = new float[3];
+    private float[] orientVals = new float[3];
+    private float azimuth = 0.0f;
+    private float pitch = 0.0f;
+    private float roll = 0.0f;
+
+    static {
+        if (!OpenCVLoader.initDebug()) {
+            // Handle initialization error
+        } else {
+            System.loadLibrary("process");
+
+        }
+    }
+
+
+    private BaseLoaderCallback mLoaderCallback=new BaseLoaderCallback(this) {
+        @Override
+        public void onManagerConnected(int status) {
+            super.onManagerConnected(status);
+            switch(status)
+            {
+                case LoaderCallbackInterface.SUCCESS: {
+                    Log.i(TAG, "OpenCV loaded successfully");
+
+                    mOpenCvCameraView.enableView();
+
+                }break;
+                default:
+                {
+                    super.onManagerConnected(status);
+                } break;
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        final FrameLayout layout = new FrameLayout(this);
+        layout.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(layout);
+
+        mOpenCvCameraView = new CameraView(this,mCameraIndex); //mCameraIndex = 0 indicates rear camera
+        mOpenCvCameraView.setCvCameraViewListener(this);
+        mOpenCvCameraView.setVisibility(SurfaceView.VISIBLE);
+        mOpenCvCameraView.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        layout.addView(mOpenCvCameraView);  //add CameraView to frame layout
+        gs = new GraphicSurface(this); // create graphic surface
+        gs.getHolder().setFormat( PixelFormat.TRANSPARENT); //set graphic surface to transparent
+        gs.setZOrderOnTop(true); //graphic surface as top layer
+        gs.setLayoutParams(new FrameLayout.LayoutParams( FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        layout.addView(gs); //add graphic surface  to frame layout
+        bt = new Button(this); // create button
+        bt.setText("Play");
+        bt.setId(12345);
+        bt.getBackground().setAlpha(64); //button to transparent
+        bt.setOnClickListener(this);
+        bt.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        layout.addView(bt); //add button to frame layout
+        sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        accelerometerSensor = Sensor.TYPE_ACCELEROMETER; //accelerometer
+        magneticSensor = Sensor.TYPE_MAGNETIC_FIELD; //magentic sensor
+        if(Build.VERSION.SDK_INT >= 23)
+            askForPermission(Manifest.permission.CAMERA,CAMERA); //ask for camera permission
+
+
+    }
+
+
+
+
+    final SensorEventListener sensorEventListener = new SensorEventListener() {
+
+        public void onAccuracyChanged (Sensor senor, int accuracy) {
+            //Not used
+        }
+
+        @Override
+        public void onSensorChanged(SensorEvent sensorEvent) {
+
+            if (sensorEvent.sensor.getType() == Sensor.TYPE_ACCELEROMETER)
+                gravity = sensorEvent.values;
+            if (sensorEvent.sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD)
+                geomag = sensorEvent.values;
+            if(gravity==null)
+                Log.v(TAG,"No accelerometer values");
+            if(geomag==null)
+                Log.v(TAG,"No magnetic field");
+
+
+            if (gravity != null && geomag != null) {
+                boolean success = SensorManager.getRotationMatrix(InR, I, gravity, geomag);
+                if (success) {
+                    SensorManager.getOrientation(InR, orientVals); //get orientation values
+                    azimuth = (float) Math.toDegrees(orientVals[0]);
+                    pitch = (float) Math.toDegrees(orientVals[1]);
+                    roll = (float) Math.toDegrees(orientVals[2]);
+                    gs.setAzimuth(azimuth);
+                    gs.setPitch(pitch);
+                    gs.setRoll(roll);
+                    Log.v(TAG,"azimuth: "+ String.valueOf(azimuth)+" pitch: "+String.valueOf(pitch)+" roll: "+String.valueOf(roll));
+
+                }
+            }
+        }
+    };
+
+
+    private void askForPermission(String permission, Integer requestCode) {
+        if (ContextCompat.checkSelfPermission(MainActivity.this, permission) != PackageManager.PERMISSION_GRANTED) {
+            if (ActivityCompat.shouldShowRequestPermissionRationale(MainActivity.this, permission)) {
+
+                ActivityCompat.requestPermissions(MainActivity.this, new String[]{permission}, requestCode);
+
+            } else {
+
+                ActivityCompat.requestPermissions(MainActivity.this, new String[]{permission}, requestCode);
+            }
+        } else {
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+            //Toast.makeText(this, "" + permission + " is already granted.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (ActivityCompat.checkSelfPermission(this, permissions[0]) == PackageManager.PERMISSION_GRANTED) {
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+            Toast.makeText(this, "Permission granted", Toast.LENGTH_SHORT).show();
+        } else{
+
+            Toast.makeText(this, "Permission denied", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+
+    @Override
+    public void onClick(View v) {
+        switch (v.getId())
+        {
+            case 12345:
+                if(PressedOnce)
+                { //when pressed
+                    if(findmazesandballs.foundbothlineandball()) //if both mazes and balls are found
+                    {
+                        mOpenCvCameraView.disableView(); //disable camera
+                        mOpenCvCameraView.stopCamera();
+                        bt.setText("Restart"); ///change button text to Restart
+                        PressedOnce = false;
+                        if(sensorManager != null)  //register acclerometer and  magnetometer sensors to find orientations
+                        {
+                            sensorManager.unregisterListener(sensorEventListener);
+                            sensorManager.registerListener(sensorEventListener, sensorManager.getDefaultSensor(magneticSensor), SensorManager.SENSOR_DELAY_NORMAL);
+                            sensorManager.registerListener(sensorEventListener, sensorManager.getDefaultSensor(accelerometerSensor), SensorManager.SENSOR_DELAY_NORMAL);
+                        }
+                        if(findmazesandballs != null && findmazesandballs.getselfAddr() != 0)
+                            gs.startGraphics(); //start graphics
+                    }
+
+                }
+                else
+                {
+                    recreate();  //recreate the activity
+                    PressedOnce=true;
+                }
+                break;
+        }
+    }
+
+    @Override
+    public void onResume()
+    {
+        super.onResume();
+        if(Build.VERSION.SDK_INT< 23)
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+        hideSystemUI(); //hide UI
+    }
+
+    @Override
+    public void onPause()
+    {
+        super.onPause();
+        sensorManager.unregisterListener(sensorEventListener);
+        if(gs!=null) {
+            gs.surfaceDestroyed(gs.holder);
+        }
+        if (mOpenCvCameraView != null)
+            mOpenCvCameraView.disableView();
+        if(findmazesandballs != null) {
+            findmazesandballs.delete();  //delete instance
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        // TODO Auto-generated method stub
+
+        super.onDestroy();
+        sensorManager.unregisterListener(sensorEventListener);
+        if(mOpenCvCameraView!=null)
+            mOpenCvCameraView.disableView();
+
+        if(gs!=null) {
+            gs.surfaceDestroyed(gs.holder);
+        }
+
+    }
+
+
+
+    @Override
+    public void onCameraViewStarted(int width, int height) {
+
+        String caption = Integer.valueOf(mOpenCvCameraView.getWidth()).toString() + "x" + Integer.valueOf(mOpenCvCameraView.getHeight()).toString();
+        Log.v("screen_size ",caption);
+        List<Camera.Size> mResolutionList = mOpenCvCameraView.getResolutionList();
+        Camera.Size mSize = null;
+        for (Camera.Size size : mResolutionList) {
+            Log.i(TAG, "Available resolution: "+size.width+" "+size.height);
+            if(size.width<=1280&&size.height<=960) { //change the resolution, 1280x960 and 1440x1080 are working fine in nexus 5x
+                mSize = size;
+                Log.i(TAG, "selected resolution: "+size.width+" "+size.height);
+                break;
+            }
+        }
+        mOpenCvCameraView.setResolution(mSize); //set resolution
+        Size resolution = mOpenCvCameraView.getResolution();
+        mRgba = new Mat();
+        //initialize findmazesandballs
+        findmazesandballs = new FindMazesAndBalls(mOpenCvCameraView.getWidth(), mOpenCvCameraView.getHeight(),resolution.width, resolution.height);
+        if(findmazesandballs.getselfAddr()!=0&&gs != null)
+            gs.setAddressandScreenSize(findmazesandballs.getselfAddr(),mOpenCvCameraView.getWidth(),mOpenCvCameraView.getHeight());
+    }
+
+
+    @Override
+    public void onCameraViewStopped() {
+
+    }
+
+    @Override
+    public Mat onCameraFrame(CvCameraViewFrame inputFrame) {
+        mRgba=inputFrame.rgba();
+        if (Build.MODEL.equalsIgnoreCase("Nexus 5X")) //flip the frame on nexus5x
+            Core.flip(mRgba, mRgba,-1);
+        findmazesandballs.apply(mRgba); //process frames
+        return mRgba;
+    }
+
+    private void hideSystemUI() {
+        int windowVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            windowVisibility |= View.SYSTEM_UI_FLAG_IMMERSIVE;
+        }
+
+        getWindow().getDecorView().setSystemUiVisibility(windowVisibility);
+    }
+
+}
+
+    Identify any of these issues:
+    OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+RedundantFieldInitializer, StringToString

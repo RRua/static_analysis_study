@@ -1,0 +1,177 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.sanad.gpt4o.gptgame2048;
+
+import android.content.Context;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
+import android.view.View;
+
+public class OnSwipeTouchListener implements View.OnTouchListener {
+    private final GestureDetector gestureDetector;
+
+    public OnSwipeTouchListener(Context context) {
+        gestureDetector = new GestureDetector(context, new GestureListener());
+    }
+
+    @Override
+    public boolean onTouch(View v, MotionEvent event) {
+        return gestureDetector.onTouchEvent(event);
+    }
+
+    private final class GestureListener extends GestureDetector.SimpleOnGestureListener {
+        private static final int SWIPE_THRESHOLD = 100;
+        private static final int SWIPE_VELOCITY_THRESHOLD = 100;
+
+        @Override
+        public boolean onDown(MotionEvent e) {
+            return true;
+        }
+
+        @Override
+        public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
+            boolean result = false;
+            try {
+                float diffY = e2.getY() - e1.getY();
+                float diffX = e2.getX() - e1.getX();
+                if (Math.abs(diffX) > Math.abs(diffY)) {
+                    if (Math.abs(diffX) > SWIPE_THRESHOLD && Math.abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
+                        if (diffX > 0) {
+                            onSwipeRight();
+                        } else {
+                            onSwipeLeft();
+                        }
+                        result = true;
+                    }
+                } else if (Math.abs(diffY) > SWIPE_THRESHOLD && Math.abs(velocityY) > SWIPE_VELOCITY_THRESHOLD) {
+                    if (diffY > 0) {
+                        onSwipeDown();
+                    } else {
+                        onSwipeUp();
+                    }
+                    result = true;
+                }
+            } catch (Exception exception) {
+                exception.printStackTrace();
+            }
+            return result;
+        }
+    }
+
+    public void onSwipeRight() {}
+
+    public void onSwipeLeft() {}
+
+    public void onSwipeUp() {}
+
+    public void onSwipeDown() {}
+}
+<think>
+
+Okay, so I'm trying to figure out if the given Java code has a performance issue related to a leaking inner class. From what I remember, in Java, non-static inner classes hold a reference to their outer class. This can be a problem in Android because it can cause memory leaks. The examples provided showed how non-static inner classes like AsyncTask and Handler can leak the Activity they're part of.
+
+Looking at the code in question, there's a class called OnSwipeTouchListener that implements View.OnTouchListener. Inside it, there's an inner class GestureListener which extends GestureDetector.SimpleOnGestureListener. GestureListener is declared as a private final class, which means it's an inner class and not static.
+
+Since GestureListener is a non-static inner class, it holds a reference to the enclosing OnSwipeTouchListener instance. But wait, OnSwipeTouchListener itself is passed a Context in its constructor. If OnSwipeTouchListener is used within an Activity, and if the GestureListener somehow holds a reference to the Activity, that could cause a memory leak.
+
+But in this case, the GestureListener doesn't seem to directly reference any Activity methods or variables. It's mainly handling touch events and calling methods like onSwipeRight(), which are part of OnSwipeTouchListener. However, the OnSwipeTouchListener is attached to a View, which might have a reference to the Activity it's part of. If the GestureListener holds a reference to OnSwipeTouchListener, and OnSwipeTouchListener is tied to the Activity, there's a potential leak.
+
+Wait, but in the examples, the fix involved making the inner class static and using a WeakReference to the outer class. Here, GestureListener is an inner class without being static, so it holds a reference to OnSwipeTouchListener. If OnSwipeTouchListener is not properly managed, it could prevent the Activity from being garbage collected, leading to a memory leak.
+
+So, the issue exists because GestureListener is a non-static inner class, holding a reference to OnSwipeTouchListener, which might be tied to an Activity. This could cause a memory leak if not handled properly.
+</think>
+
+The code contains a performance issue related to a leaking inner class. 
+
+**Step-by-Step Explanation:**
+
+1. **Inner Class Definition:** The `GestureListener` is defined as a private final inner class within `OnSwipeTouchListener`. Since it's not declared as `static`, it holds a reference to its enclosing instance of `OnSwipeTouchListener`.
+
+2. **Context and Activity Reference:** `OnSwipeTouchListener` is initialized with a `Context`, which could be an `Activity`. If `OnSwipeTouchListener` is used within an `Activity` and not properly managed, the inner class `GestureListener` could indirectly hold a reference to the `Activity`.
+
+3. **Potential Memory Leak:** Non-static inner classes can cause memory leaks because they retain references to their outer class instances. If `OnSwipeTouchListener` is attached to a View within an `Activity`, and the `Activity` is destroyed, the inner class might prevent the `Activity` from being garbage collected due to the retained reference.
+
+4. **Fixing the Issue:** To prevent the leak, `GestureListener` should be made `static` and use a `WeakReference` to `OnSwipeTouchListener` to avoid holding a strong reference.
+
+**Answer:** Exists

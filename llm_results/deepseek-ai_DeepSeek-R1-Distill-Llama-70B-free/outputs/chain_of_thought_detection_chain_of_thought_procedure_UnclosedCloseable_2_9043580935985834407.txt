@@ -1,0 +1,230 @@
+
+    Given the following performance issue:
+    A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code is not efficient because it doesn't handle potential exceptions and doesn't close the FileInputStream, which can lead to resource leaks.
+FileInputStream fis = new FileInputStream(file);
+byte[] data = new byte[fis.available()];
+fis.read(data);
+
+
+
+
+
+Example 2:
+// Inefficient: This code is inefficient because it does not close the cursor after use, potentially leading to resource leaks.
+Cursor cursor = db.rawQuery(...);
+// ... use cursor
+// Missing cursor.close()
+
+
+
+
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.inspiredandroid.linuxcommandbibliotheca.fragments;
+
+import android.app.SearchManager;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.os.Build;
+import android.os.Bundle;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.LoaderManager;
+import android.support.v4.content.CursorLoader;
+import android.support.v4.content.Loader;
+import android.support.v4.view.MenuItemCompat;
+import android.support.v7.widget.SearchView;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ListView;
+
+import com.inspiredandroid.linuxcommandbibliotheca.CommandManActivity;
+import com.inspiredandroid.linuxcommandbibliotheca.R;
+import com.inspiredandroid.linuxcommandbibliotheca.adapter.CommandsAdapter;
+import com.inspiredandroid.linuxcommandbibliotheca.models.CommandsDBTableModel;
+import com.inspiredandroid.linuxcommandbibliotheca.sql.CommandsDbHelper;
+
+import java.text.Normalizer;
+
+/**
+ * Created by Simon Schubert.
+ */
+public class CommandsFragment extends Fragment implements AdapterView.OnItemClickListener, LoaderManager.LoaderCallbacks<Cursor> {
+
+    CommandsAdapter adapter;
+    ListView list;
+    SQLiteDatabase db;
+
+    @Override
+    public void onCreate(Bundle savedInstanceState)
+    {
+        super.onCreate(savedInstanceState);
+
+        setHasOptionsMenu(true);
+
+        CommandsDbHelper mDbHelper = new CommandsDbHelper(getActivity());
+        db = mDbHelper.getReadableDatabase();
+
+        createAdapter();
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState)
+    {
+        View view = inflater.inflate(R.layout.fragment_commands, container, false);
+
+        // Init list view
+        list = (ListView) view.findViewById(R.id.fragment_commands_lv);
+        list.setAdapter(adapter);
+        list.setOnItemClickListener(this);
+
+        return view;
+    }
+
+    @Override
+    public void onItemClick(AdapterView<?> parent, View view, int position, long id)
+    {
+        startCommandManActivity(id);
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater)
+    {
+        inflater.inflate(R.menu.main, menu);
+
+        // Associate searchable configuration with the SearchView
+        SearchManager searchManager = (SearchManager) getActivity().getSystemService(Context.SEARCH_SERVICE);
+        MenuItem item = menu.findItem(R.id.search);
+        if (Build.VERSION.SDK_INT >= 11) {
+            SearchView searchView = (SearchView) item.getActionView();
+            searchView.setSearchableInfo(searchManager.getSearchableInfo(getActivity().getComponentName()));
+
+            // Associate searchable configuration with the SearchView
+            searchView.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+
+                @Override
+                public boolean onQueryTextSubmit(String s)
+                {
+                    return false;
+                }
+
+                @Override
+                public boolean onQueryTextChange(String query)
+                {
+                    if (query.length() > 0) {
+                        String normalizedText = Normalizer.normalize(query, Normalizer.Form.NFD).replaceAll("\\p{InCombiningDiacriticalMarks}+", "").toLowerCase();
+                        search(normalizedText);
+                    } else {
+                        resetSearchResults();
+                    }
+                    return true;
+                }
+            });
+            MenuItemCompat.setOnActionExpandListener(item, new MenuItemCompat.OnActionExpandListener() {
+                @Override
+                public boolean onMenuItemActionExpand(MenuItem item)
+                {
+                    return true;
+                }
+
+                @Override
+                public boolean onMenuItemActionCollapse(MenuItem item)
+                {
+                    resetSearchResults();
+                    return true;
+                }
+            });
+        }
+    }
+
+    private void startCommandManActivity(long id)
+    {
+        Intent intent = new Intent(getActivity(), CommandManActivity.class);
+        Bundle b = new Bundle();
+        b.putLong(CommandManActivity.EXTRA_COMMAND_ID, id);
+        intent.putExtras(b);
+        startActivity(intent);
+    }
+
+    private void createAdapter()
+    {
+        // Init Cursor
+        Cursor c = db.rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY "+ CommandsDBTableModel.COL_NAME +" COLLATE NOCASE ASC", null);
+
+        // Init Adapter
+        adapter = new CommandsAdapter(getActivity(), R.layout.row_command_child, c, true);
+    }
+
+    /**
+     * reset adapter entries
+     */
+    private void resetSearchResults()
+    {
+        // Init Cursor
+        Cursor c = db.rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY "+ CommandsDBTableModel.COL_NAME +" COLLATE NOCASE ASC", null);
+
+        // Update adapter
+        adapter.updateCursor(c, "");
+    }
+
+    /**
+     * search for query in all commands and update adapter
+     *
+     * @param query
+     */
+    private void search(String query)
+    {
+        // Init Cursor
+        Cursor c = db.rawQuery("Select * from " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '%" + query + "%' "+
+                "ORDER BY " + CommandsDBTableModel.COL_NAME + " = '" + query + "' DESC,"+
+                CommandsDBTableModel.COL_NAME + " LIKE '" + query + "%' DESC", null);
+
+        // Update adapter
+        adapter.updateCursor(c, query);
+    }
+
+    @Override
+    public Loader<Cursor> onCreateLoader(int id, Bundle args)
+    {
+        // Create a new CursorLoader with the following query parameters.
+        return new CursorLoader(getActivity(), null, null, null, null, null) {
+            @Override
+            public Cursor loadInBackground()
+            {
+                Cursor c = db.rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE ASC", null);
+                // You can use any query that returns a cursor.
+                return c;
+            }
+        };
+    }
+
+    @Override
+    public void onLoadFinished(Loader<Cursor> loader, Cursor data)
+    {
+        // The asynchronous load is complete and the data
+        // is now available for use. Only now can we associate
+        // the queried Cursor with the SimpleCursorAdapter.
+        adapter.updateCursor(data, "");
+    }
+
+    @Override
+    public void onLoaderReset(Loader<Cursor> loader)
+    {
+        // For whatever reason, the Loader's data is now unavailable.
+        // Remove any references to the old data by replacing it with
+        // a null Cursor.
+        adapter.updateCursor(null, "");
+    }
+}
+
+Alright, I'm trying to figure out if the given Android code has a performance issue related to not closing resources that implement the `Closeable` interface, which can lead to resource leaks. Let me go through the code step by step.  First, I notice that the code uses `SQLiteDatabase` and `Cursor` objects. Both of these are resources that should be closed when no longer needed to prevent leaks.  Looking at the `onCreate` method, a `CommandsDbHelper` is created, and `db` is assigned from `mDbHelper.getReadableDatabase()`. The `db` is used throughout the fragment. However, I don't see any `close()` being called on `db` in the fragment's lifecycle methods like `onDestroy`. This could mean the database connection remains open, causing a resource leak.  Next, in the `createAdapter` method, a `Cursor` is obtained from `db.rawQuery()`. The cursor is then passed to the adapter. I don't see any `c.close()` after this, which means the cursor might not be properly closed, leading to another potential leak.  Similarly, in `resetSearchResults()` and `search()` methods, new cursors are created but not closed after updating the adapter. Even though the adapter might manage the cursor, explicitly closing them when they're no longer needed is a good practice to prevent leaks.  The code does use a `LoaderManager` with a `CursorLoader`, which is good because loaders handle cursor management automatically, closing them when necessary. However, the manual cursor creations outside of the loader might still be problematic.  I should also check if the `SQLiteDatabase` is being closed. Since `db` is a member variable and used across methods, it's likely not being closed properly. Failing to close the database can lead to resource leaks and potential issues when the fragment is destroyed or the app is closed.  In summary, the code doesn't close the `SQLiteDatabase` and manually created `Cursor` objects, which can cause resource leaks. These resources should be closed in appropriate lifecycle methods to prevent such issues.   The code does not properly close the `SQLiteDatabase` and manually created `Cursor` objects, leading to potential resource leaks.  **Step-by-Step Explanation:**  1. **Unclosed SQLiteDatabase:**    - The `SQLiteDatabase` object `db` is initialized in `onCreate` but isn't closed in any lifecycle method like `onDestroy`. This can cause the database connection to remain open, leading to resource leaks.  2. **Unclosed Cursors:**    - In `createAdapter`, `resetSearchResults`, and `search` methods, `Cursor` objects are created using `db.rawQuery()`. These cursors are not explicitly closed after use, which can result in resource leaks, even though the adapter might manage them.  3. **Proper Resource Management:**    - Resources like `SQLiteDatabase` and `Cursor` should be closed in appropriate lifecycle methods (e.g., `onDestroy` for the database and immediately after use for cursors) to prevent leaks.  **Answer:** Exists

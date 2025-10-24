@@ -1,0 +1,214 @@
+
+    Given the following performance issue:
+    CollectionOfViews
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Expected fix:
+
+
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bailu.aat.views;
+
+import android.content.Intent;
+import android.database.DataSetObserver;
+import android.util.SparseArray;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ListAdapter;
+import android.widget.ListView;
+
+import ch.bailu.aat.activities.ActivitySwitcher;
+import ch.bailu.aat.activities.NodeDetailActivity;
+import ch.bailu.aat.gpx.GpxInformation;
+import ch.bailu.aat.gpx.GpxList;
+import ch.bailu.aat.gpx.GpxListArray;
+import ch.bailu.aat.helpers.AppTheme;
+import ch.bailu.aat.services.ServiceContext;
+import ch.bailu.aat.views.description.TrackDescriptionView;
+
+public class NodeListView extends TrackDescriptionView {
+
+
+    private final MyWayListView list;
+
+
+    public NodeListView(ServiceContext scontext, String key, int infoID) {
+        super(scontext.getContext(), key, infoID);
+
+        list = new MyWayListView(scontext);
+        AppTheme.themify(list, AppTheme.getHighlightColor());
+
+        addView(list);
+    }
+
+
+    @Override
+    protected void onMeasure(int wSpec, int hSpec) {
+        // As big as possible
+        wSpec  = MeasureSpec.makeMeasureSpec (MeasureSpec.getSize(wSpec),  MeasureSpec.EXACTLY);
+        hSpec  = MeasureSpec.makeMeasureSpec (MeasureSpec.getSize(hSpec),  MeasureSpec.EXACTLY);
+
+        list.measure(wSpec, hSpec);
+        setMeasuredDimension(MeasureSpec.getSize(wSpec), MeasureSpec.getSize(hSpec));
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        list.layout(0, 0, r-l, b-t);
+    }
+
+
+    @Override
+    public void onContentUpdated(GpxInformation info) {
+        list.update(info);
+    }
+
+
+
+    private class MyWayListView extends ListView
+    implements ListAdapter, android.widget.AdapterView.OnItemClickListener {
+        private final SparseArray<DataSetObserver> observer= new SparseArray<>(5);
+
+        private GpxListArray array = new GpxListArray(GpxList.NULL_ROUTE);
+        private GpxInformation info = GpxInformation.NULL;
+        
+        private final ServiceContext scontext;
+
+        
+        public MyWayListView(ServiceContext sc) {
+            super(sc.getContext());
+            
+            scontext=sc;
+            setAdapter(this);
+            setOnItemClickListener(this);
+        }
+
+
+
+        public void update(final GpxInformation info) {
+            if (filter.pass(info)) {
+                this.array = new GpxListArray(info.getGpxList());
+                this.info = info;
+                notifyDataSetChanged();
+            }
+            
+        }
+
+
+        private void notifyDataSetChanged() {
+            for (int i=0; i<observer.size(); i++) {
+                observer.valueAt(i).onChanged();
+            }
+        }
+
+
+
+
+        @Override
+        public int getCount() {
+            return array.size();
+        }
+
+
+        @Override
+        public View getView(int position, View recycle, ViewGroup parent) {
+
+            NodeEntryView entry = (NodeEntryView) recycle;
+
+            if (entry == null) {
+                entry = new NodeEntryView(scontext, filter.id);
+            } 
+
+            entry.update(info, array.get(position));
+            return entry;
+        }
+
+
+
+
+        @Override
+        public Object getItem(int position) {
+            return array.get(position);
+        }
+
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public void onItemClick(AdapterView<?> arg0, View arg1, int pos, long arg3) {
+            final Intent intent = new Intent();
+            intent.putExtra("I", pos);
+            intent.putExtra("ID", info.getPath());
+            ActivitySwitcher.start(getContext(), NodeDetailActivity.class, intent);
+
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return 0;
+        }
+
+        @Override
+        public int getViewTypeCount() {
+            return 1;
+        }
+
+        @Override
+        public boolean hasStableIds() {
+            return false;
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return getCount()==0;
+        }
+
+        @Override
+        public void registerDataSetObserver(DataSetObserver o) {
+            observer.put(o.hashCode(), o);
+            notifyDataSetChanged();
+        }
+
+        @Override
+        public void unregisterDataSetObserver(DataSetObserver o) {
+            observer.delete(o.hashCode());
+        }
+
+        @Override
+        public boolean areAllItemsEnabled() {
+            return true;
+        }
+
+        @Override
+        public boolean isEnabled(int position) {
+            return true;
+        }
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided code has a performance issue related to the collection of views, as described in the examples.   First, I'll look at the code to understand what it's doing. The code defines a custom view called `NodeListView` which extends `TrackDescriptionView`. Inside `NodeListView`, there's a private inner class `MyWayListView` that extends `ListView` and implements several interfaces like `ListAdapter` and `AdapterView.OnItemClickListener`.  One of the key areas to examine is how views are being managed, especially in the `getView` method of the `MyWayListView` class. In the `getView` method, the code checks if a recycled view (`recycle`) is null. If it is, it creates a new `NodeEntryView`. If not, it reuses the existing view. This seems to be an attempt at view recycling, which is a good practice to improve performance by reusing existing views instead of creating new ones.  However, I recall that in the examples provided, the issue was with collecting views into a list, which can be resource-intensive. In the first example, a list of views was created with a fixed size, which is discouraged. The fix suggested using a `RecyclerView` with an adapter instead. In the second example, a static list of `TextView`s was replaced with a list of `WeakReference<TextView>` to prevent memory leaks.  Looking back at the code, I don't see any explicit collection of views into a list. The `MyWayListView` class seems to be managing its own view recycling through the `getView` method, which is appropriate. There's no static list of views being maintained outside of the adapter, which was the problem in the examples.  Additionally, the use of `WeakReference` in the second example's fix isn't directly applicable here because the code isn't storing references to views in a static list. Instead, it's using the `ListView`'s built-in recycling mechanism, which is efficient.  I also notice that the `MyWayListView` class implements `ListAdapter` and manages its own data and observers. This is a bit unconventional but doesn't inherently cause a performance issue related to view collection. The key is whether views are being collected and stored improperly, which doesn't seem to be the case here.  In summary, the code provided doesn't appear to have the specific performance issue described. It's correctly implementing view recycling within the `ListView` and isn't collecting views into a list that could cause resource-intensive behavior.   Does not exist

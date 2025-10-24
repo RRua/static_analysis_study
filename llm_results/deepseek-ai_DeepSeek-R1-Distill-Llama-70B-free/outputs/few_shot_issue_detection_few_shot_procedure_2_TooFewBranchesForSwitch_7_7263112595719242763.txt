@@ -1,0 +1,249 @@
+
+    Given the following performance issue:
+    TooFewBranchesForSwitch
+    Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+    and these Android code samples containing such issue:
+    Example 1:
+public class Foo {
+    public void bar(int condition) {
+        switch (condition) {
+            case 1:
+                instruction;
+                break;
+            default:
+                break; 
+        }
+    }
+}
+
+
+
+
+Example 2:
+public class Foo {
+    public void bar(int condition) {
+        switch (condition) {
+            case 1:
+                instruction;
+                break;
+            default:
+                break; 
+        }
+    }
+}
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package agersant.polaris;
+
+import android.media.AudioManager;
+import android.media.MediaDataSource;
+import android.media.MediaPlayer;
+
+/**
+ * Created by agersant on 12/6/2016.
+ */
+
+public class PolarisMediaPlayer
+		implements
+		MediaPlayer.OnPreparedListener,
+		MediaPlayer.OnErrorListener,
+		MediaPlayer.OnCompletionListener {
+
+	private MediaPlayer player;
+	private MediaPlayer.OnCompletionListener onCompletionListener;
+	private MediaPlayer.OnErrorListener onErrorListener;
+	private State state;
+	private boolean pause;
+	private Float seekTarget;
+
+	PolarisMediaPlayer() {
+		seekTarget = null;
+		pause = false;
+		state = State.IDLE;
+		player = new MediaPlayer();
+		player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+		player.setOnPreparedListener(this);
+		player.setOnCompletionListener(this);
+		player.setOnErrorListener(this);
+	}
+
+	@Override
+	public void onCompletion(MediaPlayer mediaPlayer) {
+		state = State.PLAYBACK_COMPLETED;
+		if (onCompletionListener != null) {
+			onCompletionListener.onCompletion(mediaPlayer);
+		}
+	}
+
+	void setOnCompletionListener(MediaPlayer.OnCompletionListener listener) {
+		onCompletionListener = listener;
+	}
+
+	void setOnErrorListener(MediaPlayer.OnErrorListener listener) {
+		onErrorListener = listener;
+	}
+
+	@Override
+	public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+		state = State.ERROR;
+		if (onErrorListener != null) {
+			return onErrorListener.onError(mediaPlayer, what, extra);
+		}
+		return false;
+	}
+
+	@Override
+	public void onPrepared(MediaPlayer mediaPlayer) {
+		state = State.PREPARED;
+
+		player.start();
+		state = State.STARTED;
+
+		if (seekTarget != null) {
+			seekTo(seekTarget);
+			seekTarget = null;
+		}
+
+		if (pause) {
+			pause();
+		}
+	}
+
+	void setDataSource(MediaDataSource media) {
+		state = State.INITIALIZED;
+		player.setDataSource(media);
+	}
+
+	void prepareAsync() {
+		state = State.PREPARING;
+		player.prepareAsync();
+	}
+
+	void pause() {
+		pause = true;
+		switch (state) {
+			case STARTED:
+				state = State.PAUSED;
+				player.pause();
+				break;
+		}
+	}
+
+	void reset() {
+		state = State.IDLE;
+		pause = false;
+		seekTarget = null;
+		player.reset();
+	}
+
+	void release() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case END:
+				break;
+			default:
+				player.release();
+		}
+		state = State.END;
+	}
+
+	void resume() {
+		pause = false;
+		switch (state) {
+			case PREPARED:
+			case PAUSED:
+			case PLAYBACK_COMPLETED:
+				state = State.STARTED;
+				player.start();
+				if (seekTarget != null) {
+					seekTo(seekTarget);
+					seekTarget = null;
+				}
+				break;
+		}
+	}
+
+	boolean isPlaying() {
+		if (pause) {
+			return false;
+		}
+		switch (state) {
+			case PREPARING:
+			case STARTED:
+				return true;
+		}
+		return false;
+	}
+
+	void seekTo(float progress) {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				seekTarget = progress;
+				break;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return;
+			case PLAYBACK_COMPLETED:
+				resume();
+				// Fallthrough
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = (int) (progress * player.getDuration());
+				player.seekTo(duration);
+			}
+		}
+	}
+
+	float getProgress() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				if (seekTarget != null) {
+					return seekTarget;
+				}
+				return 0.f;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return 0.f;
+			case PLAYBACK_COMPLETED:
+				return 1.f;
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = player.getDuration();
+				int position = player.getCurrentPosition();
+				return (float) position / duration;
+			}
+		}
+		return 0;
+	}
+
+	private enum State {
+		IDLE,
+		INITIALIZED,
+		PREPARING,
+		PREPARED,
+		STARTED,
+		STOPPED,
+		PAUSED,
+		PLAYBACK_COMPLETED,
+		END,
+		ERROR,
+	}
+
+}
+
+Okay, so I'm trying to figure out if the given Android code has the "TooFewBranchesForSwitch" performance issue. From what I understand, this issue occurs when a switch statement is used but only has a few cases, making it less readable than a simple if-else statement. The examples provided had switches with just one case and a default, which is probably why they were flagged.  Looking at the code, I see several switch statements. Let me go through each one.  First, in the `pause()` method, there's a switch on `state` with a single case for `STARTED`. That means if the state is started, it pauses and changes the state to `PAUSED`. Otherwise, it does nothing. This seems like it could be replaced with an if statement checking if `state == STARTED`.  Next, the `release()` method has a switch with four cases in the first part (IDLE, INITIALIZED, PREPARING, END) that all just break, doing nothing. The default case then releases the player. This could be simplified by checking if the state is not one of those four and then releasing. So, an if statement like `if (state != IDLE && state != INITIALIZED && ...)` would make it clearer.  Then, in the `resume()` method, the switch checks for three states: PREPARED, PAUSED, and PLAYBACK_COMPLETED. If any of these are true, it starts the player. This could be an if statement with an OR condition.  The `isPlaying()` method has a switch that returns true if the state is PREPARING or STARTED. Again, this could be an if statement checking if the state is either of those.  The `seekTo(float progress)` method has a switch with several cases. It handles different states by either setting a target, returning, resuming, or seeking. This one has more cases, so maybe it's more justified, but I'm not sure if it's over the threshold for being too few.  Lastly, the `getProgress()` method has a switch with multiple cases, handling different states by returning different values. This seems more complex, so perhaps the switch is appropriate here.  So, focusing on the switches with fewer cases, like in `pause()`, `release()`, `resume()`, and `isPlaying()`, these could be better as if-else statements for readability. Each of these switches only has a couple of cases, which might not justify using a switch and could be confusing for someone reading the code later.  I think the main issue is that using switches with only a few cases can make the code harder to understand than necessary. If a switch is used where a simple if-else would suffice, it's considered bad practice and could lead to the "TooFewBranchesForSwitch" issue. Therefore, the code does have this performance issue in several places.   The code contains several switch statements that could be simplified using if-else statements for better readability. Specifically, the `pause()`, `release()`, `resume()`, and `isPlaying()` methods use switches with few cases, which may be less clear than if-else constructs. Therefore, the "TooFewBranchesForSwitch" issue exists in the provided code.  **Answer:** Exists

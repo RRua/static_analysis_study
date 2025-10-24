@@ -1,0 +1,287 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.alexkang.btchatroom;
+
+import android.app.Activity;
+import android.app.ProgressDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothSocket;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.ParcelUuid;
+import android.provider.MediaStore;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Toast;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.UUID;
+
+public class ClientActivity extends Activity {
+
+    public static final int PICK_IMAGE = 2;
+
+    private EditText mMessage;
+    private Button mAttachButton;
+    private Button mSendButton;
+    private ProgressDialog mProgressDialog;
+
+    private BluetoothAdapter mBluetoothAdapter;
+
+    private ChatManager mChatManager;
+
+    private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+
+            if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+                boolean validHost = false;
+                BluetoothDevice mHost = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                ParcelUuid[] uuids = mHost.getUuids();
+
+                for (ParcelUuid uuid : uuids) {
+                    if (uuid.getUuid().equals(UUID.fromString(MainActivity.UUID))) {
+                        validHost = true;
+                    }
+                }
+
+                if (validHost || true) {
+                    new ConnectThread(mHost).start();
+                }
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_chatroom);
+
+        mMessage = (EditText) findViewById(R.id.message);
+        mAttachButton = (Button) findViewById(R.id.attach);
+        mSendButton = (Button) findViewById(R.id.send);
+        mChatManager = new ChatManager(this, false);
+        mProgressDialog = new ProgressDialog(this);
+
+        mAttachButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                uploadAttachment();
+            }
+        });
+
+        mSendButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                sendMessage();
+            }
+        });
+
+        mProgressDialog.setMessage("Looking for ChatRoom...");
+        mProgressDialog.show();
+    }
+
+    private void sendMessage() {
+        byte[] byteArray;
+
+        if (mMessage.getText().toString().length() == 0) {
+            return;
+        }
+
+        try {
+            byte[] messageBytes = mMessage.getText().toString().getBytes();
+
+            ByteArrayOutputStream output = new ByteArrayOutputStream(messageBytes.length + 1);
+            output.write(ChatManager.MESSAGE_SEND);
+            output.write(mBluetoothAdapter.getName().length());
+            output.write(mBluetoothAdapter.getName().getBytes());
+            output.write(messageBytes);
+
+            byteArray = output.toByteArray();
+        } catch (Exception e) {
+            return;
+        }
+
+        mChatManager.write(byteArray);
+        mMessage.setText("");
+    }
+
+    private void uploadAttachment() {
+        Intent i = new Intent();
+        i.setType("image/*");
+        i.setAction(Intent.ACTION_GET_CONTENT);
+        startActivityForResult(Intent.createChooser(i, "Select Picture"), PICK_IMAGE);
+    }
+
+    private void sendImage(Bitmap bitmap) {
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            ByteArrayOutputStream imageArray = new ByteArrayOutputStream();
+
+            output.write(ChatManager.MESSAGE_SEND_IMAGE);
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 25, imageArray);
+            output.write(imageArray.toByteArray());
+
+            byte[] byteArray = output.toByteArray();
+
+            mChatManager.write(byteArray);
+        } catch (Exception e) {}
+    }
+
+    @Override
+    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (resultCode == RESULT_OK && requestCode == PICK_IMAGE) {
+            Uri image = data.getData();
+            String[] filePathColumn = { MediaStore.Images.Media.DATA };
+            Cursor cursor = getContentResolver().query(image, filePathColumn, null, null, null);
+            cursor.moveToFirst();
+            int columnIndex = cursor.getColumnIndex(filePathColumn[0]);
+            String picturePath = cursor.getString(columnIndex);
+            cursor.close();
+
+            sendImage(BitmapFactory.decodeFile(picturePath));
+        } else {
+            Toast.makeText(this, "Something went wrong, now exiting.", Toast.LENGTH_LONG).show();
+            finish();
+        }
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+
+        mBluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
+        IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_FOUND);
+
+        registerReceiver(mReceiver, filter);
+        mBluetoothAdapter.startDiscovery();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+
+        mChatManager.restartConnection();
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+
+        unregisterReceiver(mReceiver);
+    }
+
+    private void manageSocket(BluetoothSocket socket) {
+        mChatManager.startConnection(socket);
+        mProgressDialog.dismiss();
+    }
+
+    private class ConnectThread extends Thread {
+
+        private final BluetoothSocket mmSocket;
+
+        public ConnectThread(BluetoothDevice device) {
+            BluetoothSocket tmp = null;
+
+            try {
+                tmp = device.createRfcommSocketToServiceRecord(
+                        java.util.UUID.fromString(MainActivity.UUID));
+            } catch (IOException e) {}
+
+            mmSocket = tmp;
+        }
+
+        public void run() {
+            mBluetoothAdapter.cancelDiscovery();
+
+            try {
+                mmSocket.connect();
+            } catch (IOException e) {
+                try {
+                    mmSocket.close();
+                } catch (IOException e2) {
+                    return;
+                }
+            }
+
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    manageSocket(mmSocket);
+                }
+            });
+        }
+
+    }
+
+}
+
+Exists
+
+The `ConnectThread` class extends `Thread`, and an instance

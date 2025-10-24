@@ -1,0 +1,294 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+Example 2:
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+Expected fix:
+
+
+
+
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    //  long-running operations
+    wakeLock.release();
+
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2007 The Android Open Source Project Licensed under the Apache
+ * License, Version 2.0 (the "License"); you may not use this file except in
+ * compliance with the License. You may obtain a copy of the License at
+ * http://www.apache.org/licenses/LICENSE-2.0 Unless required by applicable law
+ * or agreed to in writing, software distributed under the License is
+ * distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the specific language
+ * governing permissions and limitations under the License.
+ */
+
+// Modified for Phonograph by Karim Abou Zeid (kabouzeid).
+
+package com.dkanada.gramophone.service;
+
+import android.annotation.SuppressLint;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.Message;
+import android.os.PowerManager;
+import android.os.PowerManager.WakeLock;
+import android.util.Log;
+import android.view.KeyEvent;
+
+import androidx.core.content.ContextCompat;
+
+import com.dkanada.gramophone.BuildConfig;
+
+/**
+ * Used to control headset playback.
+ * Single press: pause/resume
+ * Double press: next track
+ * Triple press: previous track
+ */
+public class MediaButtonIntentReceiver extends BroadcastReceiver {
+    private static final boolean DEBUG = BuildConfig.DEBUG;
+    public static final String TAG = MediaButtonIntentReceiver.class.getSimpleName();
+
+    private static final int MSG_HEADSET_DOUBLE_CLICK_TIMEOUT = 2;
+
+    private static final int DOUBLE_CLICK = 400;
+
+    private static WakeLock mWakeLock = null;
+    private static int mClickCounter = 0;
+    private static long mLastClickTime = 0;
+
+    @SuppressLint("HandlerLeak")
+    private static Handler mHandler = new Handler() {
+
+        @Override
+        public void handleMessage(final Message msg) {
+            switch (msg.what) {
+                case MSG_HEADSET_DOUBLE_CLICK_TIMEOUT:
+                    final int clickCount = msg.arg1;
+                    final String command;
+
+                    if (DEBUG) Log.v(TAG, "Handling headset click, count = " + clickCount);
+                    switch (clickCount) {
+                        case 1:
+                            command = MusicService.ACTION_TOGGLE;
+                            break;
+                        case 2:
+                            command = MusicService.ACTION_SKIP;
+                            break;
+                        case 3:
+                            command = MusicService.ACTION_REWIND;
+                            break;
+                        default:
+                            command = null;
+                            break;
+                    }
+
+                    if (command != null) {
+                        final Context context = (Context) msg.obj;
+                        startService(context, command);
+                    }
+
+                    break;
+            }
+
+            releaseWakeLockIfHandlerIdle();
+        }
+    };
+
+    @Override
+    public void onReceive(final Context context, final Intent intent) {
+        if (DEBUG) Log.v(TAG, "Received intent: " + intent);
+        if (handleIntent(context, intent) && isOrderedBroadcast()) {
+            abortBroadcast();
+        }
+    }
+
+    public static boolean handleIntent(final Context context, final Intent intent) {
+        final String intentAction = intent.getAction();
+        if (Intent.ACTION_MEDIA_BUTTON.equals(intentAction)) {
+            final KeyEvent event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+            if (event == null) {
+                return false;
+            }
+
+            final int keycode = event.getKeyCode();
+            final int action = event.getAction();
+
+            // fallback to system time if event time is not available
+            final long eventTime = event.getEventTime() != 0
+                    ? event.getEventTime()
+                    : System.currentTimeMillis();
+
+            String command = null;
+            switch (keycode) {
+                case KeyEvent.KEYCODE_MEDIA_STOP:
+                    command = MusicService.ACTION_STOP;
+                    break;
+                case KeyEvent.KEYCODE_HEADSETHOOK:
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                    command = MusicService.ACTION_TOGGLE;
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_NEXT:
+                    command = MusicService.ACTION_SKIP;
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                    command = MusicService.ACTION_REWIND;
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                    command = MusicService.ACTION_PAUSE;
+                    break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                    command = MusicService.ACTION_PLAY;
+                    break;
+            }
+
+            if (command != null) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    if (event.getRepeatCount() == 0) {
+                        // Only consider the first event in a sequence, not the repeat events,
+                        // so that we don't trigger in cases where the first event went to
+                        // a different app (e.g. when the user ends a phone call by
+                        // long pressing the headset button)
+
+                        // The service may or may not be running, but we need to send it
+                        // a command.
+                        if (keycode == KeyEvent.KEYCODE_HEADSETHOOK || keycode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                            if (eventTime - mLastClickTime >= DOUBLE_CLICK) {
+                                mClickCounter = 0;
+                            }
+
+                            mClickCounter++;
+                            if (DEBUG) Log.v(TAG, "Got headset click, count = " + mClickCounter);
+                            mHandler.removeMessages(MSG_HEADSET_DOUBLE_CLICK_TIMEOUT);
+
+                            Message msg = mHandler.obtainMessage(
+                                    MSG_HEADSET_DOUBLE_CLICK_TIMEOUT, mClickCounter, 0, context);
+
+                            long delay = mClickCounter < 3 ? DOUBLE_CLICK : 0;
+                            if (mClickCounter >= 3) {
+                                mClickCounter = 0;
+                            }
+
+                            mLastClickTime = eventTime;
+                            acquireWakeLockAndSendMessage(context, msg, delay);
+                        } else {
+                            startService(context, command);
+                        }
+
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static void startService(Context context, String command) {
+        final Intent intent = new Intent(context, MusicService.class);
+        intent.setAction(command);
+        try {
+            // IMPORTANT NOTE: (kind of a hack)
+            // on Android O and above the following crashes when the app is not running
+            // there is no good way to check whether the app is running so we catch the exception
+            // we do not always want to use startForegroundService() because then one gets an ANR
+            // if no notification is displayed via startForeground()
+            // according to Play analytics this happens a lot, I suppose for example if command = PAUSE
+            context.startService(intent);
+        } catch (IllegalStateException ignored) {
+            ContextCompat.startForegroundService(context, intent);
+        }
+    }
+
+    private static void acquireWakeLockAndSendMessage(Context context, Message msg, long delay) {
+        if (mWakeLock == null) {
+            Context appContext = context.getApplicationContext();
+            PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+            mWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, context.getClass().getName());
+            mWakeLock.setReferenceCounted(false);
+        }
+
+        if (DEBUG) Log.v(TAG, "Acquiring wake lock and sending " + msg.what);
+
+        mWakeLock.acquire(10000);
+        mHandler.sendMessageDelayed(msg, delay);
+    }
+
+    private static void releaseWakeLockIfHandlerIdle() {
+        if (mHandler.hasMessages(MSG_HEADSET_DOUBLE_CLICK_TIMEOUT)) {
+            if (DEBUG) Log.v(TAG, "Handler still has messages pending, not releasing wake lock");
+            return;
+        }
+
+        if (mWakeLock != null) {
+            if (DEBUG) Log.v(TAG, "Releasing wake lock");
+
+            mWakeLock.release();
+            mWakeLock = null;
+        }
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a performance issue related to WakeLock not being released properly. From the initial description, I understand that failing to release a WakeLock can cause the device to stay in a high power mode, draining the battery. Common issues include releasing the WakeLock in the wrong lifecycle method or not ensuring that every acquire() call has a corresponding release().  First, I'll look at the code provided. It's a BroadcastReceiver called MediaButtonIntentReceiver, which handles media button intents, like play, pause, next, etc. The relevant parts are where the WakeLock is acquired and released.  In the code, there's a static WakeLock mWakeLock. The acquireWakeLockAndSendMessage method is where the WakeLock is acquired. It checks if mWakeLock is null and initializes it if necessary. Then, it acquires the WakeLock with a timeout of 10 seconds. After that, it sends a delayed message to the handler.  The releaseWakeLockIfHandlerIdle method is supposed to release the WakeLock when the handler is idle. It checks if there are any pending messages of type MSG_HEADSET_DOUBLE_CLICK_TIMEOUT. If there are none, it releases the WakeLock and sets it to null.  Now, I need to check if there's any scenario where the WakeLock might not be released properly. Let's consider the flow:  1. When a media button is pressed, handleIntent is called. 2. If it's a headset key event, it might call acquireWakeLockAndSendMessage. 3. The handler will process the message after a delay, and then call releaseWakeLockIfHandlerIdle.  Potential issues:  - **Static WakeLock**: Since mWakeLock is static, it's shared across all instances of the BroadcastReceiver. If multiple instances are created, this could lead to unexpected behavior. However, BroadcastReceivers are usually instantiated by the system, and having a static WakeLock might not be the best practice, but it's not inherently a bug.  - **Release in releaseWakeLockIfHandlerIdle**: This method is called after handling the message. It checks if the handler has any pending messages. If not, it releases the WakeLock. This seems correct because it ensures the WakeLock is held only while necessary.  - **Acquire with Timeout**: The WakeLock is acquired with a 10-second timeout. This means that even if the release isn't called, the WakeLock will automatically release after 10 seconds. This is a good practice to prevent indefinite WakeLock holding.  - **Edge Cases**: What if the handler's message is delayed longer than expected? Since the WakeLock has a timeout, it should still release after 10 seconds. Also, if the app crashes or is killed, the WakeLock should be released by the system, but I'm not entirely sure about that.  - **Multiple Acquires**: The code sets mWakeLock to null after releasing. If acquireWakeLockAndSendMessage is called again, it will reinitialize the WakeLock. This should be fine as long as each acquire is properly paired with a release.  - **Reference Counting**: The WakeLock is set to not be reference counted (setReferenceCounted(false)). This means that each acquire() must be balanced by a release(). In the current code, this seems to be the case.  - **HandlerLeaks**: The handler is created with @SuppressLint("HandlerLeak"), which means it's intentionally allowed to leak. Since BroadcastReceivers are short-lived, this might not be a big issue, but it's something to be cautious about.  - **Static Variables in BroadcastReceiver**: Using static variables in a BroadcastReceiver can lead to memory leaks because the BroadcastReceiver might be garbage collected, but the static variables remain. However, in this case, mWakeLock is set to null after release, which might help mitigate this.  After considering all these points, it seems like the WakeLock is being acquired and released properly. The use of a timeout ensures that even if something goes wrong, the WakeLock won't be held indefinitely. The releaseWakeLockIfHandlerIdle method appears to correctly release the WakeLock when the handler is idle, and each acquire is paired with a release.  Therefore, I don't see any WakeLock-related performance issues in this code.   Does not exist

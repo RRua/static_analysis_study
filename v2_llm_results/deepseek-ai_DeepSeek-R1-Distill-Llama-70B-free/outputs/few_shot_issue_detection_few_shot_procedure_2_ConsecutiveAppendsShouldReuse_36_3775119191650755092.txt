@@ -1,0 +1,288 @@
+
+    Given the following performance issue:
+    ConsecutiveAppendsShouldReuse
+    Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+String foo = " ";
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello");
+buf.append(foo);
+buf.append("World");
+
+
+
+Expected fix:
+
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello").append(foo).append("World");
+
+Example 2:
+String foo = " ";
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello"); 
+buf.append(foo);
+buf.append("World");
+
+
+
+Expected fix:
+
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello").append(foo).append("World");
+
+    And the following code to be analyzed:
+    
+    package com.mendhak.gpslogger.loggers.opengts;
+
+import com.mendhak.gpslogger.common.Maths;
+import com.mendhak.gpslogger.common.SerializableLocation;
+import com.mendhak.gpslogger.common.Strings;
+import com.mendhak.gpslogger.common.events.UploadEvents;
+import com.mendhak.gpslogger.common.slf4j.Logs;
+import com.path.android.jobqueue.Job;
+import com.path.android.jobqueue.Params;
+import de.greenrobot.event.EventBus;
+import org.slf4j.Logger;
+
+import java.net.*;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+public class OpenGTSJob extends Job {
+
+    String server;
+    int port ;
+    String accountName ;
+    String path ;
+    String deviceId ;
+    String communication;
+    SerializableLocation[] locations;
+    private static final Logger LOG = Logs.of(OpenGTSJob.class);
+
+    public OpenGTSJob(String server, int port, String accountName, String path, String deviceId, String communication, SerializableLocation[] locations){
+        super(new Params(1).requireNetwork().persist());
+
+        this.server = server;
+        this.port = port;
+        this.accountName = accountName;
+        this.path = path;
+        this.deviceId = deviceId;
+        this.communication = communication;
+        this.locations = locations;
+    }
+
+    @Override
+    public void onAdded() {
+
+    }
+
+    @Override
+    public void onRun() throws Throwable {
+
+        LOG.debug("Running OpenGTS Job");
+
+        if(communication.equalsIgnoreCase("UDP")){
+            sendRAW(deviceId, accountName, locations);
+        }
+        else{
+            sendHTTP(deviceId, accountName, locations);
+        }
+
+        EventBus.getDefault().post(new UploadEvents.OpenGTS().succeeded());
+    }
+
+    @Override
+    protected void onCancel() {
+
+    }
+
+    @Override
+    protected boolean shouldReRunOnThrowable(Throwable throwable) {
+        LOG.error("Could not send to OpenGTS", throwable);
+        EventBus.getDefault().post(new UploadEvents.OpenGTS().failed("Could not send to OpenGTS", throwable));
+        return false;
+    }
+
+
+
+    /**
+     * Send locations sing HTTP GET request to the server
+     * <p/>
+     * See <a href="http://opengts.sourceforge.net/OpenGTS_Config.pdf">OpenGTS_Config.pdf</a>
+     * section 9.1.2 Default "gprmc" Configuration
+     *
+     * @param id        id of the device
+     * @param locations locations
+     */
+
+    public void sendHTTP(String id, String accountName, SerializableLocation[] locations) throws Exception {
+
+        for (SerializableLocation loc : locations) {
+
+            URL url = getUrl(id, accountName, loc);
+
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(30000);
+
+            Scanner s;
+            if(conn.getResponseCode() != 200){
+                s = new Scanner(conn.getErrorStream());
+                LOG.error("Status code: " + String.valueOf(conn.getResponseCode()));
+                if(s.hasNext()){
+                    LOG.error(s.useDelimiter("\\A").next());
+                }
+            } else {
+                LOG.debug("Status code: " + String.valueOf(conn.getResponseCode()));
+            }
+
+        }
+
+    }
+
+    URL getUrl(String id, String accountName, SerializableLocation loc) throws Exception {
+        List<AbstractMap.SimpleEntry<String,String>> qparams = new ArrayList<>();
+        qparams.add(new AbstractMap.SimpleEntry<>("id", id));
+        qparams.add(new AbstractMap.SimpleEntry<>("dev", id));
+        if (!Strings.isNullOrEmpty(accountName)) {
+            qparams.add(new AbstractMap.SimpleEntry<>("acct", accountName));
+        } else {
+            qparams.add(new AbstractMap.SimpleEntry<>("acct", id));
+        }
+
+        //OpenGTS 2.5.5 requires batt param or it throws exception...
+        qparams.add(new AbstractMap.SimpleEntry<>("batt", "0"));
+        qparams.add(new AbstractMap.SimpleEntry<>("code", "0xF020"));
+        qparams.add(new AbstractMap.SimpleEntry<>("alt", String.valueOf(loc.getAltitude())));
+        qparams.add(new AbstractMap.SimpleEntry<>("gprmc", gprmcEncode(loc)));
+
+        if(path.startsWith("/")){
+            path = path.replaceFirst("/","");
+        }
+
+        //URI uri = URIUtils.createURI("http", server, port, path, getQuery(qparams), null);
+        URL url = new URL(String.format("%s://%s:%d/%s?%s","http",server,port,path,getQuery(qparams)));
+        return url;
+    }
+
+    private String getQuery(List<AbstractMap.SimpleEntry<String, String>> params)
+    {
+        StringBuilder result = new StringBuilder();
+        boolean first = true;
+
+        for (AbstractMap.SimpleEntry<String, String> pair : params)
+        {
+            if (first) {
+                first = false;
+            }
+            else {
+                result.append("&");
+            }
+
+            result.append(pair.getKey());
+            result.append("=");
+            result.append(pair.getValue());
+        }
+
+        return result.toString();
+    }
+
+    public void sendRAW(String id, String accountName, SerializableLocation[] locations) throws Exception {
+        for (SerializableLocation loc : locations) {
+            if(Strings.isNullOrEmpty(accountName)){
+                accountName = id;
+            }
+            String message = accountName + "/" + id + "/" + gprmcEncode(loc);
+            DatagramSocket socket = new DatagramSocket();
+            byte[] buffer = message.getBytes();
+            DatagramPacket packet = new DatagramPacket(buffer, buffer.length, InetAddress.getByName(server), port);
+            LOG.debug("Sending UDP " + message);
+            socket.send(packet);
+            socket.close();
+        }
+    }
+
+
+
+    /**
+     * Encode a location as GPRMC string data.
+     * <p/>
+     * For details check org.opengts.util.Nmea0183#_parse_GPRMC(String)
+     * (OpenGTS source)
+     *
+     * @param loc location
+     * @return GPRMC data
+     */
+    public static String gprmcEncode(SerializableLocation loc) {
+        DecimalFormatSymbols dfs = new DecimalFormatSymbols(Locale.US);
+        DecimalFormat f = new DecimalFormat("0.000000", dfs);
+
+        String gprmc = String.format("%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,,",
+                "$GPRMC",
+                getNmeaGprmcTime(new Date(loc.getTime())),
+                "A",
+                getNmeaGprmcCoordinates(Math.abs(loc.getLatitude())),
+                (loc.getLatitude() >= 0) ? "N" : "S",
+                getNmeaGprmcCoordinates(Math.abs(loc.getLongitude())),
+                (loc.getLongitude() >= 0) ? "E" : "W",
+                f.format(Maths.mpsToKnots(loc.getSpeed())),
+                f.format(loc.getBearing()),
+                getNmeaGprmcDate(new Date(loc.getTime()))
+        );
+
+        gprmc += "*" + getNmeaChecksum(gprmc);
+
+        return gprmc;
+    }
+
+    public static String getNmeaGprmcTime(Date dateToFormat) {
+        SimpleDateFormat sdf = new SimpleDateFormat("HHmmss");
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(dateToFormat);
+    }
+
+    public static String getNmeaGprmcDate(Date dateToFormat) {
+        SimpleDateFormat sdf = new SimpleDateFormat("ddMMyy");
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(dateToFormat);
+    }
+
+    public static String getNmeaGprmcCoordinates(double coord) {
+        // “DDDMM.MMMMM”
+        int degrees = (int) coord;
+        double minutes = (coord - degrees) * 60;
+
+        DecimalFormat df = new DecimalFormat("00.00000", new DecimalFormatSymbols(Locale.US));
+        StringBuilder rCoord = new StringBuilder();
+        rCoord.append(degrees);
+        rCoord.append(df.format(minutes));
+
+        return rCoord.toString();
+    }
+
+
+    public static String getNmeaChecksum(String msg) {
+        int chk = 0;
+        for (int i = 1; i < msg.length(); i++) {
+            chk ^= msg.charAt(i);
+        }
+        String chk_s = Integer.toHexString(chk).toUpperCase();
+        while (chk_s.length() < 2) {
+            chk_s = "0" + chk_s;
+        }
+        return chk_s;
+    }
+}
+
+    
+    Analyze the code above and evaluate if the ConsecutiveAppendsShouldReuse issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has the "ConsecutiveAppendsShouldReuse" issue. From what I understand, this issue occurs when multiple calls to `StringBuffer` or `StringBuilder`'s `append` method are made in succession without chaining them. Chaining these calls can improve performance by reducing bytecode size and overhead, which can also help with inlining during compilation.  First, I'll look through the code to find any instances where `StringBuffer` or `StringBuilder` is used. The code provided is a Java class named `OpenGTSJob` that seems to handle sending data to an OpenGTS server using either HTTP or UDP. It imports various packages and uses classes like `SerializableLocation`, `HttpURLConnection`, `DatagramSocket`, and others.  I'll start by searching for `StringBuffer` or `StringBuilder` in the code. Scanning through the code, I notice a method called `getQuery` which uses `StringBuilder`:  ```java private String getQuery(List<AbstractMap.SimpleEntry<String, String>> params) {     StringBuilder result = new StringBuilder();     boolean first = true;      for (AbstractMap.SimpleEntry<String, String> pair : params)     {         if (first) {             first = false;         }         else {             result.append("&");         }          result.append(pair.getKey());         result.append("=");         result.append(pair.getValue());     }      return result.toString(); } ```  In this method, `result.append` is called multiple times within the loop. Specifically, for each parameter, it appends the key, an equals sign, and the value. However, these appends are not chained together. For example:  ```java result.append(pair.getKey()); result.append("="); result.append(pair.getValue()); ```  Each `append` call is a separate statement. According to the "ConsecutiveAppendsShouldReuse" issue, these should be chained to improve performance. So, instead of three separate `append` calls, it could be written as:  ```java result.append(pair.getKey()).append("=").append(pair.getValue()); ```  This way, each `append` call returns the `StringBuilder` object, allowing the next `append` to be called on the same instance without creating multiple method calls.  Next, I'll check if there are any other instances of `StringBuffer` or `StringBuilder` in the code. Another place is in the `gprmcEncode` method:  ```java String gprmc = String.format("%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,,",         "$GPRMC",         getNmeaGprmcTime(new Date(loc.getTime())),         "A",         getNmeaGprmcCoordinates(Math.abs(loc.getLatitude())),         (loc.getLatitude() >= 0) ? "N" : "S",         getNmeaGprmcCoordinates(Math.abs(loc.getLongitude())),         (loc.getLongitude() >= 0) ? "E" : "W",         f.format(Maths.mpsToKnots(loc.getSpeed())),         f.format(loc.getBearing()),         getNmeaGprmcDate(new Date(loc.getTime())) );  gprmc += "*" + getNmeaChecksum(gprmc); ```  Here, `gprmc` is a `String`, and the `+=` operator is used to concatenate strings. While this isn't using `StringBuffer` or `StringBuilder`, it's worth noting that using `+=` in a loop can be inefficient because it creates a new `String` object each time. However, in this specific case, it's a single concatenation, so it's not a major issue. But if this were inside a loop, it would be better to switch to `StringBuilder`.  Looking further, in the `getUrl` method, there's a `String.format` call:  ```java URL url = new URL(String.format("%s://%s:%d/%s?%s","http",server,port,path,getQuery(qparams))); ```  Again, this is a single `String.format` call and doesn't involve multiple `append` methods, so it's not related to the issue at hand.  I also notice that in the `sendHTTP` method, there's a `Scanner` being used to read the error stream:  ```java Scanner s; if(conn.getResponseCode() != 200){     s = new Scanner(conn.getErrorStream());     LOG.error("Status code: " + String.valueOf(conn.getResponseCode()));     if(s.hasNext()){         LOG.error(s.useDelimiter("\\A").next());     } } else {     LOG.error("Status code: " + String.valueOf(conn.getResponseCode())); } ```  This doesn't involve `StringBuffer` or `StringBuilder`, so it's unrelated.  In the `sendRAW` method, a `String` is built using concatenation:  ```java String message = accountName + "/" + id + "/" + gprmcEncode(loc); ```  Similar to the earlier observation, this is a single concatenation and not a loop, so it's not a problem in this context.  Lastly, in the `getNmeaGprmcCoordinates` method, `StringBuilder` is used:  ```java public static String getNmeaGprmcCoordinates(double coord) {     // “DDDMM.MMMMM”     int degrees = (int) coord;     double minutes = (coord - degrees) * 60;      DecimalFormat df = new DecimalFormat("00.00000", new DecimalFormatSymbols(Locale.US));     StringBuilder rCoord = new StringBuilder();     rCoord.append(degrees);     rCoord.append(df.format(minutes));      return rCoord.toString(); } ```  Here, `rCoord.append(degrees)` and `rCoord.append(df.format(minutes))` are separate calls. They could be chained as `rCoord.append(degrees).append(df.format(minutes))`, but since there are only two appends, the performance gain would be minimal. However, it's still a place where the "ConsecutiveAppendsShouldReuse" issue exists.  In summary, the primary place where the "ConsecutiveAppendsShouldReuse" issue is present is in the `getQuery` method, where multiple `append` calls are made without chaining. Additionally, the `getNmeaGprmcCoordinates` method also has consecutive `append` calls that could be optimized. While these instances may not significantly impact performance in this specific application, adhering to the best practices by chaining the `append` methods would be beneficial for consistency and potential optimizations.   Exists

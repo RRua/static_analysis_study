@@ -1,0 +1,162 @@
+
+    Given the following performance issue:
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code acquires a wake lock but never releases it, potentially causing battery drain and performance issues.
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code properly acquires and releases a wake lock with a timeout, preventing battery drain and performance issues.
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+Example 2:
+// Inefficient: This code is inefficient because it acquires a WakeLock but never releases it, potentially causing battery drain and performance issues.
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it properly acquires and releases a WakeLock, preventing potential battery drain and performance issues.
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    //  long-running operations
+    wakeLock.release();
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package be.ugent.zeus.hydra.common.caching;
+
+import android.os.Bundle;
+import android.support.annotation.NonNull;
+import android.support.annotation.Nullable;
+import be.ugent.zeus.hydra.common.request.Result;
+import be.ugent.zeus.hydra.common.request.CacheableRequest;
+
+import java.io.Serializable;
+
+/**
+ * A cache. This is a map like data structure that holds keys and objects. While the keys must be strings,
+ * no restriction is applied on the objects. The objects are thus heterogeneous.
+ * <p>
+ * This is a file cache for {@link CacheableRequest}s. This is not a cache for a non-determined amount of keys. Use
+ * something like DiskLruCache for that.
+ * <p>
+ * The cache is not thread safe. You should make sure to not write using the same key from different threads at the
+ * same time. Behavior in that scenario is undefined.
+ * <p>
+ * The cache duration of an object is specified at retrieval. This simplifies forcing evicting the cache.
+ * <p>
+ * If the cache duration is set to {@link #NEVER}, the request will not be cached at all. The duration of the cache has
+ * a millisecond precision.
+ * <p>
+ * Note: using 0 as duration is undefined behavior. You should in general only use multiples of the available
+ * constants.
+ *
+ * @author Niko Strijbol
+ */
+@Deprecated
+public interface Cache {
+
+    /**
+     * Special value that indicates this request should not be cached.
+     */
+    long NEVER = -1;
+    long ALWAYS = -2;
+    long ONE_SECOND = 1000;
+    long ONE_MINUTE = 60 * ONE_SECOND;
+    long ONE_HOUR = 60 * ONE_MINUTE;
+    long ONE_DAY = 24 * ONE_HOUR;
+    long ONE_WEEK = 7 * ONE_DAY;
+
+    /**
+     * This method returns {@code true} if the cached value for the given key was saved longer than the given duration
+     * ago. When using {@link #NEVER} as duration, this methods always returns true.
+     * <p>
+     * Keys for which there is no cache will also return true.
+     *
+     * @param key      The key used to save the cache.
+     * @param duration Expiration to check against (in ms).
+     *
+     * @return True if it is expired, false otherwise.
+     */
+    boolean isExpired(String key, long duration);
+
+    /**
+     * Delete the cache for a given key. For a key that was not cached, this method does nothing.
+     *
+     * @param key The key of the cache.
+     *
+     * @return True if the file was deleted (or there was no file).
+     */
+    boolean evict(String key);
+
+    /**
+     * Get the data. Depending on the cache implementation, this might be cached data or fresh data. If new data is
+     * acquired from the request, it will be cached.
+     *
+     * If {@link #NEVER} is used as duration, existing cache will not be used. The new data will still be cached.
+     *
+     * This method will only throw an exception if no new data could be acquired. All other exceptions, such as errors
+     * while accessing the cache will fail silently and cause the existing cache to be invalidated.
+     *
+     * @param request  The request to get data from.
+     * @param args     The arguments for the request.
+     * @param duration Expiration of the cache.
+     *
+     * @return The data, as if provided by the request.
+     */
+    @NonNull
+    <R extends Serializable> Result<R> get(CacheableRequest<R> request, @Nullable Bundle args, long duration);
+
+    /**
+     * Same as the other method, but uses the built-in cache duration of the request.
+     *
+     * @see #get(CacheableRequest, Bundle, long)
+     */
+    @NonNull
+    <R extends Serializable> Result<R> get(CacheableRequest<R> request, @Nullable Bundle args);
+}
+Okay, so I'm trying to figure out if the provided Android code has a performance issue related to not releasing a wakelock properly. From the initial problem description, I know that failing to release a wakelock can cause the device to stay in a high power mode, which drains the battery. The common mistakes include releasing the wakelock in the wrong lifecycle method or not releasing it in all possible code paths after acquiring it.  Looking at the code provided, it's an interface called Cache in the package be.ugent.zeus.hydra.common.caching. The interface has several methods like isExpired, evict, and get. The get method is supposed to retrieve data, possibly from a cache or by executing a request.   I'm scanning through the code to see if there's any use of PowerManager or WakeLock. The code provided doesn't show any direct use of these classes. It's mainly about caching mechanisms, checking if data is expired, evicting cache entries, and retrieving results from requests.  Since the code doesn't acquire any wakelocks, there's no possibility of not releasing them. Therefore, the specific performance issue mentioned doesn't exist in this code. The problem arises when wakelocks are acquired but not properly released, but here, there's no such code present.  I should also consider if any of the methods in the Cache interface might indirectly cause such issues, but without seeing the implementations of these methods, I can't say for sure. However, based solely on the provided interface, there's no indication of wakelock usage.  So, after reviewing the code, I don't see any evidence of the performance issue related to improper wakelock handling. The code doesn't acquire or manage wakelocks at all.   The provided code does not contain any instances of acquiring or managing wakelocks. Therefore, the specific performance issue related to failing to release a wakelock properly does not exist in this code.  Answer: Does not exist

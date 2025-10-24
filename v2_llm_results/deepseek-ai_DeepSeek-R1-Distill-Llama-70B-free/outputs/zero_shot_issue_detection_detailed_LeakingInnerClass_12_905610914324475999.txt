@@ -1,0 +1,305 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+
+   Copyright (c) 2010 Dmitry Rodin
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License along
+   with this program; if not, write to the Free Software Foundation, Inc.,
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+   Author contact information:
+
+   E-mail: rodin.dmitry@gmail.com
+
+ */
+
+package com.drodin.tuxrider;
+
+import java.util.ArrayList;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+import android.content.Context;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+
+public class MainView extends MyGLSurfaceView {
+
+	public int gameMode = 0;
+	public int prevMode = 0;
+
+	private MainActivity mMainActivity;
+
+	private volatile int touchX = -1;
+	private volatile int touchY = -1;
+
+	private boolean trackballUsed = false;
+	private int trackballSkipCycles = 10;
+	private int trackballSkipped = 0;
+	private boolean trackingLeft = false;
+	private boolean trackingRight = false;
+	private boolean trackingUp = false;
+	private boolean trackingDown = false;
+
+	private ArrayList<KeyState> keyQueue = new ArrayList<KeyState>();
+
+	public volatile double turnFact;
+
+	public MainView(Context context) {
+		super(context);
+
+		mMainActivity = MainActivity.currentInstance;
+
+		setId((int)Math.random()*100);
+
+		setFocusable(true);
+		setFocusableInTouchMode(true);
+
+		setRenderer(new MainRenderer());
+		setRenderMode(MyGLSurfaceView.RENDERMODE_WHEN_DIRTY);
+	}
+
+	@Override
+	public boolean onTouchEvent (MotionEvent event) {
+		if (event.getAction() == MotionEvent.ACTION_DOWN) {
+			touchX = Math.round(event.getX());
+			touchY = Math.round(event.getY());
+			if (gameMode==NativeLib.RACING)
+				keyboardFunction(NativeLib.WSK_JUMP, NativeLib.WSK_NONSPECIAL, NativeLib.WSK_PRESSED);
+		} else if (event.getAction() == MotionEvent.ACTION_UP && gameMode == NativeLib.RACING)
+			keyboardFunction(NativeLib.WSK_JUMP, NativeLib.WSK_NONSPECIAL, NativeLib.WSK_RELEASED);
+		return true;
+	}
+
+	@Override
+	public boolean dispatchKeyEventPreIme (KeyEvent event) {
+		if (event.getRepeatCount() == 0) {
+			int keyCode = event.getKeyCode();
+			boolean keyReleased = (event.getAction()==KeyEvent.ACTION_DOWN)?
+					NativeLib.WSK_PRESSED:NativeLib.WSK_RELEASED;
+
+			switch (keyCode) {
+			case KeyEvent.KEYCODE_DPAD_LEFT:
+				keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, keyReleased);
+				turnFact = -1.0;
+				return true;
+			case KeyEvent.KEYCODE_DPAD_RIGHT:
+				keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, keyReleased);
+				turnFact = 1.0;
+				return true;
+			case KeyEvent.KEYCODE_DPAD_UP:
+				keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_DPAD_DOWN:
+				keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_DPAD_CENTER:
+				keyboardFunction(NativeLib.WSK_JUMP, NativeLib.WSK_NONSPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_BACK:
+				keyboardFunction(NativeLib.WSK_QUIT, NativeLib.WSK_NONSPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_FOCUS:
+			case KeyEvent.KEYCODE_CAMERA:
+			case KeyEvent.KEYCODE_MENU:
+				//if (gameMode == NativeLib.RACING)
+				keyboardFunction(NativeLib.WSK_VIEW, NativeLib.WSK_NONSPECIAL, keyReleased);
+				return true;
+			default:
+				return false;
+			}
+		} else
+			return true;
+	}
+
+	@Override
+	public boolean onTrackballEvent (MotionEvent event) {
+		if (event.getAction() == MotionEvent.ACTION_MOVE) {
+
+			if (mMainActivity.mSensor != null)
+				return true;
+
+			trackballUsed = true;
+
+			float x = event.getX()*event.getXPrecision();
+			float y = event.getY()*event.getYPrecision();
+
+			if (x<0) {
+				if (trackingRight) {
+					keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingRight = false;
+				}
+				if (!trackingLeft) {
+					keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingLeft = true;
+				}
+				turnFact=(x<-1)?-1:x;
+			} else if (x>0) {
+				if (trackingLeft) {
+					keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingLeft = false;
+				}
+				if(!trackingRight) {
+					keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingRight = true;
+				}
+				turnFact=(x>1)?1:x;
+			} 
+
+			if (y>0) {
+				if (trackingUp) {
+					keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingUp = false;
+				}
+				if (!trackingDown) {
+					keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingDown = true;
+				}
+			} else if (y<0) {
+				if (trackingDown) {
+					keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingDown = false;
+				}
+				if(!trackingUp) {
+					keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingUp = true;
+				}
+			}
+			return true;
+		} else {
+			return false;
+		}
+	}
+
+	private void finishTrackballEvents() {
+		if (trackballSkipped > trackballSkipCycles) {
+			if (trackingRight) {
+				keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingRight = false;
+			}
+			if (trackingLeft) {
+				keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingLeft = false;
+			}
+			if (trackingUp) {
+				keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingUp = false;
+			}
+			if (trackingDown) {
+				keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingDown = false;
+			}
+			trackballSkipped=0;
+		}
+		trackballSkipped++;
+	}
+
+	public void keyboardFunction(int key, boolean special, boolean state) {
+		keyQueue.add(new KeyState(key, special, state));
+
+	}
+
+	public class MainRenderer implements MyGLSurfaceView.Renderer {
+
+		public void onDrawFrame(GL10 gl) {
+
+			if (trackballUsed)
+				finishTrackballEvents();
+
+			int keyCode = -1;
+			boolean keySpecial = false;
+			boolean keyReleased = false;
+
+			if (keyQueue.size()!=0) {
+				KeyState keyState = keyQueue.remove(0);
+				keyCode = keyState.keyCode;
+				keySpecial = keyState.keySpecial;
+				keyReleased = keyState.keyReleased;
+			}
+
+			gameMode = NativeLib.render(touchX, touchY, turnFact, keyCode, keySpecial, keyReleased);
+
+			if (gameMode!=NativeLib.NO_MODE && gameMode!= prevMode) {
+				post(new Runnable() {					
+					public void run() {
+						mMainActivity.setOverlayView(gameMode);
+					}
+				});
+				prevMode = gameMode;
+			}
+
+			if (gameMode!=NativeLib.NO_MODE) {
+				requestRender();
+			} else {
+				mMainActivity.requestExit();
+			}
+
+		}
+
+		public void onSurfaceChanged(GL10 gl, int width, int height) {
+			NativeLib.resize(width, height);
+		}
+
+		public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+		}
+
+	}
+
+	public class KeyState {
+		public int keyCode;
+		public boolean keySpecial;
+		public boolean keyReleased;
+
+		public KeyState(int keyCode2, boolean keySpecial2, boolean keyReleased2) {
+			keyCode = keyCode2;
+			keySpecial = keySpecial2;
+			keyReleased = keyReleased2;
+		}
+	}
+
+}
+
+
+    Identify any of these issues:
+    NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+aren't unregistered, so this isn't a problem.  17. **EarlyResourceBinding**: The code initializes resources like the renderer and touch handling appropriately, so this doesn't apply.  18. **ImmortalityBug**: There's no evidence of services or alarms causing the app to respawn, so this isn't relevant.  19. **RigidAlarmManager**: The code doesn't use `AlarmManager`, so this isn't an issue.  20. **InefficientSQLQuery**: No SQL queries are performed, so this doesn't apply.  21. **DebuggableRelease**: The code doesn't set `android:debuggable` in the manifest, so this isn't a problem.  After reviewing each potential issue, the ones that stand out are **NoLowMemoryResolver** and **LeakingInnerClass**. The code lacks the `onLowMemory()` method, which is important for handling low-memory situations gracefully. Additionally, the inner classes `MainRenderer` and `KeyState` are non-static and could potentially cause memory leaks by holding onto the outer `MainView` class.   NoLowMemoryResolver, LeakingInnerClass

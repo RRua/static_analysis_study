@@ -1,0 +1,297 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.asdoi.gymwen;
+
+import android.app.Application;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.net.Uri;
+import android.os.AsyncTask;
+import android.preference.PreferenceManager;
+import android.widget.ImageView;
+
+import androidx.annotation.DrawableRes;
+import androidx.appcompat.content.res.AppCompatResources;
+import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.content.ContextCompat;
+
+import com.asdoi.gymwen.VertretungsplanInternal.VertretungsPlan;
+import com.asdoi.gymwen.main.ChoiceActivity;
+import com.asdoi.gymwen.main.SignInActivity;
+import com.github.javiersantos.appupdater.AppUpdater;
+import com.github.javiersantos.appupdater.enums.Display;
+import com.github.javiersantos.appupdater.enums.UpdateFrom;
+
+import org.apache.commons.codec.binary.Base64;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+
+import java.io.IOException;
+import java.io.InputStream;
+
+import saschpe.android.customtabs.CustomTabsHelper;
+import saschpe.android.customtabs.WebViewFallback;
+
+public class DummyApplication extends Application {
+    private static Context mContext;
+
+    public static void tabIntent(String url) {
+        Context context = getContext();
+        try {
+            CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
+                    .addDefaultShareMenuItem()
+                    .setToolbarColor(ContextCompat.getColor(context, R.color.colorPrimary))
+                    .setShowTitle(true)
+                    .setCloseButtonIcon(BitmapFactory.decodeResource(context.getResources(), R.drawable.ic_arrow_back_white_24dp))
+                    .build();
+
+            customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // This is optional but recommended
+            CustomTabsHelper.addKeepAliveExtra(context, customTabsIntent.intent);
+
+            // This is where the magic happens...
+            CustomTabsHelper.openCustomTab(context, customTabsIntent,
+                    Uri.parse(url),
+                    new WebViewFallback());
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        mContext = this;
+    }
+
+    public static boolean isNetworkAvailable() {
+        ConnectivityManager connectivityManager
+                = (ConnectivityManager) getContext().getSystemService(CONNECTIVITY_SERVICE);
+        NetworkInfo activeNetworkInfo = connectivityManager.getActiveNetworkInfo();
+        return activeNetworkInfo != null && activeNetworkInfo.isConnected();
+    }
+
+    public static Context getContext() {
+        return mContext;
+    }
+
+    public static boolean initSettings(boolean isWidget) {
+        Context context = getContext();
+        SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(context);
+        boolean signedIn = sharedPref.getBoolean("signed", false);
+
+        if (signedIn) {
+            boolean oberstufe = sharedPref.getBoolean("oberstufe", true);
+            String courses = sharedPref.getString("courses", "");
+            if (courses.trim().isEmpty()) {
+                Intent i = new Intent(context, ChoiceActivity.class);
+                context.startActivity(i);
+                return signedIn;
+            }
+            VertretungsPlan.setup(oberstufe, courses.split("#"), courses);
+
+//            System.out.println("settings: " + oberstufe + courses);
+
+            String username = sharedPref.getString("username", "");
+            String password = sharedPref.getString("password", "");
+
+            VertretungsPlan.signin(username, password);
+            if (!isWidget) {
+                proofeNotification();
+                updateMyWidgets();
+            }
+        } else {
+            Intent i = new Intent(context, SignInActivity.class);
+            i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+        }
+        return signedIn;
+    }
+
+    public static void proofeNotification() {
+        Context context = getContext();
+        Intent intent = new Intent(context, NotificationService.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+//        try {
+        context.stopService(intent);
+        context.startService(intent);
+//        } catch (Exception e) {
+//            e.printStackTrace();
+//        }
+    }
+
+    public static void updateMyWidgets() {
+        Context context = getContext();
+        AppWidgetManager man = AppWidgetManager.getInstance(context);
+        int[] ids = man.getAppWidgetIds(new ComponentName(context, VertretungsplanWidget.class));
+        Intent updateIntent = new Intent();
+        updateIntent.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+        updateIntent.putExtra(VertretungsplanWidget.WIDGET_ID_KEY, ids);
+        context.sendBroadcast(updateIntent);
+    }
+
+    public static Runnable downloadRunnable(final boolean isWidget) {
+        return new Runnable() {
+            @Override
+            public void run() {
+                downloadDocs(isWidget);
+            }
+        };
+    }
+
+    public static void downloadDocs(boolean isWidget) {
+
+        //DownloadDocs
+        if (!VertretungsPlan.areDocsDownloaded() && DummyApplication.isNetworkAvailable()) {
+            if (!DummyApplication.initSettings(true)) {
+                return;
+            }
+            String[] strURL = new String[]{VertretungsPlan.todayURL, VertretungsPlan.tomorrowURL};
+            Document[] doc = new Document[strURL.length];
+            for (int i = 0; i < 2; i++) {
+
+                String authString = VertretungsPlan.strUserId + ":" + VertretungsPlan.strPasword;
+
+                String lastAuthString = VertretungsPlan.lastAuthString;
+                //Check if already tried logging in with this authentication and if it failed before, return null
+                if (lastAuthString.length() > 1 && lastAuthString.substring(0, lastAuthString.length() - 1).equals(authString) && lastAuthString.charAt(lastAuthString.length() - 1) == 'f') {
+                    System.out.println("failed before with same authString");
+                    //return doc;
+                }
+
+                String encodedString =
+                        new String(Base64.encodeBase64(authString.getBytes()));
+
+                try {
+                    doc[i] = Jsoup.connect(strURL[i])
+                            .header("Authorization", "Basic " + encodedString)
+                            .get();
+
+                    VertretungsPlan.lastAuthString = authString + "t";
+
+
+                } catch (IOException e) {
+                    e.printStackTrace();
+                    VertretungsPlan.lastAuthString = authString + "f";
+                    return;
+                }
+            }
+            VertretungsPlan.setDocs(doc[0], doc[1]);
+            if (!isWidget) {
+                proofeNotification();
+                updateMyWidgets();
+            }
+        }
+    }
+
+    public static class downloadDocsTask extends AsyncTask<Boolean, Void, Void> {
+        @Override
+        protected Void doInBackground(Boolean... params) {
+            if (params == null || params.length < 1) {
+                params = new Boolean[]{true};
+            }
+            downloadDocs(params[0]);
+            return null;
+        }
+    }
+
+    public static class downloadImageTask extends AsyncTask<String, Void, Bitmap> {
+        ImageView bmImage;
+
+        public downloadImageTask(ImageView bmImage) {
+            this.bmImage = bmImage;
+        }
+
+        protected Bitmap doInBackground(String... urls) {
+            String urldisplay = urls[0];
+            if (!urldisplay.trim().isEmpty()) {
+                Bitmap mIcon11 = null;
+                try {
+                    InputStream in = new java.net.URL(urldisplay).openStream();
+                    mIcon11 = BitmapFactory.decodeStream(in);
+                } catch (Exception e) {
+//                Log.e("Error", e.getMessage());
+                    e.printStackTrace();
+                }
+                return mIcon11;
+            }
+            return null;
+        }
+
+        protected void onPostExecute(Bitmap result) {
+            bmImage.setImageBitmap(result);
+        }
+    }
+
+    public static Bitmap vectorToBitmap(@DrawableRes int resVector) {
+        Context context = getContext();
+        Drawable drawable = AppCompatResources.getDrawable(context, resVector);
+        Bitmap b = Bitmap.createBitmap(drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight(),
+                Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        drawable.setBounds(0, 0, c.getWidth(), c.getHeight());
+        drawable.draw(c);
+        return b;
+    }
+
+    public static void checkUpdates() {
+        String url = "https://gitlab.com/asdoi/gymwenreleases/raw/master/UpdaterFile.json";
+        AppUpdater appUpdater = new AppUpdater(getContext())
+                .setDisplay(Display.NOTIFICATION)
+//                .setDisplay(Display.DIALOG)
+//                .setDisplay(Display.SNACKBAR)
+                .setUpdateFrom(UpdateFrom.JSON)
+                .setUpdateJSON(url)
+                .setTitleOnUpdateAvailable(R.string.update_available_title)
+                .setContentOnUpdateAvailable(R.string.update_available_content)
+                .setTitleOnUpdateNotAvailable(R.string.update_not_available_title)
+                .setContentOnUpdateNotAvailable(R.string.update_not_available_content)
+                .setButtonUpdate(R.string.update_now)
+                .setButtonDismiss(R.string.update_later)
+                .setButtonDoNotShowAgain(null)
+                .setIcon(R.drawable.ic_system_update_black_24dp);
+        appUpdater.start();
+    }
+}
+
+
+    Identify any of these issues:
+    StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+StaticContext, StaticFieldLeak, StaticBitmap

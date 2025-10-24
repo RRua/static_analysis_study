@@ -1,0 +1,117 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.amaze.filemanager.ui.notifications;
+
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.preference.PreferenceManager;
+import androidx.annotation.StringRes;
+import androidx.core.app.NotificationCompat;
+
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.activities.MainActivity;
+import com.amaze.filemanager.asynchronous.services.ftp.FtpService;
+
+import java.net.InetAddress;
+
+/**
+ * Created by yashwanthreddyg on 19-06-2016.
+ *
+ * Edited by zent-co on 30-07-2019
+ */
+public class FtpNotification extends BroadcastReceiver {
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        switch(intent.getAction()){
+            case FtpService.ACTION_STARTED:
+                updateNotification(context, intent.getBooleanExtra(FtpService.TAG_STARTED_BY_TILE, false));
+                break;
+            case FtpService.ACTION_STOPPED:
+                removeNotification(context);
+                break;
+        }
+    }
+
+    private static NotificationCompat.Builder buildNotification(Context context,
+                                                                @StringRes int contentTitleRes,
+                                                                String contentText,
+                                                                boolean noStopButton){
+        Intent notificationIntent = new Intent(context, MainActivity.class);
+        notificationIntent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent contentIntent = PendingIntent.getActivity(context, 0, notificationIntent, 0);
+
+        long when = System.currentTimeMillis();
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, NotificationConstants.CHANNEL_FTP_ID)
+                .setContentTitle(context.getString(contentTitleRes))
+                .setContentText(contentText)
+                .setContentIntent(contentIntent)
+                .setSmallIcon(R.drawable.ic_ftp_light)
+                .setTicker(context.getString( R.string.ftp_notif_starting))
+                .setWhen(when)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true);
+
+        if(!noStopButton) {
+            int stopIcon = android.R.drawable.ic_menu_close_clear_cancel;
+            CharSequence stopText = context.getString(R.string.ftp_notif_stop_server);
+            Intent stopIntent = new Intent(FtpService.ACTION_STOP_FTPSERVER).setPackage(context.getPackageName());
+            PendingIntent stopPendingIntent = PendingIntent.getBroadcast(context, 0,
+                    stopIntent, PendingIntent.FLAG_ONE_SHOT);
+
+            builder.addAction(stopIcon, stopText, stopPendingIntent);
+        }
+
+        NotificationConstants.setMetadata(context, builder, NotificationConstants.TYPE_FTP);
+
+        return builder;
+    }
+
+    public static Notification startNotification(Context context, boolean noStopButton){
+        NotificationCompat.Builder builder = buildNotification(context,
+                R.string.ftp_notif_starting_title, context.getString(R.string.ftp_notif_starting), noStopButton);
+
+        return builder.build();
+    }
+
+    private static void updateNotification(Context context, boolean noStopButton) {
+        String notificationService = Context.NOTIFICATION_SERVICE;
+        NotificationManager notificationManager = (NotificationManager) context.getSystemService(notificationService);
+
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
+        int port = sharedPreferences.getInt(FtpService.PORT_PREFERENCE_KEY, FtpService.DEFAULT_PORT);
+        boolean secureConnection = sharedPreferences.getBoolean(FtpService.KEY_PREFERENCE_SECURE, FtpService.DEFAULT_SECURE);
+
+        InetAddress address = FtpService.getLocalInetAddress(context);
+
+        String address_text = "Address not found";
+
+        if (address != null) {
+            address_text = (secureConnection ? FtpService.INITIALS_HOST_SFTP : FtpService.INITIALS_HOST_FTP)
+                    + address.getHostAddress() + ":"
+                    + port + "/";
+        }
+
+
+        NotificationCompat.Builder builder = buildNotification(context,
+                R.string.ftp_notif_title, context.getString(R.string.ftp_notif_text, address_text), noStopButton);
+
+        notificationManager.notify(NotificationConstants.FTP_ID, builder.build());
+    }
+
+    private static void removeNotification(Context context){
+        String ns = Context.NOTIFICATION_SERVICE;
+        NotificationManager nm = (NotificationManager) context.getSystemService(ns);
+        nm.cancelAll();
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Inefficient use of `PendingIntent`**: In the `buildNotification` method, a new `PendingIntent` is created every time a notification is built. This can lead to multiple `PendingIntent` objects being created with the same intent, which can cause issues. Consider using `PendingIntent.FLAG_UPDATE_CURRENT` instead of `0` to update the existing `PendingIntent` if it already exists.  2. **Insecure use of `PendingIntent`**: In the `buildNotification` method, the `PendingIntent` for the stop button is created with `PendingIntent.FLAG_ONE_SHOT`. This means that the `PendingIntent` can only be used once, and if the notification is updated, the stop button will not work. Consider using `PendingIntent.FLAG_UPDATE_CURRENT` instead.  3. **Potential `NullPointerException`**: In the `updateNotification` method, the `address` variable is checked for null before being used. However, if `FtpService.getLocalInetAddress(context)` returns null, the `address_text` variable will be set to "Address not found". Consider handling this case more robustly.  4. **Inefficient removal of notifications**: In the `removeNotification` method, `nm.cancelAll()` is used to remove all notifications. This can be inefficient if there are many notifications. Consider using `nm.cancel(NotificationConstants.FTP_ID)` to remove only the specific notification.  5. **Lack of null checks**: In the `buildNotification` method, the `context` and `contentText` parameters are not checked for null. Consider adding null checks to prevent `NullPointerExceptions`.  6. **Magic numbers**: The `0` used in the `PendingIntent` constructors is a magic number. Consider defining a constant for this value to make the code more readable.  7. **Potential issues with concurrent access**: The `updateNotification` and `removeNotification` methods access shared preferences and notification managers. Consider synchronizing access to these resources to prevent concurrent access issues.

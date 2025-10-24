@@ -1,0 +1,162 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.jmartin.temaki.dialog;
+
+import android.app.DialogFragment;
+import android.app.Fragment;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.jmartin.temaki.MainListsFragment;
+import com.jmartin.temaki.R;
+
+/**
+ * Author: Jeff Martin, 2013
+ */
+public class GenericAlertDialog extends DialogFragment {
+
+    public interface GenericAlertDialogListener {
+        void onFinishAlertDialog();
+    }
+
+    private String dialogTitle;
+
+    public GenericAlertDialog() {
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        View rootView = inflater.inflate(R.layout.generic_alert_dialog_fragment, container);
+
+        Button cancelButton = (Button) rootView.findViewById(R.id.cancel_dialog_button);
+        Button okButton = (Button) rootView.findViewById(R.id.ok_dialog_button);
+
+        cancelButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Fragment frag = getTargetFragment();
+                if (frag != null) {
+                    frag.onActivityResult(getTargetRequestCode(),
+                            MainListsFragment.CANCEL_RESULT_CODE, null);
+                }
+                dismiss();
+            }
+        });
+
+        okButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Fragment frag = getTargetFragment();
+                if (frag == null) {
+                    finishDialogWithResult();
+                } else {
+                    frag.onActivityResult(getTargetRequestCode(),
+                                     ((MainListsFragment)frag).DELETE_ITEM_ID, null);
+                    dismiss();
+                }
+            }
+        });
+        getDialog().setTitle(dialogTitle);
+        return rootView;
+    }
+
+    private void finishDialogWithResult() {
+        GenericAlertDialogListener listener = (GenericAlertDialogListener) getActivity();
+        listener.onFinishAlertDialog();
+        this.dismiss();
+    }
+
+    public void setTitle(String dialogTitle) {
+        this.dialogTitle = dialogTitle;
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a performance issue related to "LeakingInnerClass," which is a known problem in Android development. From what I understand, non-static inner classes in Java hold an implicit reference to their enclosing class. In the context of Android, this can lead to memory leaks because activities might be prevented from being garbage collected even when they're no longer in use.  Looking at the code provided, I see that `GenericAlertDialog` is a `DialogFragment`. Inside this fragment, there are several anonymous inner classes implementing `View.OnClickListener` for the cancel and OK buttons. These anonymous classes are defined within the `onCreateView` method of the fragment.  Now, I recall that in Android, fragments can sometimes outlive their activities, especially if not properly managed. If these anonymous inner classes hold a reference to the fragment, and the fragment in turn holds a reference to the activity, there's a potential for a memory leak. This is particularly concerning if the fragment is not correctly detached or if the activity is destroyed but the fragment remains.  Moreover, the `finishDialogWithResult` method in the code retrieves a listener from the activity using `getActivity()` and then calls `onFinishAlertDialog()` on it. This could also potentially hold a reference to the activity if not handled carefully.  I also notice that the `GenericAlertDialogListener` is an interface that the activity implements. If the fragment holds a strong reference to this listener, it could prevent the activity from being garbage collected.  To confirm whether this is a problem, I should check if the anonymous inner classes or any other parts of the code are causing the fragment to retain a strong reference to the activity. If they are, then this could indeed lead to a memory leak.  One way to fix this issue is by using static inner classes with weak references to the activity, similar to the examples provided. By doing so, we ensure that the inner classes do not hold strong references to the activity, thus preventing potential memory leaks.  In summary, the code does contain non-static inner classes and anonymous inner classes that could potentially hold references to the enclosing fragment and activity, leading to memory leaks. Therefore, the performance issue "LeakingInnerClass" exists in this code.   The code contains non-static inner classes and anonymous inner classes that could hold references to the enclosing fragment and activity, leading to potential memory leaks. Therefore, the performance issue "LeakingInnerClass" exists in this code.  **Answer:** Exists

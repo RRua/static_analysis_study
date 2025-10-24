@@ -1,0 +1,214 @@
+
+    Given the following performance issue:
+    InefficientStringBuffering
+    Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+StringBuffer sb = new StringBuffer("potato = "+ getNumberOfPotatoes());
+
+
+
+Expected fix:
+
+
+StringBuffer sb = new StringBuffer("tmp = ");
+sb.append(getNumberOfPotatoes());
+
+Example 2:
+StringBuffer sb = new StringBuffer("tmp = "+System.getProperty("java.io.tmpdir"));
+
+
+
+Expected fix:
+
+
+StringBuffer sb = new StringBuffer("tmp = ");
+sb.append(System.getProperty("java.io.tmpdir"));
+
+    And the following code to be analyzed:
+    
+    package menion.android.locus.addon.publiclib;
+
+import android.content.Context;
+import android.content.Intent;
+import android.location.Location;
+import android.os.Parcelable;
+
+public class PeriodicUpdate {
+
+	private Location mLastMapCenter;
+	private Location mLastGps;
+	private int mLastZoomLevel;
+	
+	private double mLocMinDistance;
+	
+	private static PeriodicUpdate mPU;
+	public static PeriodicUpdate getInstance() {
+		if (mPU == null) {
+			mPU = new PeriodicUpdate();
+		}
+		return mPU;
+	}
+	
+	private PeriodicUpdate() {
+		this.mLocMinDistance = 1.0;
+		this.mLastZoomLevel = -1;
+	}
+	
+	/**
+	 * Set notification limit used for check if distance between previous and
+	 * new location is higher than this value. So new locations is market as NEW 
+	 * @param minDistance distance in metres
+	 */
+	public void setLocNotificationLimit(double locMinDistance) {
+		this.mLocMinDistance = locMinDistance;
+	}
+	
+	public Location getLastMapCenter() {
+		return mLastMapCenter;
+	}
+	
+	public Location getLastGps() {
+		return mLastGps;
+	}
+	
+	public interface OnUpdate {
+		
+		public void onUpdate(UpdateContainer update);
+		
+		public void onIncorrectData();
+	}
+	
+	public class UpdateContainer {
+		
+		// is map currently visible
+		public boolean mapVisible = false;
+
+		// is new map center available
+		public boolean newMapCenter = false;
+		// is new GPS location available
+		public boolean newGps = false;
+		// is new zoom level on map
+		public boolean newZoomLevel;
+
+		// current map zoom level (zoom 8 == whole world (1 tile 256x256px))
+		public int mapZoomLevel;
+		// location of top-left map corner
+		public Location mapTopLeft = null;
+		// location of bottom-right map corner
+		public Location mapBottomRight = null;
+		
+		// is track recording enabled
+		public boolean trackRecRecording = false;
+		// if track rec is enabled, is running or paused
+		public boolean trackRecPaused = false;
+		// already recorded distance in metres
+		public double trackRecDist = 0.0;
+		// already recorded times in ms
+		public long trackRecTime = 0L;
+		// already recorded points
+		public int trackRecPoints = 0;
+		
+		@Override
+		public String toString() {
+			StringBuilder sb = new StringBuilder();
+			sb.append("UpdateContainer [");
+			sb.append("mapVisible:" + mapVisible).append(", ");
+			sb.append("newMapCenter:" + newMapCenter).append(", ");
+			sb.append("newGps:" + newGps).append(", ");
+			sb.append("newZoomLevel:" + newZoomLevel).append(", ");
+			sb.append("mapZoomLevel:" + mapZoomLevel).append(", ");
+			sb.append("mapTopLeft:" + (mapTopLeft != null)).append(", ");
+			sb.append("mapBottomRight:" + (mapBottomRight != null)).append(", ");
+			sb.append("trackRecRecording:" + trackRecRecording).append(", ");
+			sb.append("trackRecPaused:" + trackRecPaused).append(", ");
+			sb.append("trackRecDist:" + trackRecDist).append(", ");
+			sb.append("trackRecTime:" + trackRecTime).append(", ");
+			sb.append("trackRecPoints:" + trackRecPoints);
+			sb.append("]");
+			return sb.toString();
+		}
+	}
+	
+	public void onReceive(final Context context, Intent intent, OnUpdate handler) {
+		if (context == null || intent == null || handler == null)
+			throw new IllegalArgumentException("Incorrect arguments");
+		
+		if (!intent.getAction().equals(LocusConst.ACTION_PERIODIC_UPDATE)) {
+			handler.onIncorrectData();
+			return;
+		}
+		
+		// print content of object, for debug only
+//		Bundle extra = intent.getExtras();
+//		Iterator<String> keys = extra.keySet().iterator();
+//		while (keys.hasNext()) {
+//			String key = keys.next();
+//			Object object = extra.get(key);
+//			Log.w("INFO", "key:" + key + ", obj:" + object);	
+//		}
+
+		UpdateContainer update = new UpdateContainer();
+		
+		// check VISIBILITY
+		update.mapVisible = intent.getBooleanExtra(
+				LocusConst.PUE_VISIBILITY_MAP_SCREEN, false);
+		
+		// check LOCATIONS
+		update.newMapCenter = false;
+		if (intent.hasExtra(LocusConst.PUE_LOCATION_MAP_CENTER)) {
+			Location loc = intent.getParcelableExtra(LocusConst.PUE_LOCATION_MAP_CENTER);
+			if (mLastMapCenter == null ||
+					mLastMapCenter.distanceTo(loc) > mLocMinDistance) {
+				mLastMapCenter = loc;
+				update.newMapCenter = true;
+			} 
+		}
+
+		update.newGps = false;
+		if (intent.hasExtra(LocusConst.PUE_LOCATION_GPS)) {
+			Location loc = intent.getParcelableExtra(LocusConst.PUE_LOCATION_GPS);
+			if (mLastGps == null ||
+					mLastGps.distanceTo(loc) > mLocMinDistance) {
+				mLastGps = loc;
+				update.newGps = true;
+			} 
+		}
+		
+		// check MAP
+		update.mapZoomLevel = intent.getIntExtra(LocusConst.PUE_MAP_ZOOM_LEVEL, 0);
+		update.newZoomLevel = update.mapZoomLevel != mLastZoomLevel;
+		mLastZoomLevel = update.mapZoomLevel;
+
+		if (intent.hasExtra(LocusConst.PUE_MAP_BOUNDING_BOX)) {
+			// direct conversion not work, so use this hack
+			Parcelable[] locs = intent.getParcelableArrayExtra(
+					LocusConst.PUE_MAP_BOUNDING_BOX);
+			
+			if (locs != null && locs.length == 2) {
+				update.mapTopLeft = (Location) locs[0];
+				update.mapBottomRight = (Location) locs[1];
+			}
+		}
+		
+		// check TRACK RECORD
+		update.trackRecRecording = intent.getBooleanExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_RECORDING, false); 
+		update.trackRecPaused = intent.getBooleanExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_PAUSED, false);
+		update.trackRecDist = intent.getDoubleExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_DISTANCE, 0.0);
+		update.trackRecTime = intent.getLongExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_TIME, 0L);
+		update.trackRecPoints = intent.getIntExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_POINTS, 0);
+		
+		// send update back by handler
+		handler.onUpdate(update);
+	}
+}
+
+    
+    Analyze the code above and evaluate if the InefficientStringBuffering issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, I'm trying to figure out if the provided Java code has the InefficientStringBuffering issue. From what I understand, this issue happens when you concatenate non-literal strings in a StringBuffer constructor or append() method. This can cause the JVM to create and destroy intermediate buffers, which is inefficient.  Looking at the code, I see a class called PeriodicUpdate. The main area to check is the UpdateContainer's toString() method. Inside that method, there's a StringBuilder being used. Let me look closely at how it's used.  The method initializes a StringBuilder and then appends several strings. Each append() call is adding a string literal concatenated with a variable. For example, "mapVisible:" + mapVisible. Since these are non-literal strings being concatenated directly in the append() method, this could be causing the InefficientStringBuffering issue.  I don't see any place where the code uses the + operator inside the StringBuffer or StringBuilder constructor. Instead, it's using append() correctly by appending each part separately. Wait, no, actually, it's doing "UpdateContainer [", then appending each string with variables. Each append() call is adding a string that's built with the + operator, which might be creating intermediate strings.  So, in the toString() method, every sb.append() call is concatenating a string literal with a variable. This could be inefficient because each concatenation creates a new string. Instead, it's better to append the parts separately without concatenating inside the append() method.  For example, instead of sb.append("mapVisible:" + mapVisible), it should be sb.append("mapVisible:").append(mapVisible). This way, it avoids creating intermediate strings and is more efficient.  So, yes, the code does have the InefficientStringBuffering issue because it's using string concatenation within the append() method calls.   The code does contain the InefficientStringBuffering issue. The toString() method in the UpdateContainer class uses string concatenation within the append() method, which can lead to the creation of intermediate buffers. To fix this, each part should be appended separately without concatenation.  **Step-by-Step Explanation:**  1. **Identify the Issue:** The toString() method uses `sb.append("string" + variable)`, which creates intermediate strings. 2. **Understand the Problem:** This causes the JVM to create and destroy temporary buffers, leading to inefficiency. 3. **Apply the Fix:** Replace each concatenated append with separate append calls for the string literal and the variable.  **Fixed Code:**  ```java @Override public String toString() {     StringBuilder sb = new StringBuilder();     sb.append("UpdateContainer [");     sb.append("mapVisible:").append(mapVisible).append(", ");     sb.append("newMapCenter:").append(newMapCenter).append(", ");     sb.append("newGps:").append(newGps).append(", ");     sb.append("newZoomLevel:").append(newZoomLevel).append(", ");     sb.append("mapZoomLevel:").append(mapZoomLevel).append(", ");     sb.append("mapTopLeft:").append(mapTopLeft != null).append(", ");     sb.append("mapBottomRight:").append(mapBottomRight != null).append(", ");     sb.append("trackRecRecording:").append(trackRecRecording).append(", ");     sb.append("trackRecPaused:").append(trackRecPaused).append(", ");     sb.append("trackRecDist:").append(trackRecDist).append(", ");     sb.append("trackRecTime:").append(trackRecTime).append(", ");     sb.append("trackRecPoints:").append(trackRecPoints);     sb.append("]");     return sb.toString(); } ```  **Answer:** Exists

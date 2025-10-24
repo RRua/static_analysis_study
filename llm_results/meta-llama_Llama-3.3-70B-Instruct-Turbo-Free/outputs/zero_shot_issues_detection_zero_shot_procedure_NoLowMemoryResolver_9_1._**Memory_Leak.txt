@@ -1,0 +1,108 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package de.danoeh.antennapod.ui.statistics.years;
+
+import android.os.Bundle;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ProgressBar;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import de.danoeh.antennapod.event.StatisticsEvent;
+import de.danoeh.antennapod.storage.database.DBReader;
+import de.danoeh.antennapod.ui.statistics.R;
+import io.reactivex.Observable;
+import io.reactivex.android.schedulers.AndroidSchedulers;
+import io.reactivex.disposables.Disposable;
+import io.reactivex.schedulers.Schedulers;
+import org.greenrobot.eventbus.EventBus;
+import org.greenrobot.eventbus.Subscribe;
+import org.greenrobot.eventbus.ThreadMode;
+
+/**
+ * Displays the yearly statistics screen
+ */
+public class YearsStatisticsFragment extends Fragment {
+    private static final String TAG = YearsStatisticsFragment.class.getSimpleName();
+
+    private Disposable disposable;
+    private RecyclerView yearStatisticsList;
+    private ProgressBar progressBar;
+    private YearStatisticsListAdapter listAdapter;
+
+    @Nullable
+    @Override
+    public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
+                             @Nullable Bundle savedInstanceState) {
+        View root = inflater.inflate(R.layout.statistics_fragment, container, false);
+        yearStatisticsList = root.findViewById(R.id.statistics_list);
+        progressBar = root.findViewById(R.id.progressBar);
+        listAdapter = new YearStatisticsListAdapter(getContext());
+        yearStatisticsList.setLayoutManager(new LinearLayoutManager(getContext()));
+        yearStatisticsList.setAdapter(listAdapter);
+        EventBus.getDefault().register(this);
+        return root;
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        refreshStatistics();
+    }
+
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
+        EventBus.getDefault().unregister(this);
+        if (disposable != null) {
+            disposable.dispose();
+        }
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void statisticsEvent(StatisticsEvent event) {
+        refreshStatistics();
+    }
+
+    @Override
+    public void onPrepareOptionsMenu(@NonNull Menu menu) {
+        super.onPrepareOptionsMenu(menu);
+        menu.findItem(R.id.statistics_reset).setVisible(true);
+        menu.findItem(R.id.statistics_filter).setVisible(false);
+    }
+
+    private void refreshStatistics() {
+        progressBar.setVisibility(View.VISIBLE);
+        yearStatisticsList.setVisibility(View.GONE);
+        loadStatistics();
+    }
+
+    private void loadStatistics() {
+        if (disposable != null) {
+            disposable.dispose();
+        }
+        disposable = Observable.fromCallable(DBReader::getMonthlyTimeStatistics)
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(result -> {
+                    listAdapter.update(result);
+                    progressBar.setVisibility(View.GONE);
+                    yearStatisticsList.setVisibility(View.VISIBLE);
+                }, error -> Log.e(TAG, Log.getStackTraceString(error)));
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `listAdapter` is not being cleared or set to null when the fragment is destroyed, which can cause a memory leak if the fragment is recreated.
+2. **Unnecessary Layout Inflation**: The `onCreateView` method inflates the layout every time the fragment is created, which can be unnecessary if the layout hasn't changed.
+3. **No Error Handling for Null Values**: The `loadStatistics` method does not check for null values before calling `listAdapter.update(result)`, which can cause a NullPointerException if `result` is null.
+4. **No Cancellation of Previous Requests**: The `refreshStatistics` method does not check if a previous request is still in progress before starting a new one, which can cause multiple requests to be sent simultaneously.
+5. **No Handling for Configuration Changes**: The fragment does not handle configuration changes, such as screen rotation, which can cause the fragment to be recreated and the statistics to be reloaded unnecessarily.
+6. **No Check for Fragment Visibility**: The `loadStatistics` method does not check if the fragment is visible before loading the statistics, which can cause unnecessary work to be done if the fragment is not visible.

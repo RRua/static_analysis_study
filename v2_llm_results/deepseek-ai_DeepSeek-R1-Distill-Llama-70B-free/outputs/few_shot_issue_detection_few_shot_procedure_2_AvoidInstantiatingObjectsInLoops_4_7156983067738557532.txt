@@ -1,0 +1,213 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+Example 2:
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    And the following code to be analyzed:
+    
+    package org.vosk.ime;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.view.inputmethod.InputMethodInfo;
+import android.view.inputmethod.InputMethodManager;
+
+import androidx.core.content.ContextCompat;
+
+import org.vosk.ime.settingsfragments.ModelsAdapter;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+public class Tools {
+
+    public static boolean isMicrophonePermissionGranted(Activity activity) {
+        int permissionCheck = ContextCompat.checkSelfPermission(activity.getApplicationContext(),
+                Manifest.permission.RECORD_AUDIO);
+        return permissionCheck == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean isIMEEnabled(Activity activity) {
+        InputMethodManager imeManager = (InputMethodManager) activity.getApplicationContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        for (InputMethodInfo i : imeManager.getEnabledInputMethodList()) {
+            if (i.getPackageName().equals(activity.getPackageName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void downloadModelFromLink(ModelLink model, FileDownloadService.OnDownloadStatusListener listener, Context context) {
+        String serverFilePath = model.link;
+
+        File tempFolder = Constants.getTemporaryDownloadLocation(context);
+        if (!tempFolder.exists()) {
+            tempFolder.mkdirs();
+        }
+
+        String fileName = model.link.substring(model.link.lastIndexOf('/') + 1); // file name
+        File tempFile = new File(tempFolder, fileName);
+
+        String localPath = tempFile.getAbsolutePath();
+
+        File modelFolder = Constants.getDirectoryForModel(context, model.locale);
+
+        if (!modelFolder.exists()) {
+            modelFolder.mkdirs();
+        }
+
+        String unzipPath = modelFolder.getAbsolutePath();
+
+        FileDownloadService.DownloadRequest downloadRequest = new FileDownloadService.DownloadRequest(serverFilePath, localPath, true);
+        downloadRequest.setRequiresUnzip(true);
+        downloadRequest.setDeleteZipAfterExtract(true);
+        downloadRequest.setUnzipAtFilePath(unzipPath);
+
+        FileDownloadService.FileDownloader downloader = FileDownloadService.FileDownloader.getInstance(downloadRequest, listener);
+        downloader.download(context);
+    }
+
+    public static void deleteRecursive(File fileOrDirectory) {
+        if (fileOrDirectory.isDirectory())
+            for (File child : fileOrDirectory.listFiles())
+                deleteRecursive(child);
+
+        fileOrDirectory.delete();
+    }
+
+    public static Map<Locale, List<Model>> getInstalledModelsMap(Context context) {
+        Map<Locale, List<Model>> localeMap = new HashMap<>();
+
+        File modelsDir = Constants.getModelsDirectory(context);
+
+        if (!modelsDir.exists()) return localeMap;
+
+        for (File localeFolder : modelsDir.listFiles()) {
+            if (!localeFolder.isDirectory()) continue;
+            Locale locale = Locale.forLanguageTag(localeFolder.getName());
+            List<Model> models = new ArrayList<>();
+            for (File modelFolder : localeFolder.listFiles()) {
+                if (!modelFolder.isDirectory()) continue;
+                String name = modelFolder.getName();
+                Model model = new Model(modelFolder.getAbsolutePath(), locale, name);
+                models.add(model);
+            }
+            localeMap.put(locale, models);
+        }
+        return localeMap;
+    }
+
+    public static List<Model> getInstalledModelsList(Context context){
+        List<Model> models = new ArrayList<>();
+
+        File modelsDir = Constants.getModelsDirectory(context);
+
+        if (!modelsDir.exists()) return models;
+
+        for (File localeFolder : modelsDir.listFiles()) {
+            if (!localeFolder.isDirectory()) continue;
+            Locale locale = Locale.forLanguageTag(localeFolder.getName());
+            for (File modelFolder : localeFolder.listFiles()) {
+                if (!modelFolder.isDirectory()) continue;
+                String name = modelFolder.getName();
+                Model model = new Model(modelFolder.getAbsolutePath(), locale, name);
+                models.add(model);
+            }
+        }
+        return models;
+    }
+
+    public static List<ModelsAdapter.Data> getModelsData(Context context) {
+        List<ModelsAdapter.Data> data = new ArrayList<>();
+        Map<Locale, List<Model>> installedModels = getInstalledModelsMap(context);
+        for (ModelLink link : ModelLink.values()) {
+            boolean found = false;
+            if (installedModels.containsKey(link.locale)) {
+                List<Model> localeModels = installedModels.get(link.locale);
+                for (int i = 0; i < localeModels.size(); i++) {
+                    Model model = localeModels.get(i);
+                    if (model.filename.equals(link.getFilename())) {
+                        data.add(new ModelsAdapter.Data(link, model));
+                        localeModels.remove(i);
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found)
+                data.add(new ModelsAdapter.Data(link));
+        }
+        for (List<Model> models : installedModels.values()) {
+            for (Model model : models) {
+                data.add(new ModelsAdapter.Data(model));
+            }
+        }
+
+        return data;
+    }
+
+    public static Model getModelForLink(ModelLink modelLink, Context context) {
+        File modelsDir = Constants.getModelsDirectory(context);
+        File localeDir = new File(modelsDir, modelLink.locale.toLanguageTag());
+        File modelDir = new File(localeDir, modelLink.getFilename());
+        if (!localeDir.exists() || modelDir.exists() || !modelDir.isDirectory()) {
+            return null;
+        }
+        return new Model(modelDir.getAbsolutePath(), modelLink.locale, modelLink.getFilename());
+    }
+}
+
+    
+    Analyze the code above and evaluate if the AvoidInstantiatingObjectsInLoops issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has an issue called "AvoidInstantiatingObjectsInLoops." From what I understand, this issue refers to creating new objects inside loops when those objects could be created outside the loop and reused instead. This is important because creating objects inside loops can be inefficient and lead to performance issues.  First, I'll look at the examples provided to get a clear idea of what the issue looks like and how it's fixed. In Example 1, there's a loop where a `SimpleDateFormat` object is created inside the loop. The fix moves the creation of this object outside the loop so it's reused in each iteration. Similarly, in Example 2, a `Foo` object is created inside the loop, and the fix moves its creation outside, making it a class-level variable.  Now, I'll examine the provided code to see if there are similar patterns. The code is from a class called `Tools` and contains several static methods. I'll go through each method to check for object instantiation inside loops.  1. **isMicrophonePermissionGranted(Activity activity):** This method checks for microphone permission. It doesn't have any loops, so no issue here.  2. **isIMEEnabled(Activity activity):** This method checks if the IME is enabled. It uses a for-each loop over `imeManager.getEnabledInputMethodList()`. Inside the loop, it accesses `i.getPackageName()` and compares it with the activity's package name. There are no objects being instantiated inside this loop, so no issue here either.  3. **downloadModelFromLink(ModelLink model, FileDownloadService.OnDownloadStatusListener listener, Context context):** This method handles downloading a model. It creates several objects like `File`, `FileDownloadService.DownloadRequest`, and `FileDownloadService.FileDownloader`. However, these objects are created outside the loops, and there are no loops in this method, so no problem here.  4. **deleteRecursive(File fileOrDirectory):** This method deletes files recursively. It uses a for-each loop over `fileOrDirectory.listFiles()`. Inside the loop, it calls `deleteRecursive(child)`. No objects are being created inside the loop, so no issue.  5. **getInstalledModelsMap(Context context):** This method creates a `Map<Locale, List<Model>>` and populates it by iterating over directories. Inside the loop over `localeFolder.listFiles()`, it creates `Locale`, `List<Model>`, and `Model` objects. Specifically, `new Model(...)` is called inside the inner loop. This seems like a potential issue because `Model` objects are being created repeatedly inside the loop.  6. **getInstalledModelsList(Context context):** Similar to the previous method, this one creates a `List<Model>` and populates it by iterating over directories. Inside the loops, it creates `Locale` and `Model` objects. Again, `new Model(...)` is inside the loop, which could be problematic.  7. **getModelsData(Context context):** This method creates a `List<ModelsAdapter.Data>` and populates it by iterating over `ModelLink.values()`. Inside the loop, it checks if models are installed and creates `ModelsAdapter.Data` objects. There's a nested loop over `localeModels`, and inside that loop, it creates `ModelsAdapter.Data` objects and removes items from the list. Object creation inside loops is present here as well.  8. **getModelForLink(ModelLink modelLink, Context context):** This method checks for the existence of a model directory and returns a `Model` object if it exists. There are no loops in this method, so no issue.  From this analysis, it's clear that in methods like `getInstalledModelsMap`, `getInstalledModelsList`, and `getModelsData`, objects are being instantiated inside loops. For example, `new Model(...)` is called inside loops in `getInstalledModelsMap` and `getInstalledModelsList`. Similarly, `new ModelsAdapter.Data(...)` is created inside loops in `getModelsData`.  To fix these issues, the object creation should be moved outside the loops if possible, or the objects should be reused. However, in these cases, since each iteration may require a new `Model` or `ModelsAdapter.Data` object, it might not be feasible to move the instantiation outside the loop entirely. Instead, it's essential to ensure that the objects are created efficiently and that any unnecessary creations are avoided.  In conclusion, the code does contain instances where objects are created inside loops, which aligns with the "AvoidInstantiatingObjectsInLoops" issue. Therefore, the answer is that the issue exists in the provided code.   Exists

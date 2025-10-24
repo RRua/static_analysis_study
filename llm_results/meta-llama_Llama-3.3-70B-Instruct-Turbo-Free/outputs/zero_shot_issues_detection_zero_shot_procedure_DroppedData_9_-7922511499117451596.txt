@@ -1,0 +1,224 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.sdex.activityrunner;
+
+import android.arch.lifecycle.ViewModelProviders;
+import android.content.Intent;
+import android.os.Build.VERSION;
+import android.os.Build.VERSION_CODES;
+import android.os.Bundle;
+import android.support.annotation.Nullable;
+import android.support.v7.widget.SearchView;
+import android.support.v7.widget.SearchView.OnQueryTextListener;
+import android.view.Menu;
+import android.view.MenuItem;
+
+import com.android.billingclient.api.BillingClient;
+import com.android.billingclient.api.BillingClient.BillingResponse;
+import com.android.billingclient.api.BillingClient.SkuType;
+import com.android.billingclient.api.BillingClientStateListener;
+import com.android.billingclient.api.Purchase;
+import com.android.billingclient.api.Purchase.PurchasesResult;
+import com.codemybrainsout.ratingdialog.RatingDialog;
+import com.sdex.activityrunner.intent.IntentBuilderActivity;
+import com.sdex.activityrunner.preferences.SettingsActivity;
+import com.sdex.activityrunner.service.AppLoaderIntentService;
+import com.sdex.commons.BaseActivity;
+import com.sdex.commons.ads.AdsDelegate;
+import com.sdex.commons.ads.AppPreferences;
+import com.sdex.commons.util.AppUtils;
+import com.sdex.commons.util.UIUtils;
+
+import java.util.List;
+
+public class MainActivity extends BaseActivity {
+
+  private AdsDelegate adsDelegate;
+  private AppPreferences appPreferences;
+  private boolean isProVersionEnabled;
+
+  private AppsListFragment appsListFragment;
+
+  @Override
+  protected int getLayout() {
+    return R.layout.activity_main;
+  }
+
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    AppLoaderIntentService.enqueueWork(this, new Intent());
+
+    appPreferences = new AppPreferences(this);
+    adsDelegate = new AdsDelegate(appPreferences);
+    adsDelegate.initInterstitialAd(this, R.string.ad_interstitial_unit_id);
+
+    if (savedInstanceState == null) {
+      appsListFragment = new AppsListFragment();
+      getSupportFragmentManager().beginTransaction()
+        .replace(R.id.container, appsListFragment, AppsListFragment.TAG)
+        .commit();
+    } else {
+      appsListFragment = (AppsListFragment) getSupportFragmentManager()
+        .findFragmentByTag(AppsListFragment.TAG);
+    }
+    fetchPurchases();
+    showRatingDialog();
+
+    checkOreoBug();
+  }
+
+  // TODO Oreo bug
+  // https://issuetracker.google.com/issues/73289329
+  private void checkOreoBug() {
+    if (VERSION.SDK_INT == VERSION_CODES.O) {
+      boolean warningWasShown = appPreferences.getPreferences().getBoolean(
+        OreoPackageManagerBugActivity.KEY, false);
+      if (!warningWasShown) {
+        MainViewModel viewModel = ViewModelProviders.of(this).get(MainViewModel.class);
+        viewModel.getPackages().observe(this, packageInfo -> {
+          if (packageInfo != null) {
+            if (packageInfo.isEmpty()) {
+              overridePendingTransition(0, 0);
+              startActivity(new Intent(this, OreoPackageManagerBugActivity.class));
+            }
+          }
+        });
+      }
+    }
+  }
+
+  private void fetchPurchases() {
+    BillingClient billingClient = BillingClient.newBuilder(this)
+      .setListener((responseCode, purchases) -> {
+        if (responseCode == BillingResponse.OK) {
+          handlePurchases(purchases);
+        } else if (responseCode == BillingResponse.USER_CANCELED) {
+          // Handle an error caused by a user cancelling the purchase flow.
+        } else {
+          // Handle any other error codes.
+        }
+      })
+      .build();
+    billingClient.startConnection(new BillingClientStateListener() {
+      @Override
+      public void onBillingSetupFinished(@BillingResponse int billingResponseCode) {
+        if (billingResponseCode == BillingResponse.OK) {
+          PurchasesResult purchasesResult = billingClient.queryPurchases(SkuType.INAPP);
+          List<Purchase> purchases = purchasesResult.getPurchasesList();
+          handlePurchases(purchases);
+        }
+      }
+
+      @Override
+      public void onBillingServiceDisconnected() {
+        // Try to restart the connection on the next request to
+        // Google Play by calling the startConnection() method.
+      }
+    });
+  }
+
+  private void handlePurchases(@Nullable List<Purchase> purchases) {
+    if (purchases != null) {
+      for (Purchase purchase : purchases) {
+        if (PurchaseActivity.isPremiumVersion(purchase.getSku())) {
+          isProVersionEnabled = true;
+          invalidateOptionsMenu();
+          break;
+        }
+      }
+    }
+    appPreferences.setProVersion(isProVersionEnabled);
+  }
+
+  private void showRatingDialog() {
+    final RatingDialog ratingDialog = new RatingDialog.Builder(this)
+      .threshold(3)
+      .session(15)
+      .onRatingBarFormSumbit(feedback ->
+        AppUtils.sendEmail(this, AppUtils.ACTIVITY_RUNNER_FEEDBACK_EMAIL,
+          AppUtils.ACTIVITY_RUNNER_FEEDBACK_SUBJECT, feedback))
+      .build();
+    ratingDialog.show();
+  }
+
+  @Override
+  public boolean onCreateOptionsMenu(Menu menu) {
+    getMenuInflater().inflate(R.menu.main, menu);
+    MenuItem searchItem = menu.findItem(R.id.action_search);
+    SearchView searchView = (SearchView) searchItem.getActionView();
+    String hint = getString(R.string.action_search_hint);
+    searchView.setQueryHint(hint);
+    searchView.setOnQueryTextListener(new OnQueryTextListener() {
+      @Override
+      public boolean onQueryTextSubmit(String query) {
+        return false;
+      }
+
+      @Override
+      public boolean onQueryTextChange(String newText) {
+        if (appsListFragment != null) {
+          appsListFragment.filter(newText);
+        }
+        return false;
+      }
+    });
+    searchItem.setOnActionExpandListener(new MenuItem.OnActionExpandListener() {
+      @Override
+      public boolean onMenuItemActionExpand(MenuItem item) {
+        UIUtils.setMenuItemsVisibility(menu, item, false);
+        return true;
+      }
+
+      @Override
+      public boolean onMenuItemActionCollapse(MenuItem item) {
+        UIUtils.setMenuItemsVisibility(menu, true);
+        invalidateOptionsMenu();
+        return true;
+      }
+    });
+    return super.onCreateOptionsMenu(menu);
+  }
+
+  @Override
+  public boolean onPrepareOptionsMenu(Menu menu) {
+    if (isProVersionEnabled) {
+      menu.findItem(R.id.action_upgrade).setVisible(false);
+    }
+    return super.onPrepareOptionsMenu(menu);
+  }
+
+  @Override
+  public boolean onOptionsItemSelected(MenuItem item) {
+    switch (item.getItemId()) {
+      case R.id.action_launch_intent: {
+        IntentBuilderActivity.start(this, null);
+        return true;
+      }
+      case R.id.action_upgrade: {
+        PurchaseActivity.start(this);
+        return true;
+      }
+      case R.id.action_about: {
+        AboutActivity.start(this);
+        return true;
+      }
+      case R.id.action_settings: {
+        SettingsActivity.start(this, SettingsActivity.NORMAL);
+        return true;
+      }
+      default:
+        return super.onOptionsItemSelected(item);
+    }
+  }
+
+  @Override
+  public void onBackPressed() {
+    super.onBackPressed();
+    adsDelegate.showInterstitial();
+  }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `BillingClient` is not being disconnected when the activity is destroyed, which can cause a memory leak. It's recommended to disconnect the client in the `onDestroy` method.  2. **Unnecessary Work**: The `AppLoaderIntentService` is being enqueued every time the activity is created, which can cause unnecessary work if the service is already running. It's recommended to check if the service is already running before enqueuing it.  3. **Potential Null Pointer Exception**: The `appsListFragment` is being used without checking if it's null, which can cause a null pointer exception if the fragment is not found. It's recommended to check if the fragment is null before using it.  4. **Unnecessary Rating Dialog**: The rating dialog is being shown every time the activity is created, which can be annoying for the user. It's recommended to show the rating dialog only after a certain number of uses or when the user has completed a certain task.  5. **Interstitial Ad**: The interstitial ad is being shown when the user presses the back button, which can be annoying for the user. It's recommended to show the ad at a more appropriate time, such as when the user has completed a level or achieved a certain milestone.  6. **Missing Error Handling**: The `fetchPurchases` method is not handling errors properly, which can cause the app to crash if an error occurs. It's recommended to handle errors properly and provide a meaningful error message to the user.  7. **Missing Permission Check**: The `AppLoaderIntentService` is being enqueued without checking if the necessary permissions are granted, which can cause the app to crash if the permissions are not granted. It's recommended to check if the necessary permissions are granted before enqueuing the service.  8. **Unused Code**: The `onQueryTextSubmit` method is not being used, which can cause confusion for other developers. It's recommended to remove unused code to make the codebase more maintainable.  9. **Potential ANR**: The `fetchPurchases` method is being called on the main thread, which can cause an ANR (Application Not Responding) error if the method takes too long to complete. It's recommended to call the method on a background thread to avoid blocking the main thread.  10. **Missing ProGuard Rules**: The `BillingClient` is not being protected by ProGuard rules, which can cause the app to be vulnerable to reverse engineering. It's recommended to add

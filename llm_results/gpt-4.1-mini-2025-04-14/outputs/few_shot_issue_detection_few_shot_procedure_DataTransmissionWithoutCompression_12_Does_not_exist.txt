@@ -1,0 +1,352 @@
+
+    Given the following performance issue:
+    The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+FileInputStream fis = new FileInputStream(file);
+copyStream(fis, conn.getOutputStream());
+
+
+
+Expected fix:
+
+
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+conn.setRequestProperty("Content-Encoding", "gzip");
+GZIPOutputStream gzipOS = new GZIPOutputStream(conn.getOutputStream());
+copyStream(new FileInputStream(file), gzipOS);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*******************************************************************************
+ * Copyright 2011 Alexandros Schillings
+ * 
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ * 
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ * 
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ ******************************************************************************/
+package aws.apps.usbDeviceEnumerator.usb.sysbususb;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileReader;
+import java.io.IOException;
+import java.util.HashMap;
+
+import aws.apps.usbDeviceEnumerator.util.ExecTerminal;
+
+public class SysBusUsbManager {
+	//final String TAG =  this.getClass().getName();
+	private HashMap<String, SysBusUsbDevice> myUsbDevices;
+	
+	private static final String PATH_SYS_BUS_USB = "/sys/bus/usb/devices/";
+	private static final String DEVICE_START = "__DEV_START__";
+	private static final String DEVICE_END = "__DEV_END__";
+	
+	private static final String COMMAND_GET_USB_INFO = "for DEVICE in /sys/bus/usb/devices/*; do " +
+			" echo "+ DEVICE_START + ";" +
+			" [ -f $DEVICE/idProduct ] && echo PID: $(cat $DEVICE/idProduct);" +
+			" [ -f $DEVICE/idVendor ] && echo BUSNUM: $(cat $DEVICE/busnum);" +
+			" [ -f $DEVICE/idVendor ] && echo DEVCLASS: $(cat $DEVICE/bDeviceClass);" +
+			" [ -f $DEVICE/idVendor ] && echo DEVNUM: $(cat $DEVICE/devnum);" +
+			" [ -f $DEVICE/idVendor ] && echo DEVPROTOCOL: $(cat $DEVICE/bDeviceProtocol);" +
+			" [ -f $DEVICE/idVendor ] && echo DEVSUBCLASS: $(cat $DEVICE/bDeviceSubClass);" +
+			" [ -f $DEVICE/idVendor ] && echo MAXPOWER: $(cat $DEVICE/bMaxPower);" +
+			" [ -f $DEVICE/idVendor ] && echo SERIAL: $(cat $DEVICE/serial);" +
+			" [ -f $DEVICE/idVendor ] && echo SPEED: $(cat $DEVICE/speed);" +
+			" [ -f $DEVICE/idVendor ] && echo VERSION: $(cat $DEVICE/version);" +			
+			" [ -f $DEVICE/idVendor ] && echo VID: $(cat $DEVICE/idVendor);" +
+			" [ -f $DEVICE/product ] && echo MANUFACTURER: $(cat $DEVICE/manufacturer);"  +
+			" [ -f $DEVICE/product ] && echo PRODUCT: $(cat $DEVICE/product);"  +
+			" echo "+ DEVICE_END + ";" +
+			" done";
+
+	public static String getUsbInfoViaShell(){
+		String res = (new ExecTerminal()).exec(COMMAND_GET_USB_INFO);
+		
+		res = res.replace(DEVICE_START + "\n" + DEVICE_END + "\n", "");
+		return res;
+	}
+
+	public SysBusUsbManager(){
+		myUsbDevices = new HashMap<String, SysBusUsbDevice>();
+	}
+
+	public HashMap<String, SysBusUsbDevice> getUsbDevices(){
+		populateList(PATH_SYS_BUS_USB);
+		
+		return myUsbDevices;
+	}
+
+	private void populateList(String path){
+		SysBusUsbDevice usb;
+		
+		myUsbDevices.clear();	
+		
+		File dir = new File(path);
+		
+		if (!dir.isDirectory()){return;}
+		
+		for (File child : dir.listFiles()) {
+			
+			if (".".equals(child.getName()) || "..".equals(child.getName())) {
+				continue;  // Ignore the self and parent aliases.
+			}
+			
+			String parentPath = child.getAbsolutePath() + File.separator;
+			
+			usb = new SysBusUsbDevice();
+			usb.setDevicePath(parentPath);
+			usb.setBusNumber(readFileContents(parentPath + "busnum"));
+			usb.setDeviceClass(readFileContents(parentPath + "bDeviceClass"));
+			usb.setDeviceNumber(readFileContents(parentPath + "devnum"));
+			usb.setDeviceProtocol(readFileContents(parentPath + "bDeviceProtocol"));
+			usb.setDeviceSubClass(readFileContents(parentPath + "bDeviceSubClass"));
+			usb.setMaxPower(readFileContents(parentPath + "bMaxPower"));
+			usb.setPID(readFileContents(parentPath + "idProduct"));
+			usb.setReportedProductName(readFileContents(parentPath + "product"));
+			usb.setReportedVendorName(readFileContents(parentPath + "manufacturer"));
+			usb.setSerialNumber(readFileContents(parentPath + "serial"));
+			usb.setSpeed(readFileContents(parentPath + "speed"));
+			usb.setVID(readFileContents(parentPath + "idVendor"));
+			usb.setUsbVersion(readFileContents(parentPath + "version"));
+
+			if(usb.getBusNumber().length() > 0 && usb.getDeviceNumber().length() > 0){
+				String key = child.getName();
+				myUsbDevices.put(key, usb);
+			}
+		}
+	}
+
+	private String readFileContents(String filePath){
+		File file = new File(filePath);
+		if(!file.exists()){return "";}
+		if(file.isDirectory()){return "";}
+		
+        StringBuffer fileData = new StringBuffer(1000);
+        BufferedReader reader;
+		try {
+			reader = new BufferedReader(new FileReader(filePath));
+
+        char[] buf = new char[1024];
+        int numRead=0;
+        
+        while((numRead=reader.read(buf)) != -1){
+            String readData = String.valueOf(buf, 0, numRead);
+            fileData.append(readData);
+            buf = new char[1024];
+        }
+        
+        reader.close();
+        
+		} catch (FileNotFoundException e) {
+			e.printStackTrace();
+			return "";
+		} catch (IOException e) {
+			e.printStackTrace();
+			return "";
+		}
+
+		String res = fileData.toString();
+		if(res == null){
+			res = "";
+		}
+        return res.trim();
+	}
+}
+
+Does not exist
+    Given the following performance issue:
+    DataTransmissionWithoutCompression
+    The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+FileInputStream fis = new FileInputStream(file);
+copyStream(fis, conn.getOutputStream());
+
+
+
+Expected fix:
+
+
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+conn.setRequestProperty("Content-Encoding", "gzip");
+GZIPOutputStream gzipOS = new GZIPOutputStream(conn.getOutputStream());
+copyStream(new FileInputStream(file), gzipOS);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2014 AChep@xda <artemchep@gmail.com>
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
+ * MA  02110-1301, USA.
+ */
+package com.achep.acdisplay;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import com.achep.base.content.SharedList;
+import com.achep.base.utils.FileUtils;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Random;
+
+import static org.junit.Assert.assertTrue;
+
+@Config(manifest = "./src/main/AndroidManifest.xml")
+@RunWith(RobolectricTestRunner.class)
+public class AcDisplayRobolectricTest {
+
+    @Test
+    public void testSomething() {
+        // Placeholder
+    }
+
+    @Test
+    public void testFileUtils() {
+        Context context = Robolectric.application;
+        File file = new File(context.getFilesDir(), "test_file_utils.txt");
+
+        Random random = new Random();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 5000; i++) {
+            sb.append(random.nextInt(10));
+        }
+        String text = sb.toString();
+
+        // Test writing to file.
+        assertTrue(FileUtils.writeToFile(file, text));
+
+        // Test reading from file.
+        assertTrue(text.equals(FileUtils.readTextFile(file)));
+
+        // Test removing file.
+        assertTrue(FileUtils.deleteRecursive(file));
+        assertTrue(!file.exists());
+    }
+
+    @Test
+    public void testSharedList() {
+        // Create strings data
+        final int initialSize = 200;
+        ArrayList<String> list = new ArrayList<>(initialSize);
+        for (int i = 0; i < initialSize; i++) list.add(Double.toString(Math.random() + i));
+
+        // Initializate the list
+        Context context = Robolectric.application;
+        SharedListString origin = new SharedListString(context);
+        for (String str : list) origin.put(context, str);
+        for (int i = 0, j = 0; i * 4 < initialSize; i++) {
+            j = (int) (Math.random() * list.size());
+            origin.remove(context, list.get(j));
+            list.remove(j);
+        }
+
+        // Testing placeholders
+        list.add("Cute kitten :3");
+        origin.put(context, list.get(list.size() - 1));
+
+        // Testing overwriting
+        list.add(list.get(0) + "");
+        origin.put(context, list.get(list.size() - 1));
+
+        // Check equality
+        SharedListString restored = new SharedListString(context);
+        for (String str : list) assertTrue(restored.contains(str));
+    }
+
+    /**
+     * Saver for {@link String string}.
+     */
+    private static class StringSaver extends SharedList.Saver<String> {
+
+        private static final String KEY_STR = "str_";
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        public SharedPreferences.Editor put(String string, SharedPreferences.Editor editor, int position) {
+            editor.putString(KEY_STR + position, string);
+            return editor;
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        public String get(SharedPreferences prefs, int position) {
+            return prefs.getString(KEY_STR + position, null);
+        }
+
+    }
+
+    /**
+     * The most simple implementation of {@link com.achep.base.content.SharedList shared list}.
+     */
+    private static class SharedListString extends SharedList<String, StringSaver> {
+
+        public static final String PREF_NAME = "test_shared_list";
+
+        protected SharedListString(Context context) {
+            super(context);
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        protected String getPreferencesFileName() {
+            return PREF_NAME;
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        protected StringSaver onCreateSaver() {
+            return new StringSaver();
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        protected boolean isOverwriteAllowed(String str) {
+            return true;
+        }
+    }
+
+}
+Does not exist

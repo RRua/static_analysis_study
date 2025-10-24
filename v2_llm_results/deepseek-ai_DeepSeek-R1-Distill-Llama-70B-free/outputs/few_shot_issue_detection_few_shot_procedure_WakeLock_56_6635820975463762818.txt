@@ -1,0 +1,106 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2007 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.better.alarm.model;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.PowerManager.WakeLock;
+
+import com.better.alarm.AsyncHandler;
+import com.better.alarm.Log;
+import com.better.alarm.presenter.AlarmAlertWakeLock;
+
+public class AlarmInitReceiver extends BroadcastReceiver {
+
+    /**
+     * Sets alarm on ACTION_BOOT_COMPLETED. Resets alarm on TIME_SET,
+     * TIMEZONE_CHANGED
+     */
+    @Override
+    public void onReceive(final Context context, Intent intent) {
+        final String action = intent.getAction();
+        if (Log.LOGV) Log.v("AlarmInitReceiver" + action);
+
+        final PendingResult result = goAsync();
+        final WakeLock wl = AlarmAlertWakeLock.createPartialWakeLock(context);
+        wl.acquire();
+        AsyncHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                // Remove the snooze alarm after a boot.
+                if (action.equals(Intent.ACTION_BOOT_COMPLETED)) {
+                    Alarms.saveSnoozeAlert(context, Alarms.INVALID_ALARM_ID, -1);
+                }
+
+                Alarms.disableExpiredAlarms(context);
+                Alarms.setNextAlert(context);
+                result.finish();
+                Log.v("AlarmInitReceiver finished");
+                wl.release();
+            }
+        });
+    }
+}
+
+Okay, so I'm trying to figure out if the given Android code has a WakeLock performance issue. From what I remember, a WakeLock is used to keep the device awake, which can be bad for battery life if not handled properly. The main issues are usually not releasing the lock when you should or not releasing it in all possible paths.  Looking at the code, the AlarmInitReceiver extends BroadcastReceiver. In the onReceive method, it creates a WakeLock and acquires it. Then it posts a Runnable to an AsyncHandler. Inside the run method, after doing some work, it calls wl.release().   Wait, but what happens if an exception is thrown before the release? The code inside the run method seems to have a try-catch or not? Let me check. No, I don't see any try-catch blocks here. So if any of the method calls like Alarms.disableExpiredAlarms or Alarms.setNextAlert throw an exception, the release might not get called. That's a problem because the WakeLock would remain acquired, draining the battery.  Also, the code uses goAsync() which means the BroadcastReceiver is running asynchronously. If the system restarts or the process is killed before the Runnable completes, the release might not happen. So there's a risk here.  Another thing, the WakeLock is acquired in onReceive and released in the Runnable. But if the Runnable takes a long time, the lock is held longer than necessary. Maybe using a timeout when acquiring could help, but that's more of a workaround.  So, the main issue is that the WakeLock isn't being released in all possible code paths. If any exceptions occur in the Runnable, the release is skipped. To fix this, they should wrap the code in a try-finally block, ensuring that release is always called, even if an exception is thrown.  Therefore, the performance issue exists because the WakeLock isn't properly released in all scenarios.   The code does not properly handle the release of the WakeLock in all possible scenarios, such as when exceptions occur or when the process is interrupted. This can lead to the WakeLock remaining acquired, causing battery drain.  **Answer:** Exists

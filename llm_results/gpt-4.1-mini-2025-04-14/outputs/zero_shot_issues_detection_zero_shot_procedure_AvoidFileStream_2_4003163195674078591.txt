@@ -1,0 +1,132 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package agersant.polaris.api.remote;
+
+import android.os.AsyncTask;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+import agersant.polaris.CollectionItem;
+import agersant.polaris.PolarisService;
+import okhttp3.ResponseBody;
+
+/**
+ * Created by agersant on 12/26/2016.
+ */
+
+class DownloadTask extends AsyncTask<Object, Integer, Integer> {
+
+	private static final int BUFFER_SIZE = 1024 * 64; // 64 kB
+
+	private CollectionItem item;
+	private String path;
+	private File outFile;
+	private boolean reachedEOF;
+	private DownloadQueueWorkItem workItem;
+	private PolarisService service;
+
+	DownloadTask(PolarisService service, DownloadQueueWorkItem workItem, CollectionItem item, File outFile) {
+		this.workItem = workItem;
+		this.item = item;
+		this.outFile = outFile;
+		this.service = service;
+		path = item.getPath();
+		reachedEOF = false;
+	}
+
+	public String getPath() {
+		return item.getPath();
+	}
+
+	@Override
+	protected Integer doInBackground(Object... params) {
+
+		ResponseBody responseBody;
+		try {
+			responseBody = service.getServerAPI().serve(path);
+		} catch (Exception e) {
+			System.out.println("Error establishing stream connection: " + e);
+			return 1;
+		}
+
+		if (responseBody == null) {
+			System.out.println("Stream content has no response");
+			return 1;
+		}
+
+		try (InputStream inputStream = responseBody.byteStream();
+			 FileOutputStream outputStream = new FileOutputStream(outFile);
+		) {
+			byte[] chunk = new byte[BUFFER_SIZE];
+			while (true) {
+				int bytesRead = inputStream.read(chunk);
+				if (bytesRead > 0) {
+					outputStream.write(chunk, 0, bytesRead);
+				}
+				if (bytesRead == -1) {
+					reachedEOF = true;
+					break;
+				}
+				if (isCancelled()) {
+					break;
+				}
+			}
+		} catch (IOException e) {
+			System.out.println("Stream download error: " + e);
+			return 1;
+		}
+
+		saveForOfflineUse();
+		return 0;
+	}
+
+	private void saveForOfflineUse() {
+		if (reachedEOF) {
+			try (FileInputStream audioStreamFile = new FileInputStream(outFile)) {
+				service.saveAudio(item, audioStreamFile);
+			} catch (IOException e) {
+				System.out.println("Error while storing item to offline cache: " + e);
+			}
+		}
+	}
+
+	@Override
+	protected void onPostExecute(Integer result) {
+		if (reachedEOF) {
+			workItem.onJobSuccess();
+		} else {
+			workItem.onJobError();
+		}
+	}
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. Use of AsyncTask: AsyncTask has been deprecated since Android 11 (API level 30). Continuing to use AsyncTask can lead to issues with thread management and lifecycle handling, potentially causing memory leaks or unexpected behavior.
+
+2. No progress updates: Although the AsyncTask generic specifies Integer for progress, publishProgress() and onProgressUpdate() methods are not implemented or used, missing an opportunity to notify progress updates, which could improve user experience.
+
+3. No timeout or cancellation handling for network call: The network call `service.getServerAPI().serve(path)` is made without specifying any timeout or configuring cancellation. If the network call hangs, doInBackground might block indefinitely.
+
+4. Writing to disk without checking available storage: Before writing to `outFile`, there's no check for available disk space, which may cause failures or partial writes.
+
+5. Inefficient reading loop order: The reading loop reads first and then tests for bytesRead == -1; a more conventional approach reads, checks for EOF, then writes. This does not cause a performance issue but can be improved for clarity.
+
+6. Using System.out.println for logging: Using System.out.println is discouraged in Android apps; using Android's Log class is preferred for performance and log management.
+
+7. No file sync after write: After writing to the output stream, there is no call to outputStream.getFD().sync() or similar to ensure data is physically written to disk, which might cause data loss in case of abrupt termination.
+
+8. Potential for disk thrashing: Writing with a 64KB buffer size may be acceptable; however, it's important to note that larger buffer sizes can improve performance if memory allows.
+
+9. Lack of error handling for partial downloads: If the task is cancelled or an error occurs midway, there is no code to delete the partially written file, which could waste storage space.
+
+10. saveForOfflineUse() reads the file again after writing: This results in reading the file again from disk instead of potentially using the data as it is received or caching in memory, which could be inefficient for large files.
+
+11. No synchronization or thread-safety measures: If the DownloadTask object is accessed from multiple threads, fields like reachedEOF might need synchronization.
+
+Summary: The main performance concerns are the deprecated AsyncTask usage, no timeout and cancellation handling for the network call, inefficient file I/O patterns (reading the file again for caching instead of streaming), and absence of partial download cleanup.

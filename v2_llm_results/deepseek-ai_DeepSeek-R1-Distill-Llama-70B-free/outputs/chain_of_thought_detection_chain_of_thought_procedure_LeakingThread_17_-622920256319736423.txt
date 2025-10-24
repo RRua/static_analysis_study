@@ -1,0 +1,163 @@
+
+    Given the following performance issue:
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses HandlerThread with proper lifecycle management
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses a coroutine with proper lifecycle management
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.gulshansingh.hackerlivewallpaper;
+
+import java.util.LinkedList;
+import java.util.List;
+
+import android.graphics.Canvas;
+import android.os.Handler;
+import android.service.wallpaper.WallpaperService;
+import android.util.Log;
+import android.view.SurfaceHolder;
+
+public class HackerWallpaperService extends WallpaperService {
+    
+	@Override
+	public Engine onCreateEngine() {
+		return new HackerWallpaperEngine();
+	}
+	
+	public class HackerWallpaperEngine extends Engine {
+
+		private Handler handler = new Handler();
+		private boolean visible = true;
+		
+		/** The sequences to draw on the screen */
+		private List<BitSequence> sequences = new LinkedList<BitSequence>();
+
+		/**
+		 * The main runnable that is given to the Handler to draw the animation
+		 */
+		private Runnable drawRunnable = new Runnable() {
+			public void run() {
+				Log.d("TAG", "Running");
+				draw();
+			}
+		};
+		
+		/** Draws all of the bit sequences on the screen */
+		private void draw() {
+			SurfaceHolder holder = getSurfaceHolder();
+			Canvas c = holder.lockCanvas();
+			try {
+				if (c != null) {
+					c.drawARGB(255, 0, 0, 0);
+
+					for (BitSequence sequence : sequences) {
+						sequence.draw(c);
+					}
+				}
+			} finally {
+				if (c != null) {
+					holder.unlockCanvasAndPost(c);
+				}
+			}
+
+			// Remove the runnable, and only schedule the next run if visible
+			handler.removeCallbacks(drawRunnable);
+			if (visible) {
+				handler.post(drawRunnable);
+			}
+		}
+
+		@Override
+		public void onSurfaceCreated(SurfaceHolder holder) {
+			super.onSurfaceCreated(holder);
+		}
+
+		@Override
+		public void onSurfaceDestroyed(SurfaceHolder holder) {
+			super.onSurfaceDestroyed(holder);
+			handler.removeCallbacks(drawRunnable);
+		}
+
+		@Override
+		public void onSurfaceChanged(SurfaceHolder holder, int format,
+				int width, int height) {
+			super.onSurfaceChanged(holder, format, width, height);
+
+			handler.removeCallbacks(drawRunnable);
+			BitSequence.configure(width, height);
+
+			int numSequences = (int) (width / BitSequence.getWidth());
+
+			// Initialize BitSequences
+			sequences.clear();
+			for (int i = 0; i < numSequences; i++) {
+				sequences.add(new BitSequence(
+						(int) (i * BitSequence.getWidth())));
+			}
+
+			handler.post(drawRunnable);
+		}
+
+		@Override
+		public void onVisibilityChanged(boolean visible) {
+			super.onVisibilityChanged(visible);
+			if (visible) {
+				handler.post(drawRunnable);
+			} else {
+				handler.removeCallbacks(drawRunnable);
+			}
+			this.visible = visible;
+		}
+	}
+}
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to threads not being properly stopped, which could cause memory leaks. From the problem description, I understand that if an Activity starts a thread and doesn't stop it, the thread remains in memory, leading to memory abuse. ADOCTOR detects this if a method in an Activity starts a thread without stopping it using the stop method.  Looking at the provided code, it's a WallpaperService, not an Activity, but the concept might still apply. The code defines a Handler and a Runnable called drawRunnable. The draw() method is called repeatedly using handler.post(drawRunnable).   I notice that in the onSurfaceDestroyed method, handler.removeCallbacks(drawRunnable) is called, which should stop the Runnable from being executed again. Also, in onVisibilityChanged, when visibility is false, it removes the callbacks. So, it seems like the code is managing the Runnable correctly by stopping it when the surface is destroyed or when the wallpaper is not visible.  However, I'm a bit confused because the initial problem was about threads started in Activities. This code uses a Handler, which runs on the main thread or a specified looper, not a separate thread. So, maybe the issue doesn't apply here because it's not creating a new thread but using the Handler's thread.  Wait, but the Handler in this code is created without specifying a looper, so it uses the main thread's looper. That means the Runnable runs on the main thread. If the main thread is busy with other tasks, this could cause performance issues, but it's not a memory leak from an unclosed thread.  So, the code doesn't start any new threads explicitly; it uses the Handler's post method, which schedules the Runnable on the main thread. Since the Handler removes the callbacks when the surface is destroyed or visibility changes, there's no thread left running indefinitely. Therefore, the performance issue described doesn't exist in this code.   The code provided does not exhibit the performance issue described. It correctly manages the Runnable by removing callbacks when necessary, preventing any indefinite thread execution and potential memory leaks. The use of a Handler ensures that tasks are scheduled on the appropriate thread without leaving threads running indefinitely.  Answer: Does not exist.

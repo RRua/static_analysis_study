@@ -1,0 +1,152 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.inspiredandroid.linuxcommandbibliotheca.sql;
+
+import android.content.Context;
+import android.database.Cursor;
+
+import com.inspiredandroid.linuxcommandbibliotheca.models.CommandsDBTableModel;
+import com.readystatesoftware.sqliteasset.SQLiteAssetHelper;
+
+import java.util.ArrayList;
+
+/**
+ * Created by Simon Schubert
+ * TODO: replace with realm(?)
+ */
+public class CommandsDbHelper extends SQLiteAssetHelper {
+
+    // Update database version after update/schema change
+    public static final int DATABASE_VERSION = 4;
+    public static final String DATABASE_NAME = "commands.db";
+
+    public CommandsDbHelper(Context context)
+    {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        // needs to be set to recreate database after version change
+        setForcedUpgrade();
+    }
+
+    /**
+     * Get total counts of commands
+     *
+     * @return total count
+     */
+    public int getCommandsCount()
+    {
+        Cursor cursor = getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    /**
+     * Get all available commands
+     *
+     * @return
+     */
+    public Cursor getAllCommands(String bookmarks)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY case when " + CommandsDBTableModel.COL_ID + " in (" + bookmarks + ") then -1 else " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE end", null);
+        // return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE ASC", null);
+    }
+
+    /**
+     * Search commands and sort in a useful way. Example search for "man"
+     * 1. man
+     * 2. manpath
+     * 3. xman
+     *
+     * @param query search
+     * @return
+     */
+    public Cursor searchCommands(String query)
+    {
+        return getReadableDatabase().rawQuery("Select * from " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '%" + query + "%' " +
+                "ORDER BY " + CommandsDBTableModel.COL_NAME + " = '" + query + "' DESC," +
+                CommandsDBTableModel.COL_NAME + " LIKE '" + query + "%' DESC", null);
+    }
+
+    /**
+     * Fetch command from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_ID + " = " + id, null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandPagesFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES + " WHERE commandid = " + id, null);
+    }
+
+    /**
+     * Fetch command page
+     *
+     * @return
+     */
+    public Cursor getAllCommandPages()
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES, null);
+    }
+
+    /**
+     * @param difficulty maximum difficulty
+     * @param commands   list of commands which shouldn't be fetched because they were already used in the quiz session
+     * @return
+     */
+    public Cursor getQuiz(int difficulty, ArrayList<String> commands, int type)
+    {
+        String wherePart = CommandsDBTableModel.COL_NAME + " NOT LIKE ";
+        String whereClause = " AND type = " + type + " AND ";
+        for (String command : commands) {
+            whereClause += wherePart + "'" + command + "' AND ";
+        }
+
+        whereClause = whereClause.substring(0, whereClause.length() - 4);
+
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_DIFFICULTY + " <= '" + difficulty + "' " + whereClause, null);
+    }
+
+    /**
+     * Fetch quiz model from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getQuizCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+Here are the potential performance issues identified:
+
+1.  **`getCommandsCount()` uses `SELECT *` instead of `SELECT COUNT(*)`:** Fetching all columns and rows just to get a count is less efficient than using `COUNT(*)`.
+2.  **`searchCommands()` uses `LIKE '%query%'`:** The leading wildcard prevents the effective use of standard indexes on `CommandsDBTableModel.COL_NAME`, likely resulting in a full table scan which is inefficient for large datasets.
+3.  **`getQuiz()` builds a `WHERE` clause with multiple `NOT LIKE` conditions:** For a large number of excluded commands, this can become inefficient due to the length of the query string and the way the database processes many individual `NOT LIKE` checks. Using `NOT IN (...)` might be slightly better but still has limits; a different approach might be needed for very large exclusion lists.
+4.  **`getQuiz()` compares an integer column (`COL_DIFFICULTY`) with a string literal:** While SQLite is often lenient, comparing `COL_DIFFICULTY` to `'difficulty'` (a string) instead of the integer `difficulty` might have a minor performance impact and is bad practice.
+5.  **Potential for UI Thread Blocking:** Methods returning `Cursor` (getAllCommands, searchCommands, etc.) perform database queries synchronously. If these queries are slow (e.g., the search query on a large table), calling these methods on the main/UI thread will block the UI, leading to unresponsiveness or ANRs.
+6.  **Cursor Management Responsibility:** Most methods return a `Cursor` but do not close it. This places the burden on the caller to ensure `cursor.close()` is called in a `finally` block or similar pattern. Failure to close cursors results in resource leaks (memory, file handles) which can degrade performance over time and potentially cause crashes.

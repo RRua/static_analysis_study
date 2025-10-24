@@ -1,0 +1,216 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.akansh.fileserversuit;
+
+import android.annotation.SuppressLint;
+import android.os.AsyncTask;
+import android.util.Log;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.URL;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+import javax.net.ssl.HttpsURLConnection;
+
+public class ContentFetcher extends AsyncTask<Void, Void, Void> {
+
+    String packageName;
+
+    public ContentFetcher(String packageName) {
+        this.packageName = packageName;
+    }
+
+    DownloadListeners downloadListeners;
+    boolean status=false;
+
+    @Override
+    @SuppressLint("SdCardPath")
+    protected void onPreExecute() {
+        File pV=new File(String.format("/data/data/%s/%s/index.html",packageName,Constants.OLD_DIR));
+        if(pV.exists()) {
+            downloadListeners.onDownloadStarted(true);
+        }else{
+            downloadListeners.onDownloadStarted(false);
+        }
+    }
+
+    @Override
+    @SuppressLint("SdCardPath")
+    protected Void doInBackground(Void... voids) {
+        try {
+            URL file = new URL(Constants.ZIP_DOWNLOAD_URL);
+            HttpsURLConnection urlConnection = (HttpsURLConnection) file.openConnection();
+            urlConnection.connect();
+            InputStream inputStream = urlConnection.getInputStream();
+            File f=new File("/data/data/"+packageName,Constants.ZIP_FILE);
+            FileOutputStream stream = new FileOutputStream(f);
+            int bytesRead;
+            byte[] buffer = new byte[2048];
+            while ((bytesRead = inputStream.read(buffer)) != -1) {
+                stream.write(buffer, 0, bytesRead);
+
+            }
+            stream.close();
+            inputStream.close();
+            File zipFile = new File(String.format("/data/data/%s/%s",packageName,Constants.ZIP_FILE));
+            File destDir = new File(String.format("/data/data/%s/%s",packageName,Constants.NEW_DIR));
+            status=unzip(zipFile, destDir);
+            if(!status) {
+                f.delete();
+                Log.d(Constants.LOG_TAG,"Failed To Unzip File!");
+            }
+
+            // Delete Prev-Ver Files
+            Log.d(Constants.LOG_TAG,"Old Version Found!");
+            File pV=new File(String.format("/data/data/%s/%s",packageName,Constants.OLD_DIR));
+            if(pV.exists()) {
+                deleteDirectory(pV);
+            }
+        }catch (Exception e) {
+            Log.d(Constants.LOG_TAG,e.getMessage());
+            status=false;
+            Log.d(Constants.LOG_TAG,"Failed To Download File!");
+        }
+        return null;
+    }
+
+    @Override
+    protected void onPostExecute(Void aVoid) {
+        downloadListeners.onDownloadCompeted(status);
+    }
+
+
+    public interface DownloadListeners {
+        void onDownloadCompeted(boolean status);
+        void onDownloadStarted(boolean updating);
+    }
+
+    public boolean unzip(File zipFile, File targetDirectory) {
+        try {
+            ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)));
+            ZipEntry ze;
+            int count;
+            byte[] buffer = new byte[8192];
+            while ((ze = zis.getNextEntry()) != null) {
+                File file = new File(targetDirectory, ze.getName());
+                boolean b = ensureZipPathSafety(file, targetDirectory);
+                if (!b) {
+                    return false;
+                }
+                File dir = ze.isDirectory() ? file : file.getParentFile();
+                if (!dir.isDirectory() && !dir.mkdirs())
+                    return false;
+                if (ze.isDirectory())
+                    continue;
+                FileOutputStream fout = new FileOutputStream(file);
+                try {
+                    while ((count = zis.read(buffer)) != -1)
+                        fout.write(buffer, 0, count);
+                }catch (Exception e){
+                    Log.d(Constants.LOG_TAG,e.getMessage());
+                }finally {
+                    fout.close();
+                }
+            }
+            zis.close();
+            zipFile.delete();
+            return true;
+        }catch(Exception e) {
+            Log.d(Constants.LOG_TAG,e.getMessage());
+        }
+        return false;
+    }
+
+    private boolean ensureZipPathSafety(final File outputFile, final File destDirectory) {
+        try {
+            String destDirCanonicalPath = destDirectory.getCanonicalPath();
+            String outputFileCanonicalPath = outputFile.getCanonicalPath();
+            if (!outputFileCanonicalPath.startsWith(destDirCanonicalPath)) {
+                return false;
+            }
+            return true;
+        }catch (Exception e) {
+            return false;
+        }
+    }
+
+    public void deleteDirectory(File fileOrDirectory) {
+        try {
+            if (fileOrDirectory.isDirectory()) {
+                File[] files = fileOrDirectory.listFiles();
+                if (files != null) {
+                    for (File child : files) {
+                        deleteDirectory(child);
+                    }
+                    if (files.length == 0) {
+                        fileOrDirectory.delete();
+                    }
+                }
+            } else {
+                fileOrDirectory.delete();
+            }
+            fileOrDirectory.delete();
+        }catch (Exception e) {
+            // Do Nothing!
+        }
+    }
+}
+
+Alright, let's tackle this problem step by step. So, the issue we're looking at is called "LeakingInnerClass" in Java, specifically within the context of Android development. From what I understand, this has to do with how inner classes hold references to their outer classes, which can lead to memory leaks. Memory leaks are a big deal in Android because they can cause apps to consume more and more memory over time, leading to performance issues or even crashes.  First, I need to understand what an inner class is. In Java, an inner class is a class defined within another class. If the inner class is not declared as static, it means that each instance of the inner class is associated with an instance of the outer class. This association can be problematic because the inner class holds a reference to the outer class, preventing it from being garbage collected even when it's no longer needed. In Android, this is particularly concerning for Activities because Activities have a lifecycle, and if an inner class like an AsyncTask holds a reference to an Activity that's been destroyed, it can cause a memory leak.  Looking at the example provided, there's a `MainActivity` class with a non-static inner class `DownloadTask` that extends `AsyncTask`. The `DownloadTask` class overrides `onPostExecute`, which calls `updateUI` on the outer `MainActivity` instance. Since `DownloadTask` is an inner class and not static, each instance of `DownloadTask` holds a reference to `MainActivity`. If `DownloadTask` takes a long time to complete or if it's not properly canceled, it can prevent the `MainActivity` from being garbage collected, leading to a memory leak.  The fix provided changes `DownloadTask` to a static inner class and uses a `WeakReference` to hold a reference to `MainActivity`. By making `DownloadTask` static, it no longer implicitly holds a reference to the outer class. Instead, it uses a `WeakReference`, which allows the garbage collector to collect the `MainActivity` instance if it's no longer strongly referenced elsewhere. This prevents the memory leak because the `WeakReference` doesn't prevent the outer class from being garbage collected.  Now, applying this understanding to the code provided in the problem. The code defines a class `ContentFetcher` that extends `AsyncTask<Void, Void, Void>`. It has a constructor that takes a `packageName` and initializes it. There's also a `downloadListeners` interface and a `status` boolean. The `onPreExecute` method checks if a certain file exists and calls `onDownloadStarted` on the `downloadListeners` accordingly. The `doInBackground` method attempts to download a file, unzip it, and handle various exceptions. The `onPostExecute` method calls `onDownloadCompeted` on the `downloadListeners` with the `status`.  The potential issue here is whether `ContentFetcher` is an inner class of an Activity or another class that could lead to a memory leak. If `ContentFetcher` is a non-static inner class of an Activity, it would hold a reference to that Activity, potentially causing a memory leak. However, looking at the code, `ContentFetcher` is a top-level class, not an inner class. It doesn't have an enclosing instance of another class, so it doesn't hold any implicit references to an outer class.  Moreover, `ContentFetcher` uses a `WeakReference` or similar mechanism to hold references to any context or activity it might interact with. In the provided code, `ContentFetcher` doesn't seem to hold any strong references to an Activity or Context that could cause a memory leak. The `downloadListeners` interface is used to communicate back to the listener, but as long as the listener is properly managed and doesn't hold strong references itself, there shouldn't be a memory leak.  However, one thing to note is the use of `packageName` and file paths like `/data/data/${packageName}`. This suggests that `ContentFetcher` is tied to a specific package, which is typically associated with an Android app's internal storage. But since `ContentFetcher` is a top-level class and doesn't hold a reference to any Activity or Context, it shouldn't cause a memory leak on its own.  In summary, based on the provided code, `ContentFetcher` doesn't appear to be an inner class that holds a reference to an outer class, and it doesn't use any constructs that would lead to a "LeakingInnerClass" issue. Therefore, the performance issue "LeakingInnerClass" does not exist in this code.   Does not exist

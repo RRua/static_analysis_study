@@ -1,0 +1,109 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.amaze.filemanager.services.ssh.tasks;
+
+import android.os.AsyncTask;
+import android.support.annotation.NonNull;
+import android.util.Log;
+
+import com.amaze.filemanager.services.ssh.CustomSshJConfig;
+import com.amaze.filemanager.services.ssh.SshClientUtils;
+
+import net.schmizz.sshj.SSHClient;
+import net.schmizz.sshj.common.SecurityUtils;
+import net.schmizz.sshj.transport.verification.HostKeyVerifier;
+
+import java.io.IOException;
+import java.security.PublicKey;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicReference;
+
+public class VerifyHostKeyTask extends AsyncTask<Void, Void, PublicKey>
+{
+    final String mHostname;
+    final int mPort;
+
+    public VerifyHostKeyTask(@NonNull String hostname, int port) {
+        this.mHostname = hostname;
+        this.mPort = port;
+    }
+
+    @Override
+    protected PublicKey doInBackground(Void... voids) {
+
+        final AtomicReference<PublicKey> holder = new AtomicReference<PublicKey>();
+        final Semaphore semaphore = new Semaphore(0);
+        final SSHClient sshClient = new SSHClient(new CustomSshJConfig());
+        sshClient.addHostKeyVerifier(new HostKeyVerifier() {
+            @Override
+            public boolean verify(String hostname, int port, PublicKey key) {
+                holder.set(key);
+                Log.d("DEBUG", SecurityUtils.getFingerprint(key));
+                Log.d("DEBUG", key.getAlgorithm());
+                semaphore.release();
+                return true;
+            }
+        });
+
+        try {
+            sshClient.connect(mHostname, mPort);
+            semaphore.acquire();
+        } catch(IOException e) {
+            holder.set(null);
+            semaphore.release();
+        } catch(InterruptedException e) {
+            holder.set(null);
+            semaphore.release();
+        }
+        finally {
+            SshClientUtils.tryDisconnect(sshClient);
+            return holder.get();
+        }
+    }
+}
+
+Does not exist

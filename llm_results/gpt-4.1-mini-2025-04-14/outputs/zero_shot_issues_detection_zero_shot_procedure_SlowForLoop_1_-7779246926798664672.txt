@@ -1,0 +1,194 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.bytesforge.linkasanote.laano.favorites;
+
+import android.support.annotation.NonNull;
+import android.util.SparseBooleanArray;
+
+import com.bytesforge.linkasanote.data.Favorite;
+import com.bytesforge.linkasanote.data.source.Repository;
+import com.bytesforge.linkasanote.utils.EspressoIdlingResource;
+import com.bytesforge.linkasanote.utils.schedulers.BaseSchedulerProvider;
+
+import java.util.List;
+
+import javax.inject.Inject;
+
+import rx.Observer;
+import rx.Subscription;
+import rx.subscriptions.CompositeSubscription;
+
+public final class FavoritesPresenter implements FavoritesContract.Presenter {
+
+    private static final String TAG = FavoritesPresenter.class.getSimpleName();
+
+    private final Repository repository;
+    private final FavoritesContract.View view;
+    private final FavoritesContract.ViewModel viewModel;
+    private final BaseSchedulerProvider schedulerProvider;
+
+    @NonNull
+    private final CompositeSubscription subscription;
+
+    private boolean firstLoad = true;
+
+    @Inject
+    FavoritesPresenter(
+            Repository repository, FavoritesContract.View view,
+            FavoritesContract.ViewModel viewModel,
+            BaseSchedulerProvider schedulerProvider) {
+        this.repository = repository;
+        this.view = view;
+        this.viewModel = viewModel;
+        this.schedulerProvider = schedulerProvider;
+
+        subscription = new CompositeSubscription();
+    }
+
+    @Inject
+    void setupView() {
+        view.setPresenter(this);
+        view.setViewModel(viewModel);
+        viewModel.setPresenter(this);
+    }
+
+    @Override
+    public void subscribe() {
+        loadFavorites(false);
+    }
+
+    @Override
+    public void unsubscribe() {
+        subscription.clear();
+    }
+
+    @Override
+    public void onTabSelected() {
+
+    }
+
+    @Override
+    public void onTabDeselected() {
+        view.disableActionMode();
+    }
+
+    @Override
+    public void addFavorite() {
+        view.showAddFavorite();
+    }
+
+    @Override
+    public void loadFavorites(final boolean forceUpdate) {
+        loadFavorites(forceUpdate || firstLoad, true);
+        firstLoad = false;
+    }
+
+    private void loadFavorites(boolean forceUpdate, final boolean showLoading) {
+        // TODO: implement SwipeRefreshLayout and cache invalidation
+        EspressoIdlingResource.increment();
+        subscription.clear();
+
+        Subscription subscription = repository.getFavorites()
+                // TODO: implement filter
+                //.flatMap(Observable::from)
+                //.filter(favorite -> {...})
+                //.toList()
+                .subscribeOn(schedulerProvider.computation())
+                .observeOn(schedulerProvider.ui())
+                .doOnTerminate(() -> {
+                    if (!EspressoIdlingResource.getIdlingResource().isIdleNow()) {
+                        EspressoIdlingResource.decrement();
+                    }
+                })
+                .subscribe(new Observer<List<Favorite>>() {
+
+                    @Override
+                    public void onCompleted() {
+                    }
+
+                    @Override
+                    public void onError(Throwable e) {
+                    }
+
+                    @Override
+                    public void onNext(List<Favorite> favorites) {
+                        view.showFavorites(favorites);
+                    }
+                });
+        this.subscription.add(subscription);
+    }
+
+    @Override
+    public void onFavoriteClick(int position) {
+        if (viewModel.isActionMode()) {
+            onFavoriteSelected(position);
+        }
+    }
+
+    @Override
+    public boolean onFavoriteLongClick(int position) {
+        view.enableActionMode();
+        onFavoriteSelected(position);
+        return true;
+    }
+
+    @Override
+    public void onCheckboxClick(int position) {
+        onFavoriteSelected(position);
+    }
+
+    private void onFavoriteSelected(int position) {
+        viewModel.toggleSelection(position);
+        view.selectionChanged(position);
+    }
+
+    @Override
+    public void onEditClick(@NonNull String favoriteId) {
+        view.showEditFavorite(favoriteId);
+    }
+
+    @Override
+    public void onToLinksClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onToNotesClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onDeleteClick() {
+        SparseBooleanArray selectedIds = viewModel.getSelectedIds();
+        int size = selectedIds.size();
+        for (int i = size - 1; i >= 0; i--) {
+            int key = selectedIds.keyAt(i);
+            viewModel.removeSelection(key);
+            String favoriteId = view.removeFavorite(key).getId();
+            repository.deleteFavorite(favoriteId);
+        }
+    } // onDeleteClick
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Subscription Management in loadFavorites():**  
+   The method starts with `subscription.clear()`, which unsubscribes from all previous subscriptions, then creates a new subscription and adds it. If `loadFavorites()` is called multiple times in quick succession, clearing the existing subscriptions could prematurely cancel ongoing operations. It’s better to manage individual subscriptions rather than clearing all.
+
+2. **Empty onError Implementation:**  
+   The `onError(Throwable e)` callback in the Rx subscription is empty. This suppresses error handling, which might cause silent failures and missing resource cleanup or user feedback. Proper logging or user notification should be implemented.
+
+3. **Potential Inefficient Deletion in onDeleteClick():**  
+   Deletes favorites in a loop one-by-one (`repository.deleteFavorite(favoriteId);`). If the repository supports batch deletion, it would be more efficient to perform a batch operation to reduce I/O/database overhead.
+
+4. **No Backpressure or Cancellation Handling:**  
+   The Rx chain in `loadFavorites()` does not handle backpressure or cancellation beyond clearing the subscription. This might lead to resource leaks or overconsumption if the source emits many items rapidly or the user navigates away quickly.
+
+5. **EspressoIdlingResource Management Risks:**  
+   The code increments the idling resource before starting the subscription and decrements it in `doOnTerminate()`. However, if `repository.getFavorites()` never completes or errors, the decrement might not be called, risking test synchronization issues.
+
+6. **Potential UI Thread Blocking:**  
+   Although the code uses `subscribeOn(schedulerProvider.computation())`, if `repository.getFavorites()` is heavy or disk/db bound, computation scheduler may not be optimal. Using `schedulerProvider.io()` might improve performance for I/O-bound operations.
+
+7. **No Caching/ForceUpdate logic is implemented:**  
+   The `forceUpdate` parameter in `loadFavorites()` is currently ignored; hence reloading logic and caching are unimplemented, potentially leading to unnecessary reloads and inefficient resource usage.
+
+Summary: The code lacks proper error handling, could cause premature subscription cancellations, inefficient batch deletion, has risk with Espresso idling resource management, and does not optimally handle threading for I/O operations.

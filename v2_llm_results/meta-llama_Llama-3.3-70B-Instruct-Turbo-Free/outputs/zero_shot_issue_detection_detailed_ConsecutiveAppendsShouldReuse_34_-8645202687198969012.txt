@@ -1,0 +1,315 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS HEADER.
+ *
+ * Copyright 2010 Oracle and/or its affiliates. All rights reserved.
+ *
+ * Oracle and Java are registered trademarks of Oracle and/or its affiliates.
+ * Other names may be trademarks of their respective owners.
+ *
+ * The contents of this file are subject to the terms of either the GNU
+ * General Public License Version 2 only ("GPL") or the Common
+ * Development and Distribution License("CDDL") (collectively, the
+ * "License"). You may not use this file except in compliance with the
+ * License. You can obtain a copy of the License at
+ * http://www.netbeans.org/cddl-gplv2.html
+ * or nbbuild/licenses/CDDL-GPL-2-CP. See the License for the
+ * specific language governing permissions and limitations under the
+ * License.  When distributing the software, include this License Header
+ * Notice in each file and include the License file at
+ * nbbuild/licenses/CDDL-GPL-2-CP.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the GPL Version 2 section of the License file that
+ * accompanied this code. If applicable, add the following below the
+ * License Header, with the fields enclosed by brackets [] replaced by
+ * your own identifying information:
+ * "Portions Copyrighted [year] [name of copyright owner]"
+ *
+ * If you wish your version of this file to be governed by only the CDDL
+ * or only the GPL Version 2, indicate your decision by adding
+ * "[Contributor] elects to include this software in this distribution
+ * under the [CDDL or GPL Version 2] license." If you do not indicate a
+ * single choice of license, a recipient has the option to distribute
+ * your version of this file under either the CDDL, the GPL Version 2 or
+ * to extend the choice of license to its licensees as provided above.
+ * However, if you add GPL Version 2 code and therefore, elected the GPL
+ * Version 2 license, then the option applies only if the new code is
+ * made subject to such option by the copyright holder.
+ *
+ * Contributor(s):
+ *
+ * Portions Copyrighted 2010 Sun Microsystems, Inc.
+ */
+package org.netbeans.modules.cnd.completion.doxygensupport;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.util.regex.Pattern;
+
+/**
+ *
+ * @author thp
+ * Simple man output to HTML formatter. 
+ */
+public class Man2Html {
+    public static final int MAX_WIDTH = 80;
+
+    private static final Pattern ESC_PATTERN = Pattern.compile("\u001B\\[[0-9;]*m"); // NOI18N
+
+    private enum MODE {
+        NORMAL, BOLD, ITALIC
+    }
+
+    private BufferedReader br;
+    private MODE mode = MODE.NORMAL;
+    private String previousLine = ""; // Buffer line
+
+    /**
+     * Simple man output to HTML formatter. Takes the output of the man command as input.
+     * @param br Character input stream
+     */
+    public Man2Html(BufferedReader br) {
+        this.br = br;
+    }
+
+    private void startNormal(StringBuffer buf) {
+        if (mode != MODE.NORMAL) {
+            if (mode == MODE.BOLD) {
+                buf.append("</B>"); // NOI18N
+            } else if (mode == MODE.ITALIC) {
+                buf.append("</I>"); // NOI18N
+            }
+            mode = MODE.NORMAL;
+        }
+    }
+
+    private void startBold(StringBuffer buf) {
+        buf.append("<B>"); // NOI18N
+        mode = MODE.BOLD;
+    }
+
+    private void startItalic(StringBuffer buf) {
+        buf.append("<I>"); // NOI18N
+        mode = MODE.ITALIC;
+    }
+
+
+    private int countIndent(String line) {
+        int indent = 0;
+        while (indent < line.length() && line.charAt(indent) == ' ') {
+            indent++;
+        }
+        return indent;
+    }
+
+    private int breakAtColumn(String line) {
+        int column = 0;
+        int breakAt = 0;
+        while (breakAt < line.length() && column <= MAX_WIDTH+1) {
+            char ch = line.charAt(breakAt);
+            if (ch == '\b') {
+                column--;
+            } else if (ch == ' ') {
+                column++;
+            } else {
+                column++;
+            }
+            breakAt++;
+        }
+        if (column >= (MAX_WIDTH+1)) {
+            while (--breakAt > 0) {
+                char ch = line.charAt(breakAt);
+                if (ch == ' ') {
+                    break;
+                }
+            }
+            if (breakAt > 0) {
+                return breakAt;
+            }
+        }
+        return -1;
+    }
+
+    private String getLine() {
+        String line = null;
+        try {
+            line = br.readLine();
+        } catch (IOException ioe) {
+        }
+        if (line != null) {
+            line = stripTerminalEscapes(line);
+        }
+        return line;
+    }
+
+    /**
+     * Strips escape sequences that set display attributes (font color
+     * and other decoration). Such sequences start with ESC (\u001B)
+     * followed by '[' and end with 'm'. They are found in <code>man</code>
+     * output (see bug #183176), and it's not trivial to tell <code>man</code>
+     * not to add them. So filter them out here.
+     *
+     * Unrecognized escape sequences are not stripped to prevent accidental
+     * damage of the text.
+     *
+     * @param line  line to strip escape sequences from
+     * @return line after stripping
+     */
+    private String stripTerminalEscapes(String line) {
+        return ESC_PATTERN.matcher(line).replaceAll(""); // NOI18N
+    }
+
+    private String getNextLine() {
+        String line = null;
+        while (line == null) {
+            line = getLine();
+            if (line == null) {
+                // end of file
+                break;
+            }
+            // Skip headers/footers
+            if (line.contains("BSD ") || // NOI18N
+                line.startsWith("Standard C") || // NOI18N
+                line.startsWith("SunOS") || // NOI18N
+                line.startsWith("User Commands")) { // NOI18N
+                line = null;
+            }
+
+            // Skip multiple blank lines
+            if (previousLine != null && previousLine.length() == 0 && line != null && line.length() == 0) {
+                line = null;
+            }
+            if (line != null && (line.startsWith("    |") || line.startsWith("     __"))) { // NOI18N
+                line = line.substring(4);
+            }
+//            if (line != null && line.startsWith("     ")) { // NOI18N
+//                line = line.substring(4);
+//            }
+            // Break at MAX_COLUMN;
+            if (line != null) {
+                int i = breakAtColumn(line);
+                if (i > 0) {
+                    line = line.substring(0, i) + "\n" + line.substring(0, countIndent(line)) + line.substring(i+1); // NOI18N
+                }
+            }
+
+        }
+        previousLine = line;
+        return line;
+    }
+
+    /**
+     * Run the formatter.
+     * @return the formatter html document as a String
+     */
+    public String getHtml() {
+        StringBuffer buf = new StringBuffer();
+        buf.append("<HTML>\n"); // NOI18N
+        buf.append("<BODY>\n"); // NOI18N
+        buf.append("<PRE>\n"); // NOI18N
+        buf.append("<FONT SIZE=\"3\">\n"); // NOI18N
+
+        char prevCh = 0;
+        char curCh = 0;
+        char nextCh = 0;
+
+        int curColumn = 0;
+
+        String line;
+        while ((line = getNextLine()) != null) {
+            for (int i = 0; i < line.length(); i++) {
+                prevCh = curCh;
+                curCh = nextCh;
+                nextCh = line.charAt(i);
+
+                if (nextCh == '\b') {
+                    if (mode == MODE.NORMAL) {
+                        if (curCh == '_') {
+                            startItalic(buf);
+                        } else {
+                            startBold(buf);
+                        }
+                    }
+                } else {
+                    if (curCh != 0 && curCh != '\b') {
+                        if (prevCh != 0 && prevCh != '\b') {
+                            startNormal(buf);
+                        }
+                        // Just append the char to line. Escape if necessary.
+                        if (curCh == '<') {
+                            buf.append("&lt;"); // NOI18N
+                        } else if (curCh == '>') {
+                            buf.append("&gt;"); // NOI18N
+                        } else if (curCh == '\"') {
+                            buf.append("&rdquo;"); // NOI18N
+                        } else if (curCh == '\'') {
+                            buf.append("&rsquo;"); // NOI18N
+                        } else if (curCh == '`') {
+                            buf.append("&lsquo;"); // NOI18N
+                        } else if (curCh == '&') {
+                            buf.append("&amp;"); // NOI18N
+                        } else {
+                            buf.append(curCh);
+                        }
+                        curColumn++;
+                        if (curColumn >= MAX_WIDTH) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+
+            if (nextCh != 0) {
+                buf.append(nextCh);
+            }
+            startNormal(buf);
+            prevCh = 0;
+            curCh = 0;
+            nextCh = 0;
+            curColumn = 0;
+            buf.append("\n"); // NOI18N
+        }
+
+//        buf.append("</small>\n"); // NOI18N
+        buf.append("</FONT>\n"); // NOI18N
+        buf.append("</PRE>\n"); // NOI18N
+        buf.append("</BODY>\n"); // NOI18N
+        buf.append("</HTML>\n"); // NOI18N
+        return buf.toString();
+    }
+}
+
+
+    Identify any of these issues:
+    BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+ConsecutiveLiteralAppends, InefficientStringBuffering, InsufficientStringBufferDeclaration, StringInstantiation, UseStringBufferForStringAppends, AddEmptyString, UseStringBufferLength

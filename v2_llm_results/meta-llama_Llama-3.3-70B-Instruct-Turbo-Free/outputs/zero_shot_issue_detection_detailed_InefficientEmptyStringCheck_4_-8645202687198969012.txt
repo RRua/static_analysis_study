@@ -1,0 +1,272 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /****************************************************************************************
+ * Copyright (c) 2020 Arthur Milchior <arthur@milchior.fr>                              *
+ *                                                                                      *
+ * This program is free software; you can redistribute it and/or modify it under        *
+ * the terms of the GNU General Public License as published by the Free Software        *
+ * Foundation; either version 3 of the License, or (at your option) any later           *
+ * version.                                                                             *
+ *                                                                                      *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY      *
+ * WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A      *
+ * PARTICULAR PURPOSE. See the GNU General Public License for more details.             *
+ *                                                                                      *
+ * You should have received a copy of the GNU General Public License along with         *
+ * this program.  If not, see <http://www.gnu.org/licenses/>.                           *
+ ****************************************************************************************/
+
+package com.ichi2.libanki.template;
+
+import android.content.res.Resources;
+import android.text.TextUtils;
+
+import com.ichi2.anki.AnkiDroidApp;
+import com.ichi2.anki.R;
+import com.ichi2.libanki.Utils;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import timber.log.Timber;
+
+/**
+ * Port template_filters.rs
+ */
+public class TemplateFilters {
+
+    public static final String CLOZE_DELETION_REPLACEMENT = "[...]";
+    private static final Pattern fHookFieldMod = Pattern.compile("^(.*?)(?:\\((.*)\\))?$");
+    public static final String CLOZE_REG = "(?si)\\{\\{(c)%s::(.*?)(::(.*?))?\\}\\}";
+
+
+    /**
+     * @param txt The content of the field field_name
+     * @param filters a list of filter to apply to this text
+     * @param field_name A name of a field
+     * @param tag The entire part between {{ and }}
+     * @return The result of applying each filter successively to txt
+     */
+    public static @NonNull String apply_filters(@NonNull String txt, @NonNull List<String> filters, @NonNull String field_name, @NonNull String tag) {
+        for (String filter : filters) {
+            txt = TemplateFilters.apply_filter(txt, filter, field_name, tag);
+            if (txt == null) {
+                txt = "";
+            }
+        }
+        return txt;
+    }
+
+
+    /**
+     * @param txt The current text the filter may change. It may be changed by multiple filter.
+     * @param filter The name of the filter to apply.
+     * @param field_name The name of the field whose text is shown
+     * @param tag The entire content of the tag.
+     * @return Result of filter on current txt.
+     */
+    protected static @Nullable String apply_filter(@NonNull String txt, @NonNull String filter, @NonNull String field_name, @NonNull String tag) {
+        //Timber.d("Models.get():: Processing field: modifier=%s, extra=%s, tag=%s, txt=%s", mod, extra, tag, txt);
+        // built-in modifiers
+        if ("text".equals(filter)) {
+            // strip html
+            if (!TextUtils.isEmpty(txt)) {
+                return Utils.stripHTML(txt);
+            } else {
+                return "";
+            }
+        } else if ("type".equals(filter)) {
+            // type answer field; convert it to [[type:...]] for the gui code
+            // to process
+            return String.format(Locale.US, "[[%s]]", tag);
+        } else if (filter.startsWith("cq-") || filter.startsWith("ca-")) {
+            // cloze deletion
+            String[] split = filter.split("-");
+            filter = split[0];
+            String extra = split[1];
+            if (!TextUtils.isEmpty(txt) && !TextUtils.isEmpty(extra)) {
+                return clozeText(txt != null ? txt : "", extra, filter.charAt(1));
+            } else {
+                return "";
+            }
+        } else {
+            // hook-based field modifier
+            Matcher m = fHookFieldMod.matcher(filter);
+            if (m.matches()) {
+                filter = m.group(1);
+                String extra = m.group(2);
+            }
+
+            if (txt == null) {
+                txt = "";
+            }
+            try {
+                switch (filter) {
+                    case "hint":
+                        return runHint(txt, field_name);
+                    case "kanji":
+                        return FuriganaFilters.kanjiFilter(txt);
+                    case "kana":
+                        return FuriganaFilters.kanaFilter(txt);
+                    case "furigana":
+                        return FuriganaFilters.furiganaFilter(txt);
+                    default:
+                        return txt;
+                }
+            } catch (Exception e) {
+                Timber.e(e, "Exception while running hook %s", filter);
+                return AnkiDroidApp.getAppResources().getString(R.string.filter_error, filter);
+            }
+        }
+    }
+
+
+    private static String runHint(String txt, String tag) {
+        if (txt.trim().length() == 0) {
+            return "";
+        }
+        Resources res = AnkiDroidApp.getAppResources();
+        // random id
+        String domId = "hint" + txt.hashCode();
+        return "<a class=hint href=\"#\" onclick=\"this.style.display='none';document.getElementById('" +
+                domId + "').style.display='block';_relinquishFocus();return false;\">" +
+                res.getString(R.string.show_hint, tag) + "</a><div id=\"" +
+                domId + "\" class=hint style=\"display: none\">" + txt + "</div>";
+    }
+
+
+    private static @NonNull String clozeText(@NonNull String txt, @NonNull String ord, char type) {
+        if (!Pattern.compile(String.format(Locale.US, CLOZE_REG, ord)).matcher(txt).find()) {
+            return "";
+        }
+
+        txt = removeFormattingFromMathjax(txt, ord);
+        Matcher m = Pattern.compile(String.format(Locale.US, CLOZE_REG, ord)).matcher(txt);
+
+        StringBuffer repl = new StringBuffer();
+        while (m.find()) {
+            // replace chosen cloze with type
+            String buf;
+            if (type == 'q') {
+                if (!TextUtils.isEmpty(m.group(4))) {
+                    buf = "[" + m.group(4) + "]";
+                } else {
+                    buf = CLOZE_DELETION_REPLACEMENT;
+                }
+            } else {
+                buf = m.group(2);
+            }
+
+            if ("c".equals(m.group(1))) {
+                buf = String.format("<span class=cloze>%s</span>", buf);
+            }
+
+            m.appendReplacement(repl, Matcher.quoteReplacement(buf));
+        }
+        txt = m.appendTail(repl).toString();
+        // and display other clozes normally
+        return txt.replaceAll(String.format(Locale.US, CLOZE_REG, "\\d+"), "$2");
+    }
+
+    /**
+     * Marks all clozes within MathJax to prevent formatting them.
+     *
+     * Active Cloze deletions within MathJax should not be wrapped inside
+     * a Cloze <span>, as that would interfere with MathJax. This method finds
+     * all Cloze deletions number `ord` in `txt` which are inside MathJax inline
+     * or display formulas, and replaces their opening '{{c123' with a '{{C123'.
+     * The clozeText method interprets the upper-case C as "don't wrap this
+     * Cloze in a <span>".
+     */
+    public static @NonNull String removeFormattingFromMathjax(@NonNull String txt, @NonNull String ord) {
+        String creg = CLOZE_REG.replace("(?si)", "");
+        // Scan the string left to right.
+        // After a MathJax opening - \( or \[ - flip in_mathjax to True.
+        // After a MathJax closing - \) or \] - flip in_mathjax to False.
+        // When a Cloze pattern number `ord` is found and we are in MathJax,
+        // replace its '{{c' with '{{C'.
+        //
+        // TODO: Report mismatching opens/closes - e.g. '\(\]'
+        // TODO: Report errors in this method better than printing to stdout.
+        // flags in middle of expression deprecated
+        boolean in_mathjax = false;
+
+        // The following regex matches one of 3 things, noted below:
+        String regex = "(?si)" +
+                "(\\\\[(\\[])|" +  // group 1, MathJax opening
+                "(\\\\[])])|" +  // group 2, MathJax close
+                "(" +              // group 3, Cloze deletion number `ord`
+                String.format(Locale.US, creg, ord) +
+                ")";
+
+        Matcher m = Pattern.compile(regex).matcher(txt);
+
+        StringBuffer replacement = new StringBuffer();
+        while (m.find()) {
+            if (m.group(1) != null) {
+                if (in_mathjax) {
+                    Timber.d("MathJax opening found while already in MathJax");
+                }
+                in_mathjax = true;
+            } else if (m.group(2) != null) {
+                if (!in_mathjax) {
+                    Timber.d("MathJax close found while not in MathJax");
+                }
+                in_mathjax = false;
+            } else if (m.group(3) != null) {
+                if (in_mathjax) {
+                    // appendReplacement has an issue with backslashes, so...
+                    m.appendReplacement(
+                            replacement,
+                            Matcher.quoteReplacement(
+                                    m.group(0).replace(
+                                            "{{c" + ord + "::", "{{C" + ord + "::")));
+                    continue;
+                }
+            } else {
+                Timber.d("Unexpected: no expected capture group is present");
+            }
+            // appendReplacement has an issue with backslashes, so...
+            m.appendReplacement(replacement, Matcher.quoteReplacement(m.group(0)));
+        }
+        return m.appendTail(replacement).toString();
+    }
+
+}
+
+
+    Identify any of these issues:
+    ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+ConsecutiveLiteralAppends, InefficientEmptyStringCheck, InefficientStringBuffering, InsufficientStringBufferDeclaration, StringInstantiation, StringToString, TooFewBranchesForSwitch, UseStringBufferForStringAppends, AddEmptyString, UseStringBufferLength

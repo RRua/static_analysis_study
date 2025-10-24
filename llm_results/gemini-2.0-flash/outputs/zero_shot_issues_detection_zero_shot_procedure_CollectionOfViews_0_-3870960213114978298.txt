@@ -1,0 +1,128 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.commit451.gitlab.fragments;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+
+import com.commit451.gitlab.IssueActivity;
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.IssuesAdapter;
+import com.commit451.gitlab.model.Issue;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class IssuesFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+
+	@Bind(R.id.add_issue_button) View addIssueButton;
+	@Bind(R.id.fragmentList) ListView listView;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public IssuesFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_issues, container, false);
+		ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+        ButterKnife.unbind(this);
+    }
+
+    @Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		Repository.getService().getIssues(Repository.selectedProject.getId(), issuesCallback);
+	}
+	
+	private Callback<List<Issue>> issuesCallback = new Callback<List<Issue>>() {
+		
+		@Override
+		public void success(List<Issue> issues, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			IssuesAdapter issueAdapter = new IssuesAdapter(getActivity(), issues);
+			listView.setAdapter(issueAdapter);
+			
+			Repository.issueAdapter = issueAdapter;
+
+			addIssueButton.setEnabled(true);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			RetrofitHelper.printDebugInfo(getActivity(), e);
+			
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_issues), Snackbar.LENGTH_SHORT)
+					.show();
+			listView.setAdapter(null);
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+
+	@OnClick(R.id.add_issue_button)
+	public void onAddIssueClick() {
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = AddIssueDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedIssue = ((IssuesAdapter) listView.getAdapter()).getItem(position);
+		startActivity(new Intent(getActivity(), IssueActivity.class));
+	}
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+*   **Inefficient ListView Item Rendering:** The code uses a standard `ArrayAdapter` implementation (likely within `IssuesAdapter`), which can be inefficient for long lists, especially if the list items have complex layouts. This can lead to scrolling performance issues.  A `ViewHolder` pattern within the `IssuesAdapter` should be implemented to reuse view objects and avoid unnecessary `findViewById` calls during scrolling.
+*   **Network Request on Main Thread (Potential):** While `Retrofit` handles network requests asynchronously, it's crucial to ensure that the `issuesCallback` doesn't perform any long-running operations on the main thread (UI thread).  If `IssuesAdapter` involves significant processing when setting the data, or if `IssueActivity` also loads more data, it could cause UI freezes or ANRs (Application Not Responding).
+*   **Memory Leak Potential with Callback:** Although less likely with the `ButterKnife.unbind` in `onDestroyView`, keeping a strong reference to `getActivity()` within the `issuesCallback` could potentially lead to a memory leak if the Activity is destroyed before the callback completes. This is especially important if the network request takes a long time. Using a `WeakReference` to the Activity in the callback would mitigate this.
+*   **Null Checks:** The code includes multiple null checks on `swipeLayout` before accessing it. While this prevents `NullPointerExceptions`, it suggests potential issues with lifecycle management or threading where the view might be accessed after it has been destroyed, or before its initialized. Investigate when the view is likely to be null and determine why its accessed at those point.
+*   **`Repository.issueAdapter` Unnecessary Global:** Storing the `IssuesAdapter` in the `Repository` is likely unnecessary and can lead to problems when managing state.  This could also lead to memory leaks if the `Repository` is long-lived. The adapter should typically be managed within the Fragment's scope.
+*   **Snackbar Anchor:** The Snackbar is anchored to the window's decor view. This can result in a less than ideal user experience since the Snackbar might overlap other UI elements in the layout. Consider anchoring it to a specific view within the fragment's layout for better placement.
+*   **Configuration Changes:** The `loadData()` method is called in `onCreateView()`, which is called again after configuration changes (e.g., screen rotation). This results in unnecessary network requests on every rotation, potentially consuming bandwidth and battery. The `loadData()` method should persist state using `onSaveInstanceState()` or using the `ViewModel` pattern to ensure the data survives configuration changes.

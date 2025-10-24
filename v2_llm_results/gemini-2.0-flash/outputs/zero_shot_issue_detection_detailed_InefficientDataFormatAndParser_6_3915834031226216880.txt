@@ -1,0 +1,133 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * ExportHelper.java
+ *
+ * Copyright (C) 2011 Eric Butler
+ *
+ * Authors:
+ * Eric Butler <eric@codebutler.com>
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.codebutler.farebot;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
+import com.codebutler.farebot.provider.CardDBHelper;
+import com.codebutler.farebot.provider.CardProvider;
+import com.codebutler.farebot.provider.CardsTableColumns;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.StringReader;
+
+public class ExportHelper {
+    public static String exportCardsXml(Context context) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+
+        // http://code.google.com/p/android/issues/detail?id=2735
+        factory.setNamespaceAware(true);
+
+        DocumentBuilder builder = factory.newDocumentBuilder();
+
+        Document exportDoc = builder.newDocument();
+        Element cardsElement = exportDoc.createElement("cards");
+        exportDoc.appendChild(cardsElement);
+
+        Cursor cursor = CardDBHelper.createCursor(context);
+
+        while (cursor.moveToNext()) {
+            int    type   = cursor.getInt(cursor.getColumnIndex(CardsTableColumns.TYPE));
+            String serial = cursor.getString(cursor.getColumnIndex(CardsTableColumns.TAG_SERIAL));
+            String data   = cursor.getString(cursor.getColumnIndex(CardsTableColumns.DATA));
+
+            Document doc = builder.parse(new InputSource(new StringReader(data)));
+            Element rootElement = doc.getDocumentElement();
+
+            cardsElement.appendChild(exportDoc.adoptNode(rootElement.cloneNode(true)));
+        }
+
+        return Utils.xmlNodeToString(exportDoc);
+    }
+
+    public static Uri[] importCardsXml(Context context, String xml) throws Exception {
+        DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
+        Document doc = builder.parse(new InputSource(new StringReader(xml)));
+
+        Element rootElement = doc.getDocumentElement();
+
+        if (rootElement.getNodeName().equals("card"))
+            return new Uri[] { importCard(context, rootElement) };
+
+        NodeList cardNodes = rootElement.getElementsByTagName("card");
+        Uri[] results = new Uri[cardNodes.getLength()];
+        for (int i = 0; i < cardNodes.getLength(); i++) {
+            results[i] = importCard(context, (Element)cardNodes.item(i));
+        }
+        return results;
+    }
+
+    private static Uri importCard(Context context, Element cardElement) throws Exception {
+        String xml = Utils.xmlNodeToString(cardElement);
+
+        ContentValues values = new ContentValues();
+        values.put(CardsTableColumns.TYPE, cardElement.getAttribute("type"));
+        values.put(CardsTableColumns.TAG_SERIAL, cardElement.getAttribute("id"));
+        values.put(CardsTableColumns.DATA, xml);
+        values.put(CardsTableColumns.SCANNED_AT, cardElement.getAttribute("scanned_at"));
+
+        return context.getContentResolver().insert(CardProvider.CONTENT_URI_CARD, values);
+    }
+}
+
+
+    Identify any of these issues:
+    DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+InefficientDataFormatAndParser, ExcessiveLoopCallsDetector, UselessStringValueOf

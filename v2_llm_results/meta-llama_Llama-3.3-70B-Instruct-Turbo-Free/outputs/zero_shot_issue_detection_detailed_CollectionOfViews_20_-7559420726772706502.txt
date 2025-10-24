@@ -1,0 +1,271 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.ui.dialogs;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import com.afollestad.materialdialogs.MaterialDialog;
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.ui.activities.MainActivity;
+import com.amaze.filemanager.ui.activities.superclasses.BasicActivity;
+import com.amaze.filemanager.ui.activities.superclasses.ThemedActivity;
+import com.amaze.filemanager.ui.provider.UtilitiesProvider;
+import com.amaze.filemanager.ui.theme.AppTheme;
+import com.amaze.filemanager.utils.ComputerParcelable;
+import com.amaze.filemanager.utils.SubnetScanner;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.app.DialogFragment;
+import android.content.Context;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.RecyclerView;
+
+/** Created by arpitkh996 on 16-01-2016 edited by Emmanuel Messulam <emmanuelbendavid@gmail.com> */
+public class SmbSearchDialog extends DialogFragment {
+  private UtilitiesProvider utilsProvider;
+
+  private ListViewAdapter listViewAdapter;
+  private ArrayList<ComputerParcelable> computers = new ArrayList<>();
+  private int accentColor;
+  private SubnetScanner subnetScanner;
+
+  @Override
+  public void onCreate(Bundle bundle) {
+    super.onCreate(bundle);
+    utilsProvider = ((BasicActivity) getActivity()).getUtilsProvider();
+
+    accentColor = ((ThemedActivity) getActivity()).getAccent();
+  }
+
+  @Override
+  public void dismiss() {
+    super.dismiss();
+    if (subnetScanner != null) subnetScanner.cancel(true);
+  }
+
+  @Override
+  public Dialog onCreateDialog(Bundle savedInstanceState) {
+    MaterialDialog.Builder builder = new MaterialDialog.Builder(getActivity());
+    builder.title(R.string.searching_devices);
+    builder.negativeColor(accentColor);
+    builder.negativeText(R.string.cancel);
+    builder.onNegative(
+        (dialog, which) -> {
+          if (subnetScanner != null) subnetScanner.cancel(true);
+          dismiss();
+        });
+    builder.onPositive(
+        (dialog, which) -> {
+          if (subnetScanner != null) subnetScanner.cancel(true);
+          if (getActivity() != null && getActivity() instanceof MainActivity) {
+            dismiss();
+            MainActivity mainActivity = (MainActivity) getActivity();
+            mainActivity.showSMBDialog("", "", false);
+          }
+        });
+    builder.positiveText(R.string.use_custom_ip);
+    builder.positiveColor(accentColor);
+    computers.add(new ComputerParcelable("-1", "-1"));
+    listViewAdapter = new ListViewAdapter(getActivity(), computers);
+    subnetScanner = new SubnetScanner(getActivity());
+    subnetScanner.setObserver(
+        new SubnetScanner.ScanObserver() {
+          @Override
+          public void computerFound(final ComputerParcelable computer) {
+            if (getActivity() != null)
+              getActivity()
+                  .runOnUiThread(
+                      () -> {
+                        if (!computers.contains(computer)) computers.add(computer);
+                        listViewAdapter.notifyDataSetChanged();
+                      });
+          }
+
+          @Override
+          public void searchFinished() {
+            if (getActivity() != null) {
+              getActivity()
+                  .runOnUiThread(
+                      () -> {
+                        if (computers.size() == 1) {
+                          dismiss();
+                          Toast.makeText(
+                                  getActivity(),
+                                  getString(R.string.no_device_found),
+                                  Toast.LENGTH_SHORT)
+                              .show();
+                          MainActivity mainActivity = (MainActivity) getActivity();
+                          mainActivity.showSMBDialog("", "", false);
+                          return;
+                        }
+                        computers.remove(computers.size() - 1);
+                        listViewAdapter.notifyDataSetChanged();
+                      });
+            }
+          }
+        });
+    subnetScanner.execute();
+
+    builder.adapter(listViewAdapter, null);
+    return builder.build();
+  }
+
+  private class ListViewAdapter extends RecyclerView.Adapter<ElementViewHolder> {
+    private static final int VIEW_PROGRESSBAR = 1;
+    private static final int VIEW_ELEMENT = 2;
+
+    private ArrayList<ComputerParcelable> items;
+    private LayoutInflater mInflater;
+
+    ListViewAdapter(Context context, List<ComputerParcelable> objects) {
+      items = new ArrayList<>(objects);
+      mInflater = (LayoutInflater) context.getSystemService(Activity.LAYOUT_INFLATER_SERVICE);
+    }
+
+    @Override
+    @NonNull
+    public ElementViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+      View view;
+      switch (viewType) {
+        case VIEW_PROGRESSBAR:
+          view = mInflater.inflate(R.layout.smb_progress_row, parent, false);
+          return new ElementViewHolder(view);
+        default:
+        case VIEW_ELEMENT:
+          view = mInflater.inflate(R.layout.smb_computers_row, parent, false);
+          return new ElementViewHolder(view);
+      }
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull ElementViewHolder holder, int position) {
+      int viewType = getItemViewType(position);
+      if (viewType == VIEW_PROGRESSBAR) {
+        return;
+      }
+
+      ComputerParcelable f = items.get(position);
+
+      holder.rootView.setOnClickListener(
+          v -> {
+            if (subnetScanner != null) subnetScanner.cancel(true);
+            if (getActivity() != null && getActivity() instanceof MainActivity) {
+              dismiss();
+              MainActivity mainActivity = (MainActivity) getActivity();
+              mainActivity.showSMBDialog(
+                  listViewAdapter.items.get(position).getName(),
+                  listViewAdapter.items.get(position).getAddr(),
+                  false);
+            }
+          });
+
+      holder.txtTitle.setText(f.getName());
+      holder.image.setImageResource(R.drawable.ic_settings_remote_white_48dp);
+      if (utilsProvider.getAppTheme().equals(AppTheme.LIGHT))
+        holder.image.setColorFilter(Color.parseColor("#666666"));
+      holder.txtDesc.setText(f.getAddr());
+    }
+
+    @Override
+    public int getItemViewType(int position) {
+      ComputerParcelable f = items.get(position);
+      if (f.getAddr().equals("-1")) {
+        return VIEW_PROGRESSBAR;
+      } else {
+        return VIEW_ELEMENT;
+      }
+    }
+
+    @Override
+    public long getItemId(int position) {
+      return position;
+    }
+
+    @Override
+    public int getItemCount() {
+      return items.size();
+    }
+  }
+
+  private static class ElementViewHolder extends RecyclerView.ViewHolder {
+    private View rootView;
+
+    private ImageView image;
+    private TextView txtTitle;
+    private TextView txtDesc;
+
+    ElementViewHolder(View view) {
+      super(view);
+
+      rootView = view;
+
+      txtTitle = view.findViewById(R.id.firstline);
+      image = view.findViewById(R.id.icon);
+      txtDesc = view.findViewById(R.id.secondLine);
+    }
+  }
+}
+
+
+    Identify any of these issues:
+    CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+Error code: 429 - {"message": "You are on tier Limited, which offers 0.6 queries and 45000 tokens per minute for this model. Please upgrade to higher tier for higher rate limit at https://api.together.ai/settings/billing.", "type_": "model_rate_limit"}

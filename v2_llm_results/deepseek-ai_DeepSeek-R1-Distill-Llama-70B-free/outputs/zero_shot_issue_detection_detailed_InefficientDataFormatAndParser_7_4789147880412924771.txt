@@ -1,0 +1,227 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*******************************************************************************
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ ******************************************************************************/
+package the8472.utils;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.transform.Source;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamSource;
+import javax.xml.validation.Schema;
+import javax.xml.validation.SchemaFactory;
+import javax.xml.validation.Validator;
+import javax.xml.xpath.XPathConstants;
+import javax.xml.xpath.XPathExpression;
+import javax.xml.xpath.XPathExpressionException;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import org.xml.sax.SAXException;
+
+
+
+public class ConfigReader {
+	
+	public static class ParseException extends RuntimeException {
+		public ParseException(Exception cause) {
+			super(cause);
+		}
+	};
+	
+	FilesystemNotifications notifications;
+	Path configFile;
+	Schema schema;
+	Supplier<InputStream> defaults;
+	Document current;
+	
+	public ConfigReader(Path toRead, Supplier<InputStream> defaults, Supplier<InputStream> schemaSource) {
+		configFile = toRead;
+		this.defaults = defaults;
+		
+		try {
+			buildSchema(schemaSource.get());
+		} catch (SAXException e1) {
+			throw new RuntimeException(e1);
+		}
+		
+		if(!Files.exists(configFile)) {
+			try {
+				Files.copy(defaults.get(), configFile);
+			} catch (IOException e) {
+				// TODO Auto-generated catch block
+				e.printStackTrace();
+			}
+		}
+			
+	}
+	
+	private void buildSchema(InputStream source) throws SAXException {
+		// create a SchemaFactory capable of understanding WXS schemas
+		SchemaFactory schemaFactory = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+
+		// load a WXS schema, represented by a Schema instance
+		Source schemaFile = new StreamSource(source);
+		schema = schemaFactory.newSchema(schemaFile);
+	}
+	
+	List<Runnable> callbacks = new ArrayList<>();
+	
+	public void addChangeCallback(Runnable callback) {
+		callbacks.add(callback);
+	}
+	
+	public void registerFsNotifications(FilesystemNotifications notifier) {
+		notifications = notifier;
+		notifier.addRegistration(configFile, (path, kind) -> {
+			if(path.equals(configFile)) {
+				current = readFile(configFile);
+				callbacks.forEach(Runnable::run);
+			}
+		});
+		
+	}
+	
+	
+	private void write(Path source) {
+		/*
+		JSONObject obj = new JSONObject(toWrite);
+		try {
+			Files.write(configFile, obj.toJSONString().getBytes(StandardCharsets.UTF_8));
+		} catch (IOException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		*/
+	}
+	
+	public Document read() {
+		if(current == null)
+			readConfig();
+		return current;
+	}
+	
+	void readConfig() {
+		current = readFile(configFile);
+		
+	}
+	
+	public Optional<String> get(XPathExpression expr) {
+		Node result;
+		try {
+			result = (Node) expr.evaluate(current, XPathConstants.NODE);
+		} catch (XPathExpressionException e) {
+			throw new RuntimeException(e);
+		}
+		
+		if(result == null)
+			return Optional.empty();
+		
+		return Optional.of(result.getTextContent());
+	}
+	
+	public Optional<Boolean> getBoolean(String path) {
+		return get(XMLUtils.buildXPath(path)).map(str -> str.equals("true") || str.equals("1"));
+	}
+	
+	public Optional<Long> getLong(String path) {
+		return get(XMLUtils.buildXPath(path)).map(Long::valueOf);
+	}
+	
+	public Stream<String> getAll(XPathExpression path) {
+		
+
+		NodeList result;
+		try {
+			result = (NodeList) path.evaluate(current, XPathConstants.NODESET);
+		} catch (XPathExpressionException e) {
+			throw new RuntimeException(e);
+		}
+		
+		if(result == null)
+			return Stream.empty();
+		
+		
+		
+		return IntStream.range(0, result.getLength()).mapToObj(result::item).map(Node::getTextContent);
+	}
+	
+	
+	Document readFile(Path p) {
+		Document document = null;
+		try {
+			// parse an XML document into a DOM tree
+			DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+			factory.setNamespaceAware(true);
+			DocumentBuilder parser = factory.newDocumentBuilder();
+			document = parser.parse(p.toFile());
+
+
+
+			// create a Validator instance, which can be used to validate an instance document
+			Validator validator = schema.newValidator();
+
+			// validate the DOM tree
+
+			validator.validate(new DOMSource(document));
+		} catch (SAXException | IOException | ParserConfigurationException e) {
+			throw new ParseException(e);
+		}
+
+		return document;
+	}
+
+	
+
+}
+
+
+    Identify any of these issues:
+    DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+No issues detected

@@ -1,0 +1,408 @@
+
+    Given the following performance issue:
+    LogConditional
+    The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+Log.d("TAG", "User logged in: " + user); 
+
+
+
+
+Expected fix:
+
+
+
+if (BuildConfig.DEBUG) {
+    Log.d("TAG", "User logged in: " + user);
+}
+
+
+Example 2:
+Timber.i("Payment processed: ${transactionId}")
+
+
+
+
+Expected fix:
+
+
+
+if (BuildConfig.DEBUG) {
+    Timber.i("Payment processed: ${transactionId}")
+}
+
+
+    And the following code to be analyzed:
+    
+    package com.josuigoa.zerozabor.utils;
+
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+
+import com.josuigoa.zerozabor.model.DataBaseObject;
+import com.josuigoa.zerozabor.model.Hizkuntza;
+import com.josuigoa.zerozabor.model.HondakinMota;
+import com.josuigoa.zerozabor.model.Hondakina;
+
+import android.content.Context;
+import android.database.Cursor;
+import android.database.SQLException;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.util.Log;
+
+public class DataBaseController extends SQLiteOpenHelper
+{
+	private SQLiteDatabase mDb;
+    private Context myContext;
+    
+    private static String DB_PATH;
+    private static final String DATABASE_NAME = "zerozabor.db";
+    private static final int DATABASE_VERSION = 1;
+    
+    /**
+     * Constructor - takes the context to allow the database to be
+     * opened/created
+     * 
+     * @param ctx the Context within which to work
+     */
+    public DataBaseController(Context ctx)
+    {
+    	super(ctx, DATABASE_NAME, null, DATABASE_VERSION);
+    	
+    	this.myContext = ctx;
+    	DB_PATH = "/data/data/" + this.myContext.getPackageName() + "/databases/";
+    }
+
+    /**
+     * Open the notes database. If it cannot be opened, try to create a new
+     * instance of the database. If it cannot be created, throw an exception to
+     * signal the failure
+     * 
+     * @return this (self reference, allowing this to be chained in an
+     *         initialization call)
+     * @throws SQLException if the database could be neither opened or created
+     */
+    public DataBaseController open() throws SQLException
+    {
+		try{
+	    	mDb = null;
+			
+			if(!this.isDataBaseExist())
+			{
+				//File dbFile = new File(DB_PATH+DATABASE_NAME);
+				//dbFile.delete();
+				
+				//get database, we will override it in next steep
+				//but folders containing the database are created
+				mDb = this.getReadableDatabase();
+				mDb.close();
+				//copy database
+				this.copyDataBase();                              
+			}
+			
+		mDb = this.getWritableDatabase();
+		
+		}catch(SQLException eSQL){
+			Log.e("log_tag","Can not open database");
+		}
+		catch (IOException IOe) {
+			Log.e("log_tag","Can not copy initial database");
+		}
+        return this;
+    }
+    
+    public ArrayList<DataBaseObject> getObjektuak(String taula)
+    {
+    	String sql = "SELECT * FROM " + taula + " ORDER BY izena ASC";
+        Cursor cursor = mDb.rawQuery(sql, null);
+
+		ArrayList<DataBaseObject> dataBaseObjects = new ArrayList<DataBaseObject>();
+		if (cursor != null && cursor.moveToFirst())
+		{
+			int idZutabe = cursor.getColumnIndexOrThrow("ID");
+			int izenZutabe = cursor.getColumnIndexOrThrow("izena");
+			do
+			{
+				dataBaseObjects.add(new DataBaseObject(cursor.getInt(idZutabe), cursor.getString(izenZutabe)));
+			} while(cursor.moveToNext());
+
+		     cursor.close();
+		}
+    	
+    	return dataBaseObjects;
+    }
+    
+    //public Hondakina getZaborInfo(int zaborID, int herriID)
+	
+    
+    public ArrayList<Hondakina> getHondakinak()
+    {
+    	/*
+    	String sql = "SELECT zaborrak.izena AS zIzena, zaborrak.ID AS zID, zabor_motak.izena AS zmIzena, zabor_motak.ID AS zmID FROM zaborrak INNER JOIN zabor_motak ON zaborrak.zabor_mota_id = zabor_motak.ID ORDER BY zaborrak.izena ASC";
+        Cursor cursor = mDb.rawQuery(sql, null);
+
+		ArrayList<Hondakina> dataBaseObjects = new ArrayList<Hondakina>();
+		if (cursor != null && cursor.moveToFirst())
+		{
+			int idZutabe = cursor.getColumnIndexOrThrow("zID");
+			int izenZutabe = cursor.getColumnIndexOrThrow("zIzena");
+			int motaIzenZutabe = cursor.getColumnIndexOrThrow("zmIzena");
+			int motaIDZutabe = cursor.getColumnIndexOrThrow("zmID");
+			Hondakina hondakina;
+			do
+			{
+				if(cursor.getString(izenZutabe) == "bonbilla")
+					Log.i("josu", "bonbila aurkitu dut!");
+				hondakina = new Hondakina(cursor.getInt(idZutabe), cursor.getString(izenZutabe), new HondakinMota(cursor.getInt(motaIDZutabe), cursor.getString(motaIzenZutabe)));
+				dataBaseObjects.add(hondakina);
+			} while(cursor.moveToNext());
+
+		     cursor.close();
+		}
+    	
+    	return dataBaseObjects;
+    	*/
+		ArrayList<Hondakina> dataBaseObjects = new ArrayList<Hondakina>();
+		String sql = "SELECT * FROM zaborrak ORDER BY izena ASC";
+        Cursor cursor = mDb.rawQuery(sql, null);
+		if (cursor != null && cursor.moveToFirst())
+		{
+			int idZutabe = cursor.getColumnIndexOrThrow("ID");
+			int herriID = getAukeratutakoHerria();
+			do
+			{
+				dataBaseObjects.add(getZaborInfo(cursor.getInt(idZutabe), herriID));
+			} while(cursor.moveToNext());
+
+		     cursor.close();
+		}
+    	return dataBaseObjects;
+    }
+    
+    public int getAukeratutakoHerria()
+    {
+    	Cursor cursor = mDb.rawQuery("SELECT aukeratutako_herri_id FROM aukerak", null);
+    	int itzuli = -1;
+    	
+    	if (cursor != null && cursor.moveToFirst())
+    		itzuli = cursor.getInt(0);
+    		
+    	cursor.close();
+    	
+    	return itzuli;
+    }
+    
+    public void setAukeratutakoHerria(int herriID)
+    {
+		String sql = "UPDATE aukerak SET aukeratutako_herri_id = " + herriID;
+		Log.i("DataBaseController", sql);
+		mDb.execSQL(sql);
+    }
+    
+    public int getAukeratutakoHizkuntza()
+    {
+    	Cursor cursor = mDb.rawQuery("SELECT aukeratutako_hizkuntza_kodea FROM aukerak", null);
+    	int itzuli = -1;
+    	
+    	if (cursor != null && cursor.moveToFirst())
+    		itzuli = cursor.getInt(0);
+    		
+    	cursor.close();
+    	
+    	return itzuli;
+    }
+    
+    public void setAukeratutakoHizkuntza(int hizkuntzaID)
+    {
+		String sql = "UPDATE aukerak SET aukeratutako_hizkuntza_id = '" + hizkuntzaID + "'";
+		Log.i("DataBaseController", sql);
+		mDb.execSQL(sql);
+    }
+
+	public String getHasieraOrduaByHerriID(int herriID)
+	{
+		Cursor cursor = mDb.rawQuery("SELECT hasiera_ordua FROM herriak WHERE ID = " + herriID, null);
+    	String itzuli = "";
+    	
+    	if (cursor != null && cursor.moveToFirst())
+    		itzuli = cursor.getString(0);
+    		
+    	cursor.close();
+    	
+    	return itzuli;
+	}
+
+	public String getBukaeraOrduaByHerriID(int herriID)
+	{
+		Cursor cursor = mDb.rawQuery("SELECT bukaera_ordua FROM herriak WHERE ID = " + herriID, null);
+    	String itzuli = "";
+    	
+    	if (cursor != null && cursor.moveToFirst())
+    		itzuli = cursor.getString(0);
+    		
+    	cursor.close();
+    	
+    	return itzuli;
+	}
+
+	public String getHerriIzenaByID(int herriID)
+	{
+		Cursor cursor = mDb.rawQuery("SELECT izena FROM herriak WHERE ID = " + herriID, null);
+    	String itzuli = "";
+    	
+    	if (cursor != null && cursor.moveToFirst())
+    		itzuli = cursor.getString(0);
+    		
+    	cursor.close();
+    	
+    	return itzuli;
+	}
+
+	public Hizkuntza getHizkuntzaByID(int hizkuntzaID)
+	{
+		Cursor cursor = mDb.rawQuery("SELECT * FROM hizkuntzak WHERE ID = " + hizkuntzaID, null);
+    	Hizkuntza itzuli = null;
+    	
+    	if (cursor != null && cursor.moveToFirst())
+    		itzuli = new Hizkuntza(cursor.getInt(cursor.getColumnIndex("ID")), cursor.getString(cursor.getColumnIndex("laburdura")), cursor.getString(cursor.getColumnIndex("izena")));
+    		
+    	cursor.close();
+    	
+    	return itzuli;
+	}
+
+	public Hondakina getZaborInfo(int zaborID, int herriID)
+	{
+		Hondakina zaborra = null;
+		
+		String sql = "SELECT zaborrak.izena AS zabor_izena, zaborrak.zabor_mota_id AS mota_idak FROM zaborrak WHERE zaborrak.ID = " + zaborID;
+		
+    	Cursor cursor = mDb.rawQuery(sql, null);
+
+    	if (cursor != null)
+    	{
+    		String motaIzena = "";
+    		//int motaID = 0;
+			//int motaZutabe = cursor.getColumnIndexOrThrow("mota_izena");
+			//int egunZutabe = cursor.getColumnIndexOrThrow("egunak");
+    		String[] motaIDs = {};
+			
+    		if(cursor.moveToFirst())
+    		{
+				int motaIdZutabe = cursor.getColumnIndexOrThrow("mota_idak");
+				int zaborIzenZutabe = cursor.getColumnIndexOrThrow("zabor_izena");
+    			String motakString = cursor.getString(motaIdZutabe);
+    			
+    			//egunIDs = cursor.getString(egunZutabe).split(",");
+    			if(motakString.indexOf(",") != -1)
+    				motaIDs = motakString.split(",");
+    			else
+    				motaIDs = new String[]{motakString};
+    			//motaID = cursor.getInt(idZutabe);
+    			//motaIzena = cursor.getString(motaZutabe);
+    			zaborra = new Hondakina(zaborID, cursor.getString(zaborIzenZutabe));//, new ZaborMota(cursor.getString(motaZutabe), cursor.getString(herriZutabe)));
+    		}
+    		
+    		cursor.close();
+    		
+    		int motaID;
+    		ArrayList<String> biltzekoEgunak;
+    		String[] egunIDs;
+    		for (int i = 0; i < motaIDs.length; i++)
+    		{
+    			motaID = Integer.parseInt(motaIDs[i]);
+
+				//sql = "SELECT izena FROM egunak WHERE ID = " + egunIDs[i];
+    			sql = "SELECT zabor_motak.izena AS mota_izena, zabor_motak.ID AS mota_id, egun_antolaketa.egun_id AS egunak "
+    					+ "FROM zabor_motak INNER JOIN egun_antolaketa ON egun_antolaketa.herri_id = " + herriID + " AND egun_antolaketa.zabor_mota_id = zabor_motak.ID WHERE mota_id = " + motaID;
+    			
+    			biltzekoEgunak = new ArrayList<String>();
+    			cursor = mDb.rawQuery(sql, null);
+    	    	
+		    	if (cursor != null && cursor.moveToFirst())
+		    	{
+		    		motaIzena = cursor.getString(cursor.getColumnIndexOrThrow("mota_izena"));
+		    		egunIDs = cursor.getString(cursor.getColumnIndexOrThrow("egunak")).split(",");
+		    		cursor.close();
+		    		for (int j = 0; j < egunIDs.length; j++)
+		    		{
+						sql = "SELECT izena FROM egunak WHERE ID = " + egunIDs[j];
+						cursor = mDb.rawQuery(sql, null);
+		    	
+				    	if (cursor != null && cursor.moveToFirst())
+				    	{
+							biltzekoEgunak.add(cursor.getString(cursor.getColumnIndexOrThrow("izena")));
+				    		
+				    		cursor.close();
+				    	}
+					}
+		    		
+		    		if(zaborra != null)
+		    			zaborra.addMota(new HondakinMota(motaID, motaIzena, biltzekoEgunak));
+		    	}
+    		}
+    	}
+		
+		return zaborra;
+	}
+    
+    private boolean isDataBaseExist()
+    {
+        File dbFile = new File(DB_PATH + DATABASE_NAME);
+        return dbFile.exists();
+    }
+    
+    private void copyDataBase() throws IOException
+    {
+        InputStream myInput = myContext.getAssets().open("databases/" + DATABASE_NAME);
+        String outFileName = DB_PATH + DATABASE_NAME;
+        OutputStream myOutput = new FileOutputStream(outFileName);
+        
+        byte[] buffer = new byte[1024];
+        int length;
+        while ((length = myInput.read(buffer)) > 0)
+        {
+                myOutput.write(buffer, 0, length);
+        }
+        
+        myOutput.flush();
+        myOutput.close();
+        myInput.close();
+    }
+
+    @Override
+	public synchronized void close()
+    {
+    	if(mDb != null)
+    		mDb.close();
+
+    	super.close();
+	}
+    
+    @Override
+    public void onCreate(SQLiteDatabase db)
+    {
+        //db.execSQL(DATABASE_CREATE);
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion)
+    {
+        //Log.w(TAG, "Upgrading database from version " + oldVersion + " to "
+                //+ newVersion + ", which will destroy all old data");
+        //db.execSQL("DROP TABLE IF EXISTS " + DATABASE_TABLE);
+        //onCreate(db);
+    }
+}
+
+    
+    Analyze the code above and evaluate if the LogConditional issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, I need to figure out if the provided code has the LogConditional issue. From the problem description, I understand that this issue occurs when logging statements are not wrapped in a check for BuildConfig.DEBUG. In release mode, these logs should be removed to prevent unnecessary data from being logged, which can be a security risk or affect performance.  Looking at the code, I see several instances where Log.e, Log.i, and Log.d are used. For example, in the open() method, there are Log.e statements for errors when opening or copying the database. Similarly, in the setAukeratutakoHerria and setAukeratutakoHizkuntza methods, there are Log.i statements logging SQL commands.  I should check if any of these logging calls are wrapped inside an if statement that checks BuildConfig.DEBUG. Scanning through the code, I don't see any such checks. All the Log statements are directly used without any conditional checks. This means that in release builds, these logs will still be executed, which is not ideal.  Therefore, the LogConditional issue exists in this code because the logging calls are not properly wrapped to prevent them from running in release mode.   Exists

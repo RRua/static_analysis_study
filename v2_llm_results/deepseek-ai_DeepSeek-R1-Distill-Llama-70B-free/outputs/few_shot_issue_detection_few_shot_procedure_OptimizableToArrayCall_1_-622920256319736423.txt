@@ -1,0 +1,134 @@
+
+    Given the following performance issue:
+    OptimizableToArrayCall
+    Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[foos.size()]);
+
+
+
+Expected fix:
+
+
+List<Foo> foos = getFoos();
+Foo[] fooArray = foos.toArray(new Foo[0]);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * QuasselDroid - Quassel client for Android
+ * Copyright (C) 2016 Janne Koschinski
+ * Copyright (C) 2016 Ken Børge Viktil
+ * Copyright (C) 2016 Magnus Fjell
+ * Copyright (C) 2016 Martin Sandsmark <martin.sandsmark@kde.org>
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License as published by the Free
+ * Software Foundation, either version 3 of the License, or (at your option)
+ * any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package de.kuschku.util;
+
+import android.support.annotation.NonNull;
+import android.support.annotation.Nullable;
+
+import com.google.common.primitives.Primitives;
+
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.List;
+
+import de.kuschku.libquassel.exceptions.SyncInvocationException;
+import de.kuschku.libquassel.primitives.types.QVariant;
+import de.kuschku.util.backports.Objects;
+
+import static de.kuschku.util.AndroidAssert.assertNotNull;
+
+public class ReflectionUtils {
+    private ReflectionUtils() {
+
+    }
+
+    private static void unboxList(@NonNull Object[] list) {
+        for (int i = 0; i < list.length; i++) {
+            if (list[i] instanceof QVariant)
+                list[i] = ((QVariant) list[i]).data;
+        }
+    }
+
+    public static void invokeMethod(@NonNull Object o, @NonNull String name, @NonNull Object[] argv) throws SyncInvocationException {
+        name = stripName(name);
+        unboxList(argv);
+
+        Class<?>[] classes = new Class<?>[argv.length];
+        for (int i = 0; i < argv.length; i++) {
+            if (argv[i] == null) classes[i] = null;
+            else classes[i] = argv[i].getClass();
+        }
+        Method m = getMethodFromSignature(name, o.getClass(), classes);
+        if (m == null)
+            throw new SyncInvocationException(String.format("No method %s::%s with argument types %s", o.getClass().getSimpleName(), name, Arrays.toString(classes)));
+
+        try {
+            m.invoke(o, argv);
+        } catch (Exception e) {
+            throw new SyncInvocationException(e, String.format("Error invoking %s::%s with classes %s", o.getClass().getSimpleName(), name, Arrays.toString(classes)));
+        }
+    }
+
+    @NonNull
+    private static String stripName(@NonNull String name) {
+        return (name.contains("(")) ? name.substring(0, name.indexOf("(")) : name;
+    }
+
+    public static void invokeMethod(@NonNull Object o, @NonNull String name, @NonNull List argv) throws SyncInvocationException {
+        invokeMethod(o, name, argv.toArray(new Object[argv.size()]));
+    }
+
+    @Nullable
+    private static <T> Method getMethodFromSignature(String methodName, @NonNull Class<T> cl, @NonNull Class<?>[] parameterTypes) {
+        Method[] methods = cl.getMethods();
+        assertNotNull(methods);
+
+        looper:
+        for (Method m : methods) {
+            assertNotNull(m);
+            assertNotNull(m.getParameterTypes());
+
+            if (Objects.equals(m.getName(), methodName) && m.getParameterTypes().length == parameterTypes.length) {
+                for (int i = 0; i < parameterTypes.length; i++) {
+                    Class<?> mParam = m.getParameterTypes()[i];
+                    Class<?> vParam = parameterTypes[i];
+
+                    // Can’t check type of null values, so we’ll assume it will work
+                    if (vParam == null) continue;
+
+                    assertNotNull(vParam);
+
+                    if (mParam.isPrimitive() && Primitives.isWrapperType(vParam))
+                        vParam = Primitives.unwrap(vParam);
+
+                    if (mParam != vParam && !mParam.isAssignableFrom(vParam)) {
+                        continue looper;
+                    }
+                }
+                return m;
+            }
+        }
+
+        return null;
+    }
+}
+
+Okay, so I'm trying to figure out if the given code has this performance issue called OptimizableToArrayCall. From what I understand, this issue is about how people use the toArray() method in Java, especially with collections like List. The problem arises when someone calls toArray() with a specific array size, like new Foo[foos.size()]. The advice is to instead use new Foo[0] because it allows the JVM to optimize memory allocation and copying.  Looking at the code provided, I need to check if there are any instances where toArray() is called with a non-zero array size. The code is from a class called ReflectionUtils, and it's part of an Android project. Let me go through the code step by step.  First, I see that the class has a private constructor, so it's a utility class. There's a method called invokeMethod that takes an object, a method name, and an array of arguments. Inside this method, there's a call to unboxList(argv), which seems to process the arguments, possibly unboxing them if they're of a certain type.  Then, there's another invokeMethod that takes a List of arguments. This method converts the List to an array using argv.toArray(new Object[argv.size()]). Wait, that's using argv.size() as the array size. According to the performance issue, this is exactly the kind of thing that should be replaced with new Object[0]. So that's a red flag.  Let me check if there are other places where toArray() is called. Scrolling through the code, I don't see any other toArray() calls except this one. So the issue exists in this specific line where argv is converted to an array with the size of argv.  I should also consider if there are any other instances in the code where toArray() might be used with a non-zero size, but from what I can see, this is the only place. Therefore, the performance issue does exist in this code.   The code contains the performance issue OptimizableToArrayCall because it uses `toArray(new Object[argv.size()])`, which should be replaced with `toArray(new Object[0])` for better JVM optimization.  **Answer:** Exists

@@ -1,0 +1,142 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package at.flausch_productions.amsprung;
+
+import android.os.AsyncTask;
+import android.os.Bundle;
+import android.support.design.widget.FloatingActionButton;
+import android.support.design.widget.Snackbar;
+import android.support.v7.app.AppCompatActivity;
+import android.support.v7.widget.LinearLayoutManager;
+import android.support.v7.widget.RecyclerView;
+import android.support.v7.widget.Toolbar;
+import android.view.View;
+import android.webkit.WebView;
+import android.widget.TextView;
+
+import com.google.gson.Gson;
+import com.koushikdutta.async.future.FutureCallback;
+import com.koushikdutta.ion.Ion;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.StairModel;
+import at.flausch_productions.amsprung.persistance.StopModel;
+import at.flausch_productions.amsprung.persistance.StopsHelper;
+import at.flausch_productions.amsprung.wienerlinienapi.MonitorInfoAsyncTask;
+import timber.log.Timber;
+
+public class StopActivity extends AppCompatActivity {
+
+    public static final String EXTRA_STOP = "extra_stop";
+    private StopModel stop;
+    private StopsHelper.Cache cache;
+
+    private RecyclerView recycler;
+    private LinearLayoutManager layoutManager;
+    private DeparturesAdapter adapter;
+
+    private WebView webView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_stop);
+        Toolbar toolbar = (Toolbar) findViewById(R.id.toolbar);
+        setSupportActionBar(toolbar);
+
+        FloatingActionButton fab = (FloatingActionButton) findViewById(R.id.fab);
+        fab.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Snackbar.make(view, "Replace with your own action", Snackbar.LENGTH_LONG)
+                        .setAction("Action", null).show();
+            }
+        });
+
+        stop = new Gson().fromJson(getIntent().getStringExtra(EXTRA_STOP), StopModel.class);
+
+        /*
+        webView = (WebView) findViewById(R.id.webview);
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.loadUrl(String.format("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=17/%.6f/%.6f", stop.getLat(), stop.getLng(), stop.getLat(), stop.getLng()));
+        */
+
+        recycler = (RecyclerView) findViewById(R.id.recycler);
+        layoutManager = new LinearLayoutManager(this);
+        recycler.setLayoutManager(layoutManager);
+
+        new AsyncTask<Void,Void,Void>() {
+            @Override
+            protected Void doInBackground(Void... params) {
+
+                cache = new StopsHelper.Cache(StopActivity.this);
+                final List<StairModel> stairs = StopsHelper.findStairsForStop(cache, stop);
+
+                final List<MonitorInfoAsyncTask.MonitorInfo> monitorInfos = Collections.synchronizedList(new ArrayList<MonitorInfoAsyncTask.MonitorInfo>());
+
+                if(stairs != null) {
+                    for (StairModel stairModel : stairs) {
+                        if (stairModel.getRbl() != 0) {
+                            String url = "http://www.wienerlinien.at/ogd_realtime/monitor?rbl="
+                                    + stairModel.getRbl()
+                                    + "&activateTrafficInfo=stoerungkurz&activateTrafficInfo=stoerunglang&activateTrafficInfo=aufzugsinfo&sender=dKC5HXuVrj";
+                            Ion.with(StopActivity.this).load(url).as(MonitorInfoAsyncTask.MonitorInfo.class).setCallback(new FutureCallback<MonitorInfoAsyncTask.MonitorInfo>() {
+                                @Override
+                                public void onCompleted(Exception e, MonitorInfoAsyncTask.MonitorInfo result) {
+                                    if (e != null) {
+                                        Timber.d(e, "could not get monitor info from server");
+                                        monitorInfos.add(new MonitorInfoAsyncTask.MonitorInfo());
+                                    } else {
+                                        monitorInfos.add(result);
+                                        Timber.d(new Gson().toJson(result));
+                                    }
+
+                                    if (adapter == null) {
+                                        adapter = new DeparturesAdapter(monitorInfos);
+                                        recycler.setAdapter(adapter);
+                                    } else {
+                                        adapter = new DeparturesAdapter(monitorInfos);
+                                        recycler.swapAdapter(adapter, true);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+
+                return null;
+            }
+        }.execute();
+
+        setTitle(stop.getName());
+        ((TextView)findViewById(R.id.stopCommune)).setText(stop.getCommuneName());
+    }
+
+}
+
+Alright, I'm trying to figure out if the provided Android code has the performance issue called "AvoidInstantiatingObjectsInLoops." From what I understand, this issue occurs when new objects are created inside loops, which can be inefficient because it can lead to unnecessary memory allocations and garbage collection overhead. The example given was with SimpleDateFormat being created inside a loop, which is better moved outside to be reused.  Looking at the code, I see an AsyncTask that's doing some background work. Inside the doInBackground method, there's a loop over a list of StairModel objects. For each stairModel, if a certain condition is met (rbl != 0), it constructs a URL and then uses Ion to load that URL asynchronously, parsing the response into a MonitorInfo object.  I notice that inside the loop, for each iteration, a new FutureCallback is created. The FutureCallback is an anonymous inner class, and each time the loop runs, a new instance is created. This could be a problem because if the loop runs many times, it's creating many FutureCallback objects, which might be avoidable.  Wait, but in the example, the issue was with moving the object creation outside the loop. In this case, the FutureCallback is necessary for each async call, so maybe it's unavoidable. However, perhaps there's another object being created inside the loop that could be moved outside.  Looking closer, I also see that inside the onCompleted method of the FutureCallback, a new Gson instance is created each time to log the result. That's another object being created inside the loop, which could be moved outside to be reused.  So, in this code, there are two places where objects are being created inside the loop: the FutureCallback and the Gson instance. Both of these could potentially be moved outside the loop to improve performance.  But wait, the FutureCallback is tied to each async request, so maybe it's necessary to create a new one each time. However, the Gson instance doesn't need to be created inside the loop. It can be created once before the loop starts and then reused each time.  Therefore, the code does have instances where objects are being created inside loops, specifically the Gson object inside the onCompleted method. This could be optimized by moving the Gson creation outside the loop.  So, the performance issue "AvoidInstantiatingObjectsInLoops" does exist in this code because new objects (like Gson) are being instantiated within the loop, which could be avoided by reusing instances created outside the loop.   The code does contain instances where objects are created within loops, such as the Gson object inside the onCompleted method. To optimize performance, these objects should be instantiated outside the loop and reused.   Answer: Exists

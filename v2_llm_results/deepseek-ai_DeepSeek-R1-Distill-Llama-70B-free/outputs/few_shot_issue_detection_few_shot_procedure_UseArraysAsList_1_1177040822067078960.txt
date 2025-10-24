@@ -1,0 +1,188 @@
+
+    Given the following performance issue:
+    UseArraysAsList
+    The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class Test {
+    public void foo(Integer[] ints) {
+        List<Integer> l = new ArrayList<>(100);
+        for (int i = 0; i < ints.length; i++) {
+            l.add(ints[i]);
+        }
+    }
+}
+
+
+
+
+Expected fix:
+
+
+
+public class Test {
+    public void foo(Integer[] ints) {
+        // could just use Arrays.asList(ints)
+        List<Integer> l = Arrays.asList(ints):
+    }
+}
+
+    And the following code to be analyzed:
+    
+    package com.gianlu.aria2app.api.aria2;
+
+import android.webkit.MimeTypeMap;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Objects;
+
+import okhttp3.HttpUrl;
+
+public class AriaFile {
+    public final long completedLength;
+    public final long length;
+    public final String path;
+    public final Integer index;
+    public final Uris uris;
+    public boolean selected;
+    private String mime;
+    private String name;
+
+    public AriaFile(JSONObject obj) throws JSONException {
+        index = obj.getInt("index");
+        path = obj.getString("path");
+        length = obj.getLong("length");
+        completedLength = obj.getLong("completedLength");
+        selected = obj.getBoolean("selected");
+
+
+        if (obj.has("uris")) {
+            uris = new Uris(obj.getJSONArray("uris"));
+        } else {
+            uris = Uris.empty();
+        }
+    }
+
+    public static Integer[] allIndexes(Collection<AriaFile> files) {
+        Integer[] indexes = new Integer[files.size()];
+        Iterator<AriaFile> iterator = files.iterator();
+        for (int i = 0; i < files.size(); i++) indexes[i] = iterator.next().index;
+        return indexes;
+    }
+
+    @NonNull
+    public String getName() {
+        if (name == null) {
+            int last = path.lastIndexOf(AriaDirectory.SEPARATOR);
+            name = path.substring(last + 1);
+        }
+
+        return name;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (o == null || getClass() != o.getClass()) return false;
+        AriaFile ariaFile = (AriaFile) o;
+        return index.equals(ariaFile.index) && path.equals(ariaFile.path);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(path, index);
+    }
+
+    public float getProgress() {
+        return ((float) completedLength / (float) length) * 100;
+    }
+
+    @NonNull
+    public String getRelativePath(@NonNull OptionsMap global) {
+        OptionsMap.OptionValue dir = global.get("dir");
+        String dirStr = dir == null ? null : dir.string();
+        if (dirStr == null) dirStr = "";
+        return path.substring(dirStr.length() + 1);
+    }
+
+    public boolean completed() {
+        return completedLength == length;
+    }
+
+    @Nullable
+    public String getMimeType() {
+        if (mime == null) {
+            int dot = path.lastIndexOf('.');
+            if (dot >= 0)
+                mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(path.substring(dot + 1));
+        }
+
+        return mime;
+    }
+
+    @NonNull
+    public HttpUrl getDownloadUrl(@NonNull OptionsMap global, @NonNull HttpUrl base) {
+        HttpUrl.Builder builder = base.newBuilder();
+        builder.addPathSegments(getRelativePath(global));
+        return builder.build();
+    }
+
+    public enum Status {
+        USED,
+        WAITING;
+
+        public static Status parse(@Nullable String val) {
+            if (val != null && "used".equals(val.toLowerCase())) return Status.USED;
+            else return Status.WAITING;
+        }
+    }
+
+    public static class Uris {
+        private final String[] uris;
+        private final Status[] statuses;
+
+        private Uris() {
+            uris = new String[0];
+            statuses = new Status[0];
+        }
+
+        private Uris(JSONArray array) throws JSONException {
+            uris = new String[array.length()];
+            statuses = new Status[array.length()];
+
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject uri = array.getJSONObject(i);
+                uris[i] = uri.getString("uri");
+                statuses[i] = Status.parse(uri.getString("status"));
+            }
+        }
+
+        @NonNull
+        private static Uris empty() {
+            return new Uris();
+        }
+
+        @NonNull
+        public List<String> findByStatus(Status match) {
+            List<String> list = new ArrayList<>(uris.length);
+            for (int i = 0; i < statuses.length; i++)
+                if (statuses[i] == match) list.add(uris[i]);
+            return list;
+        }
+    }
+}
+
+    
+    Analyze the code above and evaluate if the UseArraysAsList issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the UseArraysAsList issue exists in the provided code. Let me start by understanding what the issue is about. From the example given, it seems that using a loop to copy elements from an array to a list is less efficient than using Arrays.asList(). The Arrays.asList() method is faster because it doesn't require explicit looping.  Now, looking at the code provided, I need to check if there are any instances where an array is being copied into a list using a loop instead of Arrays.asList().   First, I'll go through the code step by step. The class AriaFile has several methods. The constructor initializes various fields, including parsing a JSONObject for uris. The Uris class within AriaFile has a constructor that takes a JSONArray and populates two arrays: uris and statuses. It loops through each element of the JSONArray, extracts the "uri" and "status", and adds them to the respective arrays.   Then, there's a method called findByStatus in the Uris class. This method creates a new ArrayList with the size of uris.length. It then loops through each status, checks if it matches the target status, and if so, adds the corresponding uri to the list.   Wait a minute, in findByStatus, the code is manually looping through the statuses and uris arrays, checking each element, and adding the uri to the list if the status matches. This is similar to the example where a loop is used to populate a list from an array.   In the example, the fix was to replace the loop with Arrays.asList(). So, in this case, could we use a more efficient method? Let me think. The current approach in findByStatus is creating a new list and adding elements that meet a condition. Using a loop is necessary here because we're filtering based on a condition, not just converting the entire array to a list.   If the task was simply to convert an array to a list without any conditions, then using Arrays.asList() would be more efficient. However, in this case, since we're selectively adding elements based on their status, a loop is required. Therefore, the UseArraysAsList issue doesn't apply here because the scenario isn't just a straightforward array-to-list conversion.  I should also check other parts of the code for any array-to-list conversions. The allIndexes method in AriaFile creates an Integer array and then uses an iterator to populate it. This could potentially be replaced with a loop that uses the list's size, but in this case, it's using an iterator, which is efficient. There's no manual looping over an array to add elements to a list elsewhere in the code.  So, after reviewing the code, I don't see any instances where an array is being copied into a list using a manual loop without a condition. The only loop that adds elements to a list is in findByStatus, which is necessary for filtering. Therefore, the UseArraysAsList issue does not exist in this code.   Does not exist.

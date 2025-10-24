@@ -1,0 +1,97 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.foobnix.android.utils;
+
+import android.graphics.Bitmap;
+import android.view.View;
+import android.widget.ImageView;
+
+import androidx.annotation.Nullable;
+
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.Priority;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.SimpleTarget;
+import com.bumptech.glide.request.target.Target;
+
+import org.ebookdroid.LibreraApp;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+public class Safe {
+
+    public static final String TXT_SAFE_RUN = "file://SAFE_RUN-";
+    public static List<Target> targets = new ArrayList<>();
+    public static List<ImageView> targets2 = new ArrayList<>();
+    static Random r = new Random();
+    static int counter;
+
+    public static void run(final Runnable action) {
+        clearAll(null);
+
+
+        Glide.with(LibreraApp.context)
+                .asBitmap().load(TXT_SAFE_RUN)
+                .skipMemoryCache(true)
+                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .priority(Priority.HIGH)
+                .listener(new RequestListener<Bitmap>() {
+                    @Override
+                    public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Bitmap> target, boolean isFirstResource) {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean onResourceReady(Bitmap resource, Object model, Target<Bitmap> target, DataSource dataSource, boolean isFirstResource) {
+                        clearAll(target);
+                        if (action != null) {
+                            action.run();
+                        }
+                        return false;
+                    }
+                }).submit();
+
+
+    }
+
+    public static void clearAll() {
+        clearAll(null);
+    }
+    public static void clearAll(Target exlude) {
+
+        for (Target t : targets) {
+            if (exlude != null && exlude.equals(t)) {
+                continue;
+            }
+            Glide.with(LibreraApp.context).clear(t);
+        }
+        for (View v : targets2) {
+            Glide.with(LibreraApp.context).clear(v);
+        }
+
+    }
+
+    public static SimpleTarget<Bitmap> target(SimpleTarget<Bitmap> add) {
+        targets.add(add);
+        return add;
+    }
+
+    public static ImageView targetView(ImageView view) {
+        targets2.add(view);
+        return view;
+    }
+
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **Memory Leaks:** The static lists `targets` and `targets2` hold references to `Target` objects and `ImageView` objects, respectively. Since these lists are static and items are only added (`target`, `targetView`) but never removed, they will grow indefinitely. Holding static references to UI elements like `ImageView` (which are tied to the lifecycle of an Activity or Fragment) prevents them from being garbage collected when the Activity/Fragment is destroyed, leading to severe memory leaks. `Target` objects might also hold resources or context references that can leak memory if not properly managed.
+2.  **Indefinite List Growth:** The static lists `targets` and `targets2` only increase in size. The `clearAll` method iterates over these lists, which will become increasingly slow as the lists grow. More importantly, the persistent references cause the memory leak issue mentioned above.
+3.  **Inefficient Control Flow:** Using Glide's image loading mechanism with a dummy URL (`TXT_SAFE_RUN`) just to trigger a callback (`onResourceReady`) for executing a `Runnable` is an unconventional and inefficient use of Glide. It starts a full loading process (even if skipped from cache) just to manage asynchronous task execution. Standard Java or Android mechanisms (like `Handler`, `AsyncTask`, Executors, Coroutines, etc.) would be more appropriate and efficient for this purpose.
+4.  **Overly Aggressive Clearing:** The `run` method calls `clearAll(null)` at the beginning, potentially cancelling legitimate, ongoing Glide requests for views or targets added to the static lists by other parts of the application before the dummy request even starts. It also calls `clearAll(target)` in `onResourceReady`, clearing all *other* targets/views in the lists, which might cancel active requests unexpectedly elsewhere.

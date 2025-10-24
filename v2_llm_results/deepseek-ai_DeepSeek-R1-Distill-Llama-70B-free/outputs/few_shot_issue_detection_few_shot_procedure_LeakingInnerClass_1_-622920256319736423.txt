@@ -1,0 +1,165 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.innodroid.mongobrowser;
+
+
+import android.app.Activity;
+import android.database.Cursor;
+import android.os.Bundle;
+import android.support.v4.app.ListFragment;
+import android.support.v4.app.LoaderManager.LoaderCallbacks;
+import android.support.v4.content.CursorLoader;
+import android.support.v4.content.Loader;
+import android.view.View;
+import android.widget.ListView;
+
+import com.innodroid.mongobrowser.data.MongoBrowserProvider;
+import com.innodroid.mongobrowser.data.MongoConnectionAdapter;
+
+public class MongoConnectionListFragment extends ListFragment implements LoaderCallbacks<Cursor> {
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private MongoConnectionAdapter mAdapter;
+    private Callbacks mCallbacks = null;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+
+    public interface Callbacks {
+        public void onItemSelected(long id);
+    }
+
+    public MongoConnectionListFragment() {
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		mAdapter = new MongoConnectionAdapter(getActivity(), null, true);
+		setListAdapter(mAdapter);
+
+		getLoaderManager().initLoader(0, null, this);
+    }
+
+    @Override
+    public void onViewCreated(View view, Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        if (savedInstanceState != null && savedInstanceState.containsKey(STATE_ACTIVATED_POSITION)) {
+            setActivatedPosition(savedInstanceState.getInt(STATE_ACTIVATED_POSITION));
+        }
+    }
+
+    @Override
+    public void onAttach(Activity activity) {
+        super.onAttach(activity);
+        if (!(activity instanceof Callbacks)) {
+            throw new IllegalStateException("Activity must implement fragment's callbacks.");
+        }
+
+        mCallbacks = (Callbacks) activity;
+    }
+
+    @Override
+    public void onDetach() {
+        super.onDetach();
+        mCallbacks = null;
+    }
+
+    @Override
+    public void onListItemClick(ListView listView, View view, int position, long id) {
+        super.onListItemClick(listView, view, position, id);
+        
+        if (mCallbacks != null)
+        	mCallbacks.onItemSelected(mAdapter.getItemId(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+
+    public void setActivateOnItemClick(boolean activateOnItemClick) {
+        getListView().setChoiceMode(activateOnItemClick
+                ? ListView.CHOICE_MODE_SINGLE
+                : ListView.CHOICE_MODE_NONE);
+    }
+
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            getListView().setItemChecked(mActivatedPosition, false);
+        } else {
+            getListView().setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+    
+	public Loader<Cursor> onCreateLoader(int id, Bundle params) {
+	    return new CursorLoader(getActivity(), MongoBrowserProvider.CONNECTION_URI, null, null, null, MongoBrowserProvider.NAME_CONNECTION_NAME);
+	}
+
+	public void onLoadFinished(Loader<Cursor> loader, Cursor cursor) {
+		mAdapter.swapCursor(cursor);
+	}
+
+	public void onLoaderReset(Loader<Cursor> loader) {
+		mAdapter.swapCursor(null);
+	}
+}
+
+Okay, so I'm trying to figure out if the given Java code has a performance issue called "LeakingInnerClass." From what I remember, this issue happens when non-static inner classes hold a reference to their outer class, which can cause memory leaks, especially in Android.   Looking at the code, I see that `MongoConnectionListFragment` is a `ListFragment` that implements `LoaderCallbacks<Cursor>`. Inside this fragment, there's an anonymous class for `LoaderCallbacks`. Wait, no, actually, the fragment itself implements `LoaderCallbacks`, so it's not an anonymous class.   The fragment has a method `onCreateLoader`, `onLoadFinished`, and `onLoaderReset`. These are part of the `LoaderCallbacks` interface. Now, the `onCreateLoader` method uses `getActivity()` to create a `CursorLoader`. I think `getActivity()` returns the Activity the fragment is attached to.   Since `MongoConnectionListFragment` is a non-static inner class (it's not declared as static), it holds a reference to its enclosing class, which in this case is probably the Activity. But wait, in the code provided, `MongoConnectionListFragment` is a top-level class in the package `com.innodroid.mongobrowser`, so it's not an inner class at all. It's a standalone class.   Wait, no, looking again, the class is `MongoConnectionListFragment` and it's not nested inside another class. So it's a top-level class, not an inner class. Therefore, it doesn't hold a reference to any outer class.   But the `LoaderCallbacks` methods are part of the fragment. The `onCreateLoader` method uses `getActivity()`, which is fine because the fragment is attached to the Activity. However, if the fragment were an inner class, especially a non-static one, it would hold a reference to the Activity, potentially causing a leak.   In the given code, since `MongoConnectionListFragment` is a top-level class, it doesn't have an implicit reference to an outer class. So the issue of a leaking inner class doesn't apply here.   Wait, but the `LoaderCallbacks` are implemented by the fragment. If the fragment is a non-static inner class, then it would hold a reference to the outer Activity, which could cause a leak. But in this case, the fragment is a top-level class, so it's not an inner class.   Therefore, the performance issue "LeakingInnerClass" does not exist in this code because the fragment is a top-level class and not a non-static inner class holding a reference to an outer Activity.   The performance issue "LeakingInnerClass" does not exist in the provided code because `MongoConnectionListFragment` is a top-level class and not a non-static inner class. It does not hold an implicit reference to an outer class, thus avoiding the memory leak issue associated with leaking inner classes.  Answer: Does not exist

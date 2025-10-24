@@ -1,0 +1,282 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.confinement.diconfinement;
+
+import android.content.Context;
+import android.os.Build;
+import android.text.SpannableString;
+
+import androidx.annotation.RequiresApi;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.text.Collator;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.TreeSet;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+
+class FileUtils  {
+
+    //Those words are the first of each words files. Used to know in which words file user query must be seeked.
+
+    static final String wordAttribute = "val";
+    static final Integer suggestionsMinLength = 3;
+    private static LinkedHashMap<String, Integer> wordDicoHashMap = new LinkedHashMap<String, Integer>();
+    private static String filename= "savedWords";
+
+
+    static Integer filetoSearch(String query){
+        final Collator instance = Collator.getInstance();
+        instance.setStrength(Collator.FULL_DECOMPOSITION);
+        List<String> wordDicoKeys = new ArrayList<String>(wordDicoHashMap.keySet());
+        //Reverse wordDicoKeys because it's simpler to compare user query browsing dictionary from the end to the beginning
+        Collections.reverse(wordDicoKeys);
+        if (query != null) {
+            for (String firstDef : wordDicoKeys) {
+                if (instance.compare(query, firstDef) > 0) {
+                    return wordDicoHashMap.get(firstDef);
+                }
+            }
+        }
+        return null;
+    }
+
+    static void writeToFile(File filePath, String wordToAdd) {
+        File file = new File(filePath, filename);
+        try {
+            FileWriter writer = new FileWriter(file, true);
+            writer.append(wordToAdd).append('\n');
+            writer.close();
+        } catch (IOException e) {
+            System.out.println("writeToFile : An error occurred adding word to dictionnary file.");
+            e.printStackTrace();
+        }
+
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static boolean needsSave(Context context, String wordToAdd) {
+        FileInputStream fis;
+        try {
+            fis = context.openFileInput(filename);
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+            return true;
+        }
+        InputStreamReader inputStreamReader =
+                new InputStreamReader(fis, StandardCharsets.UTF_8);
+        try (BufferedReader reader = new BufferedReader(inputStreamReader)) {
+            String line = reader.readLine();
+            while (line != null) {
+                if (line.equalsIgnoreCase(wordToAdd)) {
+                    return false;
+                }
+                line = reader.readLine();
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+        return true;
+    }
+
+    static TreeSet<String> populateDicoWords(InputStream is) {
+        TreeSet<String> wordsListSet = new TreeSet<>();
+        final BufferedReader reader = new BufferedReader(new InputStreamReader(is));
+        try {
+            while (reader.ready()) {
+                String currentLine = reader.readLine();
+                wordsListSet.add(currentLine);
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+        return wordsListSet;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static ArrayList<String> retrieveSuggestions(TreeSet<String> dictioSet, String wordToComplete) {
+        ArrayList<String> suggestions = new ArrayList<>();
+        if (wordToComplete != null && wordToComplete.length() >= suggestionsMinLength) {
+            dictioSet.subSet(wordToComplete, wordToComplete + Character.MAX_VALUE);
+            int size = 0;
+            for (String suggestion : dictioSet.subSet(wordToComplete, wordToComplete + Character.MAX_VALUE)) {
+                if (size == MainActivity.suggestionNumbers) {
+                    break;
+                }
+                suggestions.add(suggestion);
+                size++;
+            }
+        }
+        return suggestions;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static void removeFromFile(File filePath, String wordToRemove) {
+
+        File savedWordsFile = new File(filePath, filename);
+        String tempFileName = "tempfile";
+        File tempFile = new File(filePath, tempFileName);
+
+        try (BufferedReader reader = new BufferedReader(new FileReader(savedWordsFile));
+             BufferedWriter writer = new BufferedWriter(new FileWriter(tempFile))) {
+            String line;
+            while ((line = reader.readLine()) != null && wordToRemove != null) {
+                if (!line.trim().equalsIgnoreCase(wordToRemove.trim())) {
+                    writer.write(line);
+                    writer.newLine();
+                }
+            }
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+
+        if (!savedWordsFile.delete()) {
+            System.out.println("Unable to delete file");
+        }
+
+        if (!tempFile.renameTo(savedWordsFile)){
+            System.out.println("Unable to rename file");
+        }
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    static ArrayList<SpannableString> retrieveSavedWords(Context context) {
+        ArrayList<SpannableString> savedWordsList = new ArrayList<>();
+        ArrayList<String> savedWordsString = new ArrayList<>();
+
+        FileInputStream fis;
+        try {
+            fis = context.openFileInput(filename);
+        } catch (FileNotFoundException e) {
+            e.printStackTrace();
+            return savedWordsList;
+        }
+        if (fis == null) {
+            return savedWordsList;
+        }
+
+        InputStreamReader inputStreamReader =
+                new InputStreamReader(fis, StandardCharsets.UTF_8);
+        try (BufferedReader reader = new BufferedReader(inputStreamReader)) {
+            readSavedWordsList(savedWordsString, reader);
+            SortAndConvertToSpannableList(savedWordsList, savedWordsString);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+
+        return savedWordsList;
+    }
+
+    private static void readSavedWordsList(ArrayList<String> savedWordsString, BufferedReader reader) throws IOException {
+        String line = reader.readLine();
+        while (line != null && !line.isEmpty()) {
+            line = line.substring(0, 1).toUpperCase() + line.substring(1);
+            savedWordsString.add(line);
+            line = reader.readLine();
+        }
+    }
+
+    private static void SortAndConvertToSpannableList(ArrayList<SpannableString> savedWordsList, ArrayList<String> savedWordsString) {
+        if (savedWordsString.size() != 0) {
+            Collections.sort(savedWordsString);
+            for (String word : savedWordsString) {
+                savedWordsList.add(new SpannableString(word));
+            }
+        }
+    }
+
+    static void initializeDictionary(Context applicationContext) {
+        final String defPackage = "com.confinement.diconfinement";
+        final String dicoIdentifierPattern = "dico";
+        //Way to retrieve number of dictionary files in raw folder
+        int dictionNumbers=R.raw.class.getFields().length;
+
+        //length - 1 in loop because there is dico.txt file
+        for (int i=1; i<=dictionNumbers - 1; i++){
+            String dicoIdentifierString = dicoIdentifierPattern + i;
+
+            int dictionaryId = applicationContext.getResources().getIdentifier(dicoIdentifierString,"raw", defPackage);
+            InputStream is = applicationContext.getResources().openRawResource(dictionaryId);
+            DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+            DocumentBuilder db;
+            Document dictionaryXml = null;
+            try {
+                db = dbf.newDocumentBuilder();
+                dictionaryXml = db.parse(is);
+            } catch (Exception e) {
+                System.out.println(i);
+                e.printStackTrace();
+            }
+
+            final Element dictionnaryRacine = dictionaryXml.getDocumentElement();
+            final NodeList definitionsList = dictionnaryRacine.getChildNodes();
+            final int definitionsNumber = definitionsList.getLength();
+            retrieveFirstDef(definitionsList, definitionsNumber, dictionaryId);
+        }
+    }
+
+    private static void retrieveFirstDef(NodeList definitionsList, int definitionsNumber,int dictionaryId) {
+        for (int i=0; i<definitionsNumber; i++) {
+            if (definitionsList.item(i).getNodeType() == Node.ELEMENT_NODE) {
+                final Element definition = (Element) definitionsList.item(i);
+                String firstWord = definition.getAttribute(wordAttribute);
+                wordDicoHashMap.put(firstWord, dictionaryId);
+                break;
+            }
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+InefficientDataFormatAndParser, StaticFieldLeak, ExcessiveLoopCallsDetector

@@ -1,0 +1,181 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+    And the following code to be analyzed:
+    
+    package at.flausch_productions.amsprung;
+
+import android.os.AsyncTask;
+import android.os.Bundle;
+import android.os.Handler;
+import android.support.design.widget.FloatingActionButton;
+import android.support.design.widget.Snackbar;
+import android.support.v7.app.AppCompatActivity;
+import android.support.v7.widget.LinearLayoutManager;
+import android.support.v7.widget.RecyclerView;
+import android.support.v7.widget.Toolbar;
+import android.view.View;
+import android.webkit.WebView;
+import android.widget.TextView;
+
+import com.google.gson.Gson;
+
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.room.AppDatabase;
+import at.flausch_productions.amsprung.persistance.room.model.Stair;
+import at.flausch_productions.amsprung.persistance.room.model.Stop;
+import at.flausch_productions.amsprung.util.MinLog;
+import at.flausch_productions.amsprung.util.OkHttpClientProvider;
+import at.flausch_productions.amsprung.wienerlinienapi.MonitorInfosForStairsAsyncTask;
+import at.flausch_productions.amsprung.wienerlinienapi.MonitorInfoAsyncTask;
+
+public class OldStopActivity extends AppCompatActivity {
+
+    public static final String EXTRA_STOP_ID = "extra_stop_id";
+    //private StopModel stop;
+    //private StopsHelper.Cache cache;
+
+    private RecyclerView recycler;
+    private LinearLayoutManager layoutManager;
+    private DeparturesAdapter adapter;
+
+    private WebView webView;
+
+    private Handler mainHandler;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_stop_old);
+        Toolbar toolbar = (Toolbar) findViewById(R.id.toolbar);
+        setSupportActionBar(toolbar);
+
+        mainHandler = new Handler(getMainLooper());
+
+        FloatingActionButton fab = (FloatingActionButton) findViewById(R.id.fab);
+        fab.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                Snackbar.make(view, "Replace with your own action", Snackbar.LENGTH_LONG)
+                        .setAction("Action", null).show();
+            }
+        });
+
+        recycler = (RecyclerView) findViewById(R.id.recycler);
+        layoutManager = new LinearLayoutManager(this);
+        recycler.setLayoutManager(layoutManager);
+
+        MinLog.d("## a");
+        loadStop();
+
+        /*
+        webView = (WebView) findViewById(R.id.webview);
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.loadUrl(String.format("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=17/%.6f/%.6f", stop.getLat(), stop.getLng(), stop.getLat(), stop.getLng()));
+        */
+    }
+
+    private void loadStop() {
+        //stop = new Gson().fromJson(getIntent().getStringExtra(EXTRA_STOP), StopModel.class);
+        new AsyncTask<Void, Void, Stop>() {
+            @Override
+            protected Stop doInBackground(Void... voids) {
+                AppDatabase db = AppDatabase.via(OldStopActivity.this);
+                Stop stop = db.stopDao().byId(getIntent().getIntExtra(EXTRA_STOP_ID, -1));
+                return stop;
+            }
+
+            @Override
+            protected void onPostExecute(Stop stop) {
+                MinLog.d("## b");
+                loadStairs(stop);
+                MinLog.d("## c");
+                displayStop(stop);
+            }
+        }.execute();
+    }
+
+    private void loadStairs(Stop stop) {
+        //cache = new StopsHelper.Cache(OldStopActivity.this);
+        //final List<StairModel> stairs = StopsHelper.findStairsForStop(cache, stop);
+        new AsyncTask<Stop, Void, List<Stair>>() {
+
+            @Override
+            protected List<Stair> doInBackground(Stop... stops) {
+                Stop stop = stops[0];
+                AppDatabase db = AppDatabase.via(OldStopActivity.this);
+                return db.stairDao().getStairsForStopId(stop.getId());
+            }
+
+            @Override
+            protected void onPostExecute(List<Stair> stairs){
+                loadAndDisplayMonitorsForStairs(stairs);
+            }
+        }.execute(stop);
+    }
+
+    void loadAndDisplayMonitorsForStairs(List<Stair> stairs) {
+        new MonitorInfosForStairsAsyncTask(OkHttpClientProvider.get(OldStopActivity.this), new Gson()){
+            @Override
+            protected void onPostExecute(List<MonitorInfoAsyncTask.MonitorInfo> monitorInfos) {
+                super.onPostExecute(monitorInfos);
+
+                if (adapter == null) {
+                    adapter = new DeparturesAdapter(monitorInfos);
+                    recycler.setAdapter(adapter);
+                } else {
+                    adapter = new DeparturesAdapter(monitorInfos);
+                    recycler.swapAdapter(adapter, true);
+                }
+            }
+        }.execute(stairs);
+    }
+
+    void displayStop(final Stop stop) {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                MinLog.d("## f %s", stop.getName());
+                OldStopActivity.this.setTitle(stop.getName() + " mu mu mu");
+                //getActionBar().setTitle(stop.getName() + " mu mu mu");
+                getSupportActionBar().setTitle(stop.getName() + "mu nu mu");
+                MinLog.d("## g");
+                ((TextView)findViewById(R.id.stopCommune)).setText(stop.getCommuneName());
+            }
+        });
+    }
+
+
+}
+
+    
+    Analyze the code above and evaluate if the LeakingThread issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a "LeakingThread" issue as described. From what I understand, a LeakingThread occurs when an Activity starts a thread and doesn't properly stop it, leading to memory leaks because the thread remains in memory even after the Activity is destroyed.  First, I'll look at the code provided. The Activity in question is `OldStopActivity`, and it's using several `AsyncTask` instances. `AsyncTask` in Android is a helper class for managing threads, especially for performing background operations and updating the UI on the main thread afterward.  In the `onCreate` method, there's a call to `loadStop()`, which starts an `AsyncTask` to fetch a `Stop` object from the database. Once that task completes, it calls `loadStairs(stop)`, which in turn starts another `AsyncTask` to fetch stairs associated with the stop. Finally, `loadAndDisplayMonitorsForStairs` is called, which uses `MonitorInfosForStairsAsyncTask` to fetch monitor information asynchronously.  Now, the key point is whether these `AsyncTask` instances are properly managed. `AsyncTask` is designed to handle short-lived operations and automatically ties its lifecycle to the Activity if not properly managed. However, if the Activity is destroyed before the `AsyncTask` completes, it can lead to memory leaks because the `AsyncTask` might still hold a reference to the Activity.  Looking at the code, I don't see any explicit cancellation of the `AsyncTask` instances when the Activity is destroyed. There's no `onDestroy` method in the Activity that calls `cancel` on these tasks. Without proper cancellation, if the Activity is destroyed (e.g., the user navigates away or the app is closed), the `AsyncTask` might continue running in the background, holding references to the Activity and causing a memory leak.  Moreover, the `displayStop` method uses a `Handler` to post a `Runnable` on the main thread. While this is a good practice to update the UI, if the Activity is destroyed before this `Runnable` executes, it might attempt to update UI elements that no longer exist, potentially leading to issues.  Another thing to consider is that `AsyncTask` can sometimes be problematic if not used carefully. For example, if the `AsyncTask` instances are not declared as member variables of the Activity, they might not be easily accessible for cancellation in `onDestroy`.  In the example provided in the problem statement, the fix involves using a `HandlerThread` and properly stopping it in `onDestroy`. This ensures that any background operations are cleanly terminated when the Activity is destroyed, preventing memory leaks.  In summary, the code provided does not implement any mechanism to stop or cancel the `AsyncTask` instances when the Activity is destroyed. This could lead to memory leaks, as the `AsyncTask` might continue running and holding references to the Activity after it's no longer needed. Therefore, the LeakingThread issue likely exists in this code.   Exists

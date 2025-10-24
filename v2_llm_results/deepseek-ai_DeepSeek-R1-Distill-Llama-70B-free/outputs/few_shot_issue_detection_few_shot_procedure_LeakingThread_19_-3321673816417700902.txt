@@ -1,0 +1,140 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2019-2024 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.asynctasks;
+
+import android.os.AsyncTask;
+import android.widget.Toast;
+
+import org.slf4j.Logger;
+
+import androidx.annotation.NonNull;
+import ch.threema.app.R;
+import ch.threema.app.ThreemaApplication;
+import ch.threema.app.exceptions.EntryAlreadyExistsException;
+import ch.threema.app.exceptions.InvalidEntryException;
+import ch.threema.app.exceptions.PolicyViolationException;
+import ch.threema.app.services.ContactService;
+import ch.threema.app.utils.ConfigUtils;
+import ch.threema.base.utils.LoggingUtil;
+import ch.threema.domain.models.IdentityType;
+import ch.threema.domain.models.VerificationLevel;
+import ch.threema.storage.models.ContactModel;
+
+public class AddContactAsyncTask extends AsyncTask<Void, Void, Boolean> {
+    private static final Logger logger = LoggingUtil.getThreemaLogger("AddContactAsyncTask");
+
+    private final Runnable runOnCompletion;
+    private final String firstName, lastName, threemaId;
+    private final boolean markAsWorkVerified;
+
+    public AddContactAsyncTask(String firstname, String lastname, String identity, boolean markAsWorkVerified, Runnable runOnCompletion) {
+        this.firstName = firstname;
+        this.lastName = lastname;
+        this.threemaId = identity.toUpperCase();
+        this.runOnCompletion = runOnCompletion;
+        this.markAsWorkVerified = markAsWorkVerified;
+    }
+
+    @Override
+    protected Boolean doInBackground(Void... params) {
+        try {
+            return addContact(ThreemaApplication.requireServiceManager().getContactService());
+        } catch (Exception e) {
+            logger.error("Could not add contact", e);
+            return null;
+        }
+    }
+
+    @Override
+    protected void onPostExecute(Boolean added) {
+        if (added != null) {
+            if (added) {
+                Toast.makeText(ThreemaApplication.getAppContext(), R.string.creating_contact_successful, Toast.LENGTH_SHORT).show();
+            }
+
+            if (runOnCompletion != null) {
+                runOnCompletion.run();
+            }
+        } else {
+            Toast.makeText(ThreemaApplication.getAppContext(), R.string.add_contact_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private boolean addContact(@NonNull ContactService contactService) throws InvalidEntryException, PolicyViolationException, EntryAlreadyExistsException {
+        if (contactService.getByIdentity(this.threemaId) != null) {
+            logger.info("Contact already exists");
+            return false;
+        }
+
+        boolean force = (ConfigUtils.isOnPremBuild() || ConfigUtils.isWorkBuild()) && markAsWorkVerified;
+
+        ContactModel contactModel = contactService.createContactByIdentity(this.threemaId, force);
+
+        if (this.firstName != null && this.lastName != null) {
+            contactModel.setFirstName(this.firstName);
+            contactModel.setLastName(this.lastName);
+            contactService.save(contactModel);
+        }
+
+        if (contactModel.getIdentityType() == IdentityType.WORK || markAsWorkVerified) {
+            contactModel.setIsWork(true);
+
+            if(contactModel.verificationLevel != VerificationLevel.FULLY_VERIFIED) {
+                contactModel.verificationLevel = VerificationLevel.SERVER_VERIFIED;
+            }
+            contactService.save(contactModel);
+        }
+        return true;
+    }
+}
+
+Alright, so I'm trying to figure out if the provided code has a performance issue called "LeakingThread." From what I understand, a LeakingThread happens when an Activity starts a thread and doesn't properly stop it, causing the thread to remain in memory and waste resources. The example given uses an AsyncTask, which I know is a way to handle background operations in Android, but I'm not sure if it's related to the LeakingThread issue.  Looking at the code, the class `AddContactAsyncTask` extends `AsyncTask`. The `doInBackground` method is where the heavy lifting happens, and it calls `addContact`, which interacts with a service to add a contact. After the task is done, `onPostExecute` is called, which shows a Toast message based on whether the contact was added successfully.  I remember that `AsyncTask` uses a pool of threads under the hood, and each task runs on one of these threads. But I'm not sure if `AsyncTask` handles stopping the thread properly when the Activity is destroyed. In the example fix, they used a `HandlerThread` and called `quitSafely()` in `onDestroy()`. Does `AsyncTask` do something similar automatically?  I also recall that `AsyncTask` was deprecated in API level 30, and Google recommends using other concurrency utilities like Coroutines or ExecutorService. But that's more about best practices rather than a memory leak issue.  Wait, the problem description mentions that a thread started in an Activity without stopping it can leak. So, if the Activity is destroyed and the thread is still running, it might keep a reference to the Activity, causing a memory leak. Does `AsyncTask` prevent this? I think `AsyncTask` is designed to be used with Activities and handles cancellation when the Activity is destroyed, but I'm not entirely sure.  In the provided code, there's no explicit stopping or cancellation of the `AsyncTask` when the Activity is destroyed. If the Activity is finished but the `AsyncTask` is still running, it might hold a reference to the Activity, leading to a memory leak. So, maybe the issue exists here because the `AsyncTask` isn't being properly canceled or stopped when the Activity's `onDestroy` is called.  But I'm not certain. I think `AsyncTask` might handle some of this internally, but without seeing how the `AddContactAsyncTask` is started and managed in the Activity, it's hard to tell. If the Activity doesn't cancel the task in `onDestroy()`, then it could leak. So, based on the code provided, since there's no cancellation logic, the LeakingThread issue might exist.  I'm a bit confused because `AsyncTask` is supposed to manage its own threads, but without proper cancellation, it could still cause leaks. So, I think the answer is that the issue exists because the `AsyncTask` isn't being canceled when the Activity is destroyed, leading to a potential memory leak.   The performance issue "LeakingThread" exists in the provided code.   **Step-by-Step Explanation:**  1. **Understanding LeakingThread Issue:** A LeakingThread occurs when an Activity starts a thread that isn't properly stopped, leading to memory leaks as the thread remains in memory.  2. **Code Analysis:** The code uses `AsyncTask`, which handles background operations. However, the key concern is whether the `AsyncTask` is properly canceled when the Activity is destroyed.  3. **AsyncTask Management:** While `AsyncTask` uses a thread pool and manages threads internally, it doesn't automatically cancel tasks when the Activity is destroyed. Without explicit cancellation, a running `AsyncTask` can hold references to the Activity, causing a memory leak.  4. **Lack of Cancellation Logic:** The provided code doesn't show any cancellation of the `AsyncTask` in the Activity's `onDestroy()` method. This omission means that if the Activity is destroyed while the task is still running, the thread may not be properly stopped.  5. **Conclusion:** Since there's no mechanism to cancel the `AsyncTask` when the Activity is destroyed, the LeakingThread issue exists, potentially leading to memory leaks.  **Answer:** Exists

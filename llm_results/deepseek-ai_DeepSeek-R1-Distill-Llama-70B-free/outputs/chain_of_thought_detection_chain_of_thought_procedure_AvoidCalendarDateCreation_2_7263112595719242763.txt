@@ -1,0 +1,197 @@
+
+    Given the following performance issue:
+    java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creating a Calendar instance just to get current date
+private Date getTime() {
+    return Calendar.get
+    Instance().getTime(); // now
+}
+
+
+
+
+Example 2:
+// Inefficient: Creating a Calendar instance just to get current time
+private long getTime() {
+    return Calendar.getInstance().getTimeInMillis();
+}
+
+
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.github.yeriomin.smsscheduler;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+
+import java.util.ArrayList;
+import java.util.Calendar;
+
+public class DbHelper extends SQLiteOpenHelper {
+
+    private static DbHelper dbHelper;
+
+    private static final String DATABASE_NAME = "SmsScheduler.db";
+    private static final int DATABASE_VERSION = 1;
+
+    public static final String TABLE_SMS = "sms";
+
+    public static final String COLUMN_TIMESTAMP_CREATED = "datetimeCreated";
+    public static final String COLUMN_TIMESTAMP_SCHEDULED = "datetimeScheduled";
+    public static final String COLUMN_RECIPIENT_NUMBER = "recipientNumber";
+    public static final String COLUMN_RECIPIENT_NAME = "recipientName";
+    public static final String COLUMN_MESSAGE = "message";
+    public static final String COLUMN_STATUS = "status";
+    public static final String COLUMN_RESULT = "result";
+
+    public DbHelper(Context context) {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+    }
+
+    public DbHelper(Context context, SQLiteDatabase.CursorFactory factory) {
+        super(context, DATABASE_NAME, factory, DATABASE_VERSION);
+    }
+
+    static public DbHelper getDbHelper(Context context) {
+        if (null == dbHelper) {
+            dbHelper = new DbHelper(context);
+        }
+        return dbHelper;
+    }
+
+    static public void closeDbHelper() {
+        if (dbHelper != null) {
+            dbHelper.close();
+        }
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        String CREATE_SMS_TABLE = "CREATE TABLE " + TABLE_SMS +
+                "(" +
+                COLUMN_TIMESTAMP_CREATED + " BIGINTEGER PRIMARY KEY," +
+                COLUMN_TIMESTAMP_SCHEDULED + " BIGINTEGER," +
+                COLUMN_RECIPIENT_NUMBER + " TEXT," +
+                COLUMN_RECIPIENT_NAME + " TEXT," +
+                COLUMN_MESSAGE + " TEXT," +
+                COLUMN_STATUS + " TEXT," +
+                COLUMN_RESULT + " TEXT" +
+                ")";
+        db.execSQL(CREATE_SMS_TABLE);
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion != newVersion) {
+            db.execSQL("DROP TABLE IF EXISTS " + TABLE_SMS);
+            onCreate(db);
+        }
+    }
+
+    public void save(SmsModel sms) {
+        ContentValues values = new ContentValues();
+        values.put(COLUMN_TIMESTAMP_SCHEDULED, sms.getTimestampScheduled());
+        values.put(COLUMN_RECIPIENT_NAME, sms.getRecipientName());
+        values.put(COLUMN_RECIPIENT_NUMBER, sms.getRecipientNumber());
+        values.put(COLUMN_MESSAGE, sms.getMessage());
+        values.put(COLUMN_STATUS, sms.getStatus());
+        values.put(COLUMN_RESULT, sms.getResult());
+        if (sms.getTimestampCreated() > 0) {
+            String whereClause = COLUMN_TIMESTAMP_CREATED + "=?";
+            String[] whereArgs = new String[] {sms.getTimestampCreated().toString()};
+            dbHelper.getWritableDatabase().update(TABLE_SMS, values, whereClause, whereArgs);
+        } else {
+            long timestampCreated = Calendar.getInstance().getTimeInMillis();
+            sms.setTimestampCreated(timestampCreated);
+            values.put(COLUMN_TIMESTAMP_CREATED, timestampCreated);
+            dbHelper.getWritableDatabase().insert(TABLE_SMS, null, values);
+        }
+    }
+
+    public Cursor getCursor() {
+        String selection = "";
+        return getCursor(selection);
+    }
+
+    public Cursor getCursor(String status) {
+        String[] columns = new String[] { "*", COLUMN_TIMESTAMP_CREATED + " AS _id" };
+        String selection = "";
+        String[] selectionArgs = new String[]{};
+        if (null != status && status.length() > 0) {
+            selection = COLUMN_STATUS + "=?";
+            selectionArgs = new String[] {status};
+        }
+        String orderBy = COLUMN_TIMESTAMP_CREATED + " DESC";
+        return dbHelper.getReadableDatabase().query(TABLE_SMS, columns, selection, selectionArgs, null, null, orderBy);
+    }
+
+    public SmsModel get(long timestampCreated) {
+        Cursor cursor = dbHelper.getReadableDatabase().query(
+                false,
+                TABLE_SMS,
+                new String[]{"*", COLUMN_TIMESTAMP_CREATED + " AS _id"},
+                COLUMN_TIMESTAMP_CREATED + "=?",
+                new String[]{Long.toString(timestampCreated)},
+                null,
+                null,
+                null,
+                "1"
+        );
+        if (cursor != null) {
+            ArrayList<SmsModel> results = getObjects(cursor);
+            cursor.close();
+            if (results.size() > 0) {
+                return results.get(0);
+            }
+        }
+        return null;
+    }
+
+    public ArrayList<SmsModel> get(String status) {
+        Cursor cursor = getCursor(status);
+        if (cursor != null) {
+            ArrayList<SmsModel> results = getObjects(cursor);
+            cursor.close();
+            return results;
+        }
+        return null;
+    }
+
+    public void delete(Long timestampCreated) {
+        String selection = COLUMN_TIMESTAMP_CREATED + "=?";
+        String[] selectionArgs = new String[] {timestampCreated.toString()};
+        dbHelper.getReadableDatabase().delete(TABLE_SMS, selection, selectionArgs);
+    }
+
+    private ArrayList<SmsModel> getObjects(Cursor cursor) {
+        ArrayList<SmsModel> result = new ArrayList<>();
+        int indexTimestampCreated = cursor.getColumnIndex(COLUMN_TIMESTAMP_CREATED);
+        int indexTimestampScheduled = cursor.getColumnIndex(COLUMN_TIMESTAMP_SCHEDULED);
+        int indexRecipientNumber = cursor.getColumnIndex(COLUMN_RECIPIENT_NUMBER);
+        int indexRecipientName = cursor.getColumnIndex(COLUMN_RECIPIENT_NAME);
+        int indexMessage = cursor.getColumnIndex(COLUMN_MESSAGE);
+        int indexStatus = cursor.getColumnIndex(COLUMN_STATUS);
+        int indexResult = cursor.getColumnIndex(COLUMN_RESULT);
+        SmsModel object;
+        while (cursor.moveToNext()) {
+            object = new SmsModel();
+            object.setTimestampCreated(cursor.getLong(indexTimestampCreated));
+            object.setTimestampScheduled(cursor.getLong(indexTimestampScheduled));
+            object.setRecipientNumber(cursor.getString(indexRecipientNumber));
+            object.setRecipientName(cursor.getString(indexRecipientName));
+            object.setMessage(cursor.getString(indexMessage));
+            object.setStatus(cursor.getString(indexStatus));
+            object.setResult(cursor.getString(indexResult));
+            result.add(object);
+        }
+        return result;
+    }
+}
+
+Okay, so I'm trying to figure out if the provided Android code has a performance issue related to the use of java.util.Calendar. From what I understand, creating instances of Calendar can be expensive, especially if done frequently, because it's a heavyweight object. The examples given show that using Calendar just to get the current time is inefficient.  Looking at the code, I see that the DbHelper class is a SQLiteOpenHelper used for database operations. The main area where Calendar is used is in the save method. Specifically, when the timestampCreated is not set, the code creates a Calendar instance to get the current time in milliseconds.  I should check how often this part of the code is called. If the save method is called frequently, creating a Calendar each time could lead to performance issues. However, if it's not called too often, the impact might be minimal. But since it's part of a database operation which might be called multiple times, it's worth considering a more efficient approach.  I remember that in Java, using System.currentTimeMillis() is a lighter alternative to get the current time. It doesn't require creating any objects, so it's more efficient. Replacing Calendar.getInstance().getTimeInMillis() with System.currentTimeMillis() would likely resolve the performance issue without changing the functionality.  I should also look for other places where Calendar might be used, but in this code, it's only used once in the save method. So addressing that single instance should suffice.  In conclusion, the code does have the performance issue because it unnecessarily creates a Calendar instance just to get the current time. Replacing it with a more efficient method would improve performance.   The code does have the performance issue because it uses `java.util.Calendar` to get the current time, which is inefficient. Instead, it should use `System.currentTimeMillis()`.  **Step-by-Step Explanation:**  1. **Identify the Issue:** The code uses `Calendar.getInstance().getTimeInMillis()` to get the current timestamp, which is inefficient because creating a `Calendar` instance is resource-intensive.  2. **Assess the Impact:** Since this code is part of a database save operation, which could be called frequently, the repeated creation of `Calendar` instances can lead to performance degradation.  3. **Propose a Solution:** Replace `Calendar.getInstance().getTimeInMillis()` with `System.currentTimeMillis()`, which is a lightweight method that provides the same functionality without object creation.  4. **Implement the Fix:** Modify the save method to use `System.currentTimeMillis()` to obtain the current time efficiently.  **Fixed Code:**  ```java public void save(SmsModel sms) {     ContentValues values = new ContentValues();     values.put(COLUMN_TIMESTAMP_SCHEDULED, sms.getTimestampScheduled());     values.put(COLUMN_RECIPIENT_NAME, sms.getRecipientName());     values.put(COLUMN_RECIPIENT_NUMBER, sms.getRecipientNumber());     values.put(COLUMN_MESSAGE, sms.getMessage());     values.put(COLUMN_STATUS, sms.getStatus());     values.put(COLUMN_RESULT, sms.getResult());     if (sms.getTimestampCreated() > 0) {         String whereClause = COLUMN_TIMESTAMP_CREATED + "=?";         String[] whereArgs = new String[] {sms.getTimestampCreated().toString()};         dbHelper.getWritableDatabase().update(TABLE_SMS, values, whereClause, whereArgs);     } else {         long timestampCreated = System.currentTimeMillis();         sms.setTimestampCreated(timestampCreated);         values.put(COLUMN_TIMESTAMP_CREATED, timestampCreated);         dbHelper.getWritableDatabase().insert(TABLE_SMS, null, values);     } } ```  **Answer:** Exists

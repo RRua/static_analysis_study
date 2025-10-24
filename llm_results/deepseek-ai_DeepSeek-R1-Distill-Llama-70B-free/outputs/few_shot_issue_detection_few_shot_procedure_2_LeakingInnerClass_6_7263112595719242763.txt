@@ -1,0 +1,167 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package at.flausch_productions.amsprung;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.support.annotation.NonNull;
+import android.support.v7.widget.RecyclerView;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+
+import at.flausch_productions.amsprung.persistance.room.AppDatabase;
+import at.flausch_productions.amsprung.persistance.room.model.Stop;
+import at.flausch_productions.amsprung.wienerlinienapi.LineBadgeHelper;
+
+class SearchResultsAdapter extends RecyclerView.Adapter<SearchResultsAdapter.ViewHolder> {
+
+    private final AppDatabase db;
+    private volatile List<Stop> stops;
+    private final SearchResultClickListener listener;
+
+    public SearchResultsAdapter(Context applicationContext, SearchResultClickListener listener) {
+        db = AppDatabase.via(applicationContext);
+        stops = Arrays.asList();
+        this.listener = listener;
+    }
+
+    public void updateQuery(final String query) {
+        new AsyncTask<Void, Void, Void>() {
+            @Override
+            protected Void doInBackground(Void... voids) {
+
+                if (query == null) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                        return null;
+                    }
+                }
+
+                if (query.length() >= 3) {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = db.stopDao().findByName("%" + query + "%");
+                    }
+                } else {
+                    synchronized (SearchResultsAdapter.this) {
+                        stops = Arrays.asList();
+                    }
+                }
+                return null;
+            }
+
+            @Override
+            protected void onPostExecute(Void aVoid) {
+                notifyDataSetChanged();
+                super.onPostExecute(aVoid);
+            }
+        }.execute();
+    }
+
+    @NonNull
+    @Override
+    public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        View view = LayoutInflater.from(parent.getContext())
+                .inflate(R.layout.item_stop, parent, false);
+        return new ViewHolder(view);
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
+        synchronized (SearchResultsAdapter.this) {
+            if (position < stops.size()) {
+                Stop stop = stops.get(position);
+
+                holder.stopName.setText(stop.getName());
+                holder.communeName.setText(stop.getCommuneName());
+                LineBadgeHelper.lineBadgesForStop(stop.getId(), holder.lines);
+
+                final int stopId = stop.getId();
+                holder.clicky.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onClicked(stopId);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    @Override
+    public int getItemCount() {
+        synchronized (SearchResultsAdapter.this) {
+            return stops.size();
+        }
+    }
+
+    public static class ViewHolder extends RecyclerView.ViewHolder {
+
+        View clicky;
+        TextView stopName;
+        TextView communeName;
+        TextView distance;
+        LinearLayout lines;
+
+        public ViewHolder(View itemView) {
+            super(itemView);
+            clicky = itemView.findViewById(R.id.item);
+            stopName = (TextView) itemView.findViewById(R.id.stopName);
+            communeName = (TextView) itemView.findViewById(R.id.stopCommune);
+            distance = (TextView) itemView.findViewById(R.id.distance);
+            lines = (LinearLayout) itemView.findViewById(R.id.lines);
+        }
+    }
+
+    interface SearchResultClickListener {
+        void onClicked(int stopId);
+    }
+}
+
+Okay, so I'm trying to figure out if the given Java code has a performance issue related to leaking inner classes. From what I remember, in Java, non-static inner classes hold a reference to their outer class. This can be a problem in Android because it can cause memory leaks. The examples provided showed how non-static inner classes like AsyncTask and Handler can hold onto the Activity, preventing it from being garbage collected.  Looking at the code in question, it's a RecyclerView adapter called SearchResultsAdapter. The adapter has an AsyncTask defined inside it. The AsyncTask is an inner class, and it's not declared as static. So, I'm thinking that this could be a problem because the AsyncTask might hold a reference to the outer SearchResultsAdapter, which in turn might be holding onto the Activity it's associated with.  Wait, but the AsyncTask is inside the adapter, not directly inside an Activity. So, does the adapter hold a reference to an Activity? The constructor of the adapter takes a Context, which is the applicationContext. That's different from the Activity context. So maybe the adapter itself isn't holding onto an Activity, but the AsyncTask inside it is holding onto the adapter.  But the issue is more about the inner class holding a reference to something that could cause a memory leak. In this case, the AsyncTask is a non-static inner class of the adapter. So, each instance of the AsyncTask will hold a reference to the SearchResultsAdapter instance. If the adapter is not properly managed, this could lead to memory leaks, especially if the AsyncTask is long-running.  Also, the AsyncTask is using synchronized blocks on the SearchResultsAdapter instance. That might not directly cause a leak, but it's something to note. The key point is whether the inner class is non-static and if it's holding onto something that should be garbage collected.  In the examples given, the problem was that the inner classes were holding onto the Activity. Here, the inner class is holding onto the adapter. If the adapter is tied to an Activity's lifecycle, then this could cause the Activity to leak. But in this code, the adapter is using the application context, not the Activity context, so maybe it's not as problematic.  However, the adapter is passed a SearchResultClickListener, which might be the Activity itself. If the listener is an Activity and the adapter holds a reference to it, that could cause a leak. But in the code, the listener is an interface, so it depends on how it's implemented. If the Activity implements this interface and the adapter holds a strong reference to it, that could be an issue.  But focusing back on the inner class: the AsyncTask is a non-static inner class, so it holds a reference to the adapter. If the adapter is not properly released, this could cause a memory leak. To fix this, the AsyncTask should be a static inner class, and it should have a weak reference to the adapter to avoid retaining it unnecessarily.  So, in conclusion, the code does have a potential performance issue because the non-static inner class (AsyncTask) holds a reference to the outer class (SearchResultsAdapter), which could lead to a memory leak if not managed properly.   The code contains a potential performance issue related to a leaking inner class. The `AsyncTask` is defined as a non-static inner class within `SearchResultsAdapter`, which means it holds a reference to the outer class. This can lead to memory leaks if the outer class is not properly managed, especially if it is tied to an Activity's lifecycle. To mitigate this, the `AsyncTask` should be declared as a static inner class with a weak reference to the adapter.  Answer: Exists

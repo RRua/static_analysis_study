@@ -1,0 +1,399 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.lun.chin.aicamera;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ImageReader;
+import android.util.Size;
+import android.widget.Toast;
+
+import com.lun.chin.aicamera.env.ImageUtils;
+import com.lun.chin.aicamera.env.Logger;
+
+import java.io.IOException;
+import java.util.List;
+
+public class DetectorActivity extends CameraActivity implements ImageReader.OnImageAvailableListener {
+    private static final Logger LOGGER = new Logger();
+
+    private static final boolean SAVE_PREVIEW_BITMAP = false;
+
+    // Minimum detection confidence to track a detection.
+    private static final float MINIMUM_CONFIDENCE = 0.4f;
+
+    private static final Size DESIRED_PREVIEW_SIZE = new Size(640, 480);
+
+    private Classifier mDetector;
+    private Classifier mClassifier;
+
+    private Integer mSensorOrientation;
+
+    private Bitmap mRgbFrameBitmap = null;
+    private Bitmap mOriginalBitmap = null;
+    private Bitmap mDisplayBitmap = null;
+    private Bitmap mInferenceBitmap = null;
+
+    private Bitmap mRgbPreviewBitmap = null;
+    private Bitmap mCroppedPreviewBitmap = null;
+
+    private int mDisplayWidth;
+    private int mDisplayHeight;
+    private int mInferenceWidth;
+    private int mInferenceHeight;
+
+    private byte[] mLuminanceCopy;
+
+    private Matrix mFrameToCropTransform;
+    private Matrix mCropToFrameTransform;
+    private Matrix mFrameToClassifyTransform;
+
+    private long mTimestamp = 0;
+    private long mLastProcessingTimeMs;
+    private boolean mComputingDetection = false;
+    private boolean mInitialised = false;
+
+    private OverlayView mTrackingOverlay;
+
+    // These are for the real time classifier.
+    private static final int INPUT_SIZE = 224;
+    private static final int IMAGE_MEAN = 117;
+    private static final float IMAGE_STD = 1;
+    private static final String INPUT_NAME = "input";
+    private static final String OUTPUT_NAME = "output";
+
+    private static final String CLASSIFIER_MODEL_FILE =
+            "file:///android_asset/tensorflow_inception_graph.pb";
+    private static final String CLASSIFIER_LABELS_FILE =
+            "file:///android_asset/imagenet_comp_graph_label_strings.txt";
+
+    // DeepLab Config
+    private static final String DEEPLAB_MODEL_FILE =
+            "file:///android_asset/deeplabv3_mobilenetv2_pascal_mod.pb";
+    private static final int DEEPLAB_IMAGE_SIZE = 513;
+
+    // ShuffleSeg configs
+    private static final String SHUFFLESEG_MODEL_FILE = "file:///android_asset/shuffleseg_human_cat_dog_39618.pb";
+    private static final String SHUFFLESEG_INPUT_NAME = "image_tensor";
+    private static final String[] SHUFFLESEG_OUTPUT_NAMES = { "output_mask" };
+    private static final int MAX_SIZE = 500; // Length of the longest edge.
+
+    // Default post processing settings.
+    private final int mBlurAmount = 11;
+    private final boolean mGrayscale = true;
+
+    @Override
+    public void onPreviewSizeChosen(final Size size, final int rotation) {
+        if (!mInitialised) {
+            initialiseDetectors();
+        }
+
+        mPreviewWidth = size.getWidth();
+        mPreviewHeight = size.getHeight();
+
+        mSensorOrientation = rotation - getScreenOrientation();
+
+        LOGGER.i("Camera orientation relative to screen canvas: %d", mSensorOrientation);
+        LOGGER.i("Initializing at size %dx%d", mPreviewWidth, mPreviewHeight);
+
+        mRgbPreviewBitmap = Bitmap.createBitmap(mPreviewWidth, mPreviewHeight, Bitmap.Config.ARGB_8888);
+        mCroppedPreviewBitmap = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888);
+
+        mFrameToClassifyTransform = ImageUtils.getTransformationMatrix(
+                mPreviewWidth, mPreviewHeight,
+                INPUT_SIZE, INPUT_SIZE,
+                mSensorOrientation, true);
+    }
+
+    @Override
+    public void onPictureSizeChosen(final Size size, final int rotation) {
+        if (!mInitialised) {
+            initialiseDetectors();
+        }
+
+        mSensorOrientation = rotation - getScreenOrientation();
+        Size preferredSize = ImageManager.getPreferredImageSize();
+
+        mPictureWidth = size.getWidth();
+        mPictureHeight = size.getHeight();
+
+        float scaleFactor = Math.max(preferredSize.getHeight(), preferredSize.getWidth()) /
+                (float)Math.max(mPictureWidth, mPictureHeight);
+
+        mDisplayWidth = Math.round(scaleFactor * mPictureWidth);
+        mDisplayHeight = Math.round(scaleFactor * mPictureHeight);
+
+        if (Math.abs(rotation) == 90) {
+            int temp = mDisplayHeight;
+            mDisplayHeight = mDisplayWidth;
+            mDisplayWidth = temp;
+        }
+
+        float scaleFactor2 = MAX_SIZE / (float)Math.max(mDisplayWidth, mDisplayHeight);
+        mInferenceWidth = Math.round(scaleFactor2 * mDisplayWidth);
+        mInferenceHeight = Math.round(scaleFactor2 * mDisplayHeight);
+
+        mRgbFrameBitmap = Bitmap.createBitmap(mPictureWidth, mPictureHeight, Bitmap.Config.ARGB_8888);
+        mDisplayBitmap = Bitmap.createBitmap(mDisplayWidth, mDisplayHeight, Bitmap.Config.ARGB_8888);
+        mInferenceBitmap = Bitmap.createBitmap(mInferenceWidth, mInferenceHeight, Bitmap.Config.ARGB_8888);
+
+        mCropToFrameTransform = new Matrix();
+        mFrameToCropTransform = ImageUtils.getTransformationMatrix(
+                mPictureWidth, mPictureHeight,
+                mPictureWidth, mPictureHeight,
+                mSensorOrientation, true);
+
+        mFrameToCropTransform.invert(mCropToFrameTransform);
+    }
+
+    private void initialiseDetectors() {
+        try {
+            if (mDetector == null) {
+                mDetector =
+                        SegmentationModel.Create(
+                                getAssets(),
+                                SHUFFLESEG_MODEL_FILE,
+                                "",
+                                SHUFFLESEG_INPUT_NAME,
+                                SHUFFLESEG_OUTPUT_NAMES);
+            }
+
+            mInitialised = true;
+        } catch (final IOException e) {
+            LOGGER.e("Exception initializing classifier!", e);
+            Toast toast =
+                    Toast.makeText(
+                            getApplicationContext(),
+                            "Classifier could not be initialized",
+                            Toast.LENGTH_SHORT);
+            toast.show();
+            finish();
+        }
+    }
+
+    protected void processPreview() {
+        readyForNextPreviewImage();
+    }
+
+    @Override
+    protected void processImage() {
+        LOGGER.i("Process still");
+
+        runInBackground(new Runnable() {
+            @Override
+            public void run() {
+                final String filename = mFilename;
+
+                /*
+                mRgbFrameBitmap = BitmapFactory.decodeResource(getResources(), R.drawable.nayeon);
+                mPictureHeight = mRgbFrameBitmap.getHeight();
+                mPictureWidth = mRgbFrameBitmap.getWidth();
+                */
+
+                // Different ways of retrieving the image depending on the API used.
+                if (mUseCamera2API) {
+                    mRgbFrameBitmap.setPixels(
+                            getRgbBytes(), 0, mPictureWidth, 0, 0, mPictureWidth, mPictureHeight);
+                } else {
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inMutable = true;
+                    byte[] bytes = getPictureBytes();
+                    mRgbFrameBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                }
+
+                long start = System.nanoTime();
+
+                // Rotate image to the correct orientation.
+                mOriginalBitmap = Bitmap.createBitmap(mRgbFrameBitmap,
+                        0,
+                        0,
+                        mRgbFrameBitmap.getWidth(),
+                        mRgbFrameBitmap.getHeight(),
+                        mFrameToCropTransform,
+                        true);
+
+                mRgbFrameBitmap.recycle();
+
+                // Resize to a smaller image for faster post processing. The size is large enough to
+                // still look good for the resolution of the screen.
+                mDisplayBitmap = Bitmap.createScaledBitmap(mOriginalBitmap, mDisplayWidth, mDisplayHeight, true);
+
+                // Resize to a smaller image for faster inference.
+                mInferenceBitmap = Bitmap.createScaledBitmap(mDisplayBitmap, mInferenceWidth, mInferenceHeight, true);
+
+                readyForNextImage();
+
+                final long mid1 = System.nanoTime();
+                long dur1 = (mid1 - start) / 1000000 ;
+                LOGGER.i("Preparing bitmap took " + dur1 + " ms");
+
+                final List<Classifier.Recognition> results = mDetector.recognizeImage(mInferenceBitmap);
+
+                long mid2 = System.nanoTime();
+                long dur2 = (mid2 - mid1) /1000000 ;
+                LOGGER.i("Detection took " + dur2 + " ms");
+
+                if (results.size() == 0)
+                    return;
+
+                Classifier.Recognition result = results.get(0);
+                int[] mask = result.getMask();
+
+                ImageUtils.applyMask(mDisplayBitmap, mDisplayBitmap, mask, mInferenceWidth, mInferenceHeight, mBlurAmount, mGrayscale);
+
+                long mid3 = System.nanoTime();
+                long dur3 = (mid3 - mid2) / 1000000;
+                LOGGER.i("Post processing took " + dur3 + " ms");
+
+                ImageManager.getInstance().cacheBitmap(filename, mDisplayBitmap);
+                ImageData imageData = new ImageData(mOriginalBitmap, mask, mInferenceWidth, mInferenceHeight, mBlurAmount, mGrayscale);
+                ImageManager.getInstance().storeImageData(filename, imageData);
+                onProcessingComplete(filename);
+
+                int blurAmount = Math.round(
+                        (float)mBlurAmount * mOriginalBitmap.getWidth() / mDisplayBitmap.getWidth());
+                Bitmap finalResult = Bitmap.createBitmap(mOriginalBitmap);
+                ImageUtils.applyMask(mOriginalBitmap, finalResult, mask, mInferenceWidth, mInferenceHeight, blurAmount, mGrayscale);
+                ImageManager.getInstance().saveBitmap(filename, finalResult);
+
+                long mid4 = System.nanoTime();
+                long dur4 = (mid4 - mid3) / 1000000;
+                LOGGER.i("Saving to file took " + dur4 + " ms");
+
+                finalResult.recycle();
+                mInferenceBitmap.recycle();
+                mComputingDetection = false;
+            }
+        });
+    }
+
+    private void RecogniseObject() {
+        /*
+        mRgbPreviewBitmap.setPixels(
+                getRgbBytesPreview(), 0, mPreviewWidth, 0, 0, mPreviewWidth, mPreviewHeight);
+
+        final Canvas canvas = new Canvas(mCroppedPreviewBitmap);
+        canvas.drawBitmap(mRgbPreviewBitmap, mFrameToClassifyTransform, null);
+
+        runInBackground(new Runnable() {
+            @Override
+            public void run() {
+                final List<Classifier.Recognition> results = mClassifier.recognizeImage(mCroppedPreviewBitmap);
+                if (results.size() > 0) {
+                    final Classifier.Recognition result = results.get(0);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            TextView textView = findViewById(R.id.label);
+                            if (textView != null) {
+                                if (result.getConfidence() >= MINIMUM_CONFIDENCE) {
+                                    textView.setText(result.getTitle());
+                                } else {
+                                    textView.setText("");
+                                }
+                            }
+                        }
+                    });
+                }
+                readyForNextPreviewImage();
+            }
+        });
+        */
+    }
+
+    private void onProcessingComplete(final String filename) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                notifyFragmentOfImageChange(filename);
+            }
+        });
+    }
+
+    private void showToast(final String text) {
+        this.runOnUiThread(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(getApplicationContext(), text, Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    @Override
+    protected int getLayoutId() {
+        return R.layout.fragment_camera_connection;
+    }
+
+    @Override
+    protected Size getDesiredPreviewFrameSize() {
+        return DESIRED_PREVIEW_SIZE;
+    }
+
+    @Override
+    public void onSetDebug(final boolean debug) {
+        mDetector.enableStatLogging(debug);
+    }
+}
+
+
+    Identify any of these issues:
+    ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+InternalGetterSetter: On Android, fields should be accessed directly within a class to increase performance. The usage of an internal getter or a setter con- verts into a virtual invoke, which makes the operation three times slower than a direct access . NOTE: As of Android 2.3 (Gingerbread), this optimization is performed automatically by Dalvik, so there is no need to change your code; this is only relevant if you are targeting older versions of Android.
+MemberIgnoringMethod: on Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it; this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class; In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler; Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+BLOBClass
+Longmethod
+CollectionOfBitmaps
+StaticBitmap

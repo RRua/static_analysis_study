@@ -1,0 +1,239 @@
+
+    Given the following performance issue:
+    CollectionOfBitmaps
+    The collection of bitmaps is a resource intensive process and should be avoided
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+
+Expected fix:
+
+
+
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+    And the following code to be analyzed:
+    
+    package ch.logixisland.anuto.view.faq;
+
+import android.app.Activity;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.text.TextUtils;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.lang.ref.WeakReference;
+import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import ch.logixisland.anuto.R;
+import ch.logixisland.anuto.engine.theme.Theme;
+import ch.logixisland.anuto.entity.enemy.EnemyProperties;
+import ch.logixisland.anuto.entity.enemy.EnemyType;
+
+public class EnemiesAdapter extends BaseAdapter {
+    private static String sTheme;
+    private static Map<EnemyType, Bitmap> sEnemyCache;
+
+    private final List<EnemyProperties> mEnemyProperties;
+
+    private final WeakReference<Activity> mActivityRef;
+    private Context appContext;
+    private Theme mTheme;
+
+    public EnemiesAdapter(Activity activity, Context context, Theme theme) {
+        mActivityRef = new WeakReference<>(activity);
+        appContext = context;
+        mTheme = theme;
+
+        if ((sTheme != theme.getName()) || (sEnemyCache == null)) {
+            sTheme = theme.getName();
+            sEnemyCache = new HashMap<>();
+        }
+
+        mEnemyProperties = new ArrayList<>();
+        for (EnemyType x : EnemyType.values()) {
+            mEnemyProperties.add(new EnemyProperties.Builder(x.name()).build());
+        }
+    }
+
+    static private class ViewHolder {
+        ImageView img_enemy;
+        TextView txt_name;
+        TextView txt_health;
+        TextView txt_speed;
+        TextView txt_reward;
+        TextView txt_weak_against;
+        TextView txt_strong_against;
+
+        ViewHolder(View view) {
+            img_enemy = view.findViewById(R.id.img_enemy);
+            txt_name = view.findViewById(R.id.txt_name);
+            txt_health = view.findViewById(R.id.txt_health);
+            txt_speed = view.findViewById(R.id.txt_speed);
+            txt_reward = view.findViewById(R.id.txt_reward);
+            txt_weak_against = view.findViewById(R.id.txt_weak_against);
+            txt_strong_against = view.findViewById(R.id.txt_strong_against);
+        }
+    }
+
+    @Override
+    public int getCount() {
+        return mEnemyProperties.size();
+    }
+
+    @Override
+    public Object getItem(int position) {
+        return mEnemyProperties.get(position);
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return 0;
+    }
+
+    private Bitmap extractSingleBmp(EnemyType enemyType) {
+        int attrId, spriteCount, spriteId;
+
+        switch (enemyType) {
+            case soldier:
+                attrId = R.attr.soldier;
+                spriteCount = 12;
+                spriteId = 0;
+                break;
+            case blob:
+                attrId = R.attr.blob;
+                spriteCount = 9;
+                spriteId = 0;
+                break;
+            case sprinter:
+                attrId = R.attr.sprinter;
+                spriteCount = 6;
+                spriteId = 3;
+                break;
+            case flyer:
+                attrId = R.attr.flyer;
+                spriteCount = 6;
+                spriteId = 4;
+                break;
+            case healer:
+                attrId = R.attr.healer;
+                spriteCount = 4;
+                spriteId = 0;
+                break;
+            default:
+                throw new RuntimeException("Unknown enemy!");
+        }
+
+        Bitmap sheet = BitmapFactory.decodeResource(appContext.getResources(), mTheme.getResourceId(attrId));
+        int spriteWidth = sheet.getWidth() / spriteCount;
+        int spriteHeight = sheet.getHeight();
+
+
+        float aspect = (float) spriteWidth / spriteHeight;
+
+        float newHeight = 120;
+        float newWidth = newHeight * aspect;
+        float scaleHeight = (newHeight) / spriteHeight;
+        float scaleWidth = (newWidth) / spriteWidth;
+        Matrix matrix = new Matrix();
+        matrix.postScale(scaleWidth, scaleHeight);
+
+        Bitmap resizedBitmap = Bitmap.createBitmap(sheet, spriteWidth * spriteId, 0, spriteWidth, spriteHeight, matrix, false);
+        sheet.recycle();
+        return resizedBitmap;
+    }
+
+
+    public View getView(int position, View convertView, ViewGroup parent) {
+        Activity activity = mActivityRef.get();
+
+        if (activity == null) {
+            return convertView;
+        }
+
+        View enemyItemView;
+
+        if (convertView == null) {
+            enemyItemView = LayoutInflater.from(activity).inflate(R.layout.item_enemy, parent, false);
+        } else {
+            enemyItemView = convertView;
+        }
+        EnemyProperties enemyProperties = mEnemyProperties.get(position);
+        ViewHolder viewHolder = new ViewHolder(enemyItemView);
+        String dmp;
+
+        switch (enemyProperties.getEnemyType()) {
+            case soldier:
+                dmp = activity.getString(R.string.soldier);
+                break;
+            case blob:
+                dmp = activity.getString(R.string.blob);
+                break;
+            case sprinter:
+                dmp = activity.getString(R.string.sprinter);
+                break;
+            case flyer:
+                dmp = activity.getString(R.string.flyer);
+                break;
+            case healer:
+                dmp = activity.getString(R.string.healer);
+                break;
+            default:
+                throw new RuntimeException("Unknown enemy!");
+        }
+        viewHolder.txt_name.setText(dmp);
+
+        DecimalFormat fmt = new DecimalFormat();
+        dmp = fmt.format(enemyProperties.getHealth());
+        viewHolder.txt_health.setText(dmp);
+
+        DecimalFormat df2 = new DecimalFormat("#0 '%'");
+        dmp = df2.format(enemyProperties.getSpeed() * 100);
+        viewHolder.txt_speed.setText(dmp);
+
+        dmp = fmt.format(enemyProperties.getReward());
+        viewHolder.txt_reward.setText(dmp);
+
+        dmp = TextUtils.join("\n", enemyProperties.getWeakAgainst());
+        viewHolder.txt_weak_against.setText(dmp.length() > 0 ? dmp : activity.getString(R.string.none));
+        viewHolder.txt_weak_against.setTextColor(mTheme.getColor(R.attr.weakAgainstColor));
+
+
+        dmp = TextUtils.join("\n", enemyProperties.getStrongAgainst());
+        viewHolder.txt_strong_against.setText(dmp.length() > 0 ? dmp : activity.getString(R.string.none));
+        viewHolder.txt_strong_against.setTextColor(mTheme.getColor(R.attr.strongAgainstColor));
+
+
+        if (!sEnemyCache.containsKey(enemyProperties.getEnemyType())) {
+            Bitmap bmp = extractSingleBmp(enemyProperties.getEnemyType());
+            sEnemyCache.put(enemyProperties.getEnemyType(), bmp);
+        }
+
+        viewHolder.img_enemy.setImageBitmap(sEnemyCache.get(enemyProperties.getEnemyType()));
+
+        return enemyItemView;
+    }
+
+}
+
+    
+    Analyze the code above and evaluate if the CollectionOfBitmaps issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a "CollectionOfBitmaps" issue. From what I understand, this issue refers to the inefficient practice of storing multiple bitmaps in a collection, which can lead to high memory usage and potentially cause performance problems like slow UI responses or even app crashes due to memory exhaustion.  First, I'll look at the code provided. The `EnemiesAdapter` class is a `BaseAdapter` used to display a list of enemies in an Android app. Each enemy has several properties, including an image. The images are being loaded as bitmaps and stored in a static map called `sEnemyCache`.  Here's what I notice:  1. **Bitmap Loading and Caching**:    - The `extractSingleBmp` method is responsible for loading and resizing bitmaps from resources. It uses `BitmapFactory.decodeResource` to load the bitmap, which is a common method for this purpose.    - After processing the bitmap, it's stored in the `sEnemyCache` map, which is a static variable. This means that the bitmaps are cached for the lifetime of the application unless explicitly cleared.  2. **Memory Considerations**:    - Storing multiple bitmaps in memory can be resource-intensive, especially if the bitmaps are large or numerous. Since `sEnemyCache` is a static map, it retains all bitmaps even when they're no longer needed, which can lead to memory bloat.    - The use of a static cache might not be the best approach because it doesn't account for memory constraints dynamically. If the app runs on devices with limited memory, this could cause issues.  3. **Potential Issues**:    - **Memory Leaks**: Since `sEnemyCache` is static, it's tied to the class lifecycle, not the instance. This can lead to memory leaks if the activity is destroyed but the cache remains.    - **Performance**: Loading and caching many bitmaps can slow down the app, especially during initial loads or when scrolling through the list.    - **Scalability**: If more enemy types are added in the future, the memory usage will increase proportionally, which might not be sustainable.  4. **Best Practices**:    - **Use of LruCache**: The example fix provided uses `LruCache`, which is a more efficient way to manage memory. `LruCache` automatically evicts the least recently used items when memory is low, preventing memory exhaustion.    - **WeakReferences**: Using `WeakReference` for bitmaps or caches can help with garbage collection, ensuring that unused bitmaps are freed up when memory is needed.    - **Lazy Loading**: Loading bitmaps only when needed, and recycling them when they're no longer in use, can help manage memory more effectively.  5. **Analysis of the Current Implementation**:    - The current implementation uses a static map to cache bitmaps, which doesn't align with the recommended use of `LruCache` or other memory-aware caching mechanisms.    - There's no mechanism to limit the size of the cache or to evict old bitmaps when memory is low.    - The bitmaps are stored indefinitely, which could be problematic on devices with limited memory.  6. **Possible Fixes**:    - Replace the static `HashMap` with an `LruCache` to manage bitmaps more efficiently.    - Ensure that bitmaps are recycled when they're no longer needed or when the activity is destroyed.    - Consider using Glide or Picasso libraries for image loading and caching, as they handle memory management more effectively.  7. **Conclusion**:    - The current implementation does have a "CollectionOfBitmaps" issue because it inefficiently caches bitmaps without proper memory management, leading to potential performance and memory-related problems.    - Implementing an `LruCache` or similar mechanism would mitigate these issues by providing a more controlled and efficient way to handle bitmap caching.   The code provided does exhibit the "CollectionOfBitmaps" issue. It inefficiently caches bitmaps in a static map without proper memory management, leading to potential performance and memory-related problems. Implementing an `LruCache` would be a more efficient approach to handle bitmap caching.  **Answer:** Exists

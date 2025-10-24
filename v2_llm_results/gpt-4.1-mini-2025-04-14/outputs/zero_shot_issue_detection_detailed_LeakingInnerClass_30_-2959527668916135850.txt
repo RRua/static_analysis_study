@@ -1,0 +1,437 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (c) 2013 Tah Wei Hoon.
+ * All rights reserved. This program and the accompanying materials
+ * are made available under the terms of the Apache License Version 2.0,
+ * with full text available at http://www.apache.org/licenses/LICENSE-2.0.html
+ *
+ * This software is provided "as is". Use at your own risk.
+ */
+package com.mrikso.codeeditor.util;
+
+import com.mrikso.codeeditor.lang.Language;
+import com.mrikso.codeeditor.lang.LanguageNonProg;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import android.util.*;
+
+/**
+ * Does lexical analysis of a text for C-like languages.
+ * The programming language syntax used is set as a static class variable.
+ */
+public class Lexer {
+    public final static int UNKNOWN = -1;
+    public final static int NORMAL = 0;
+    public final static int KEYWORD = 1;
+    public final static int OPERATOR = 2;
+    public final static int NAME = 3;
+    public final static int NUMBER = 4;
+	public final static int KEYNAME = 5;
+	public final static int TYPE = 6;
+	final static int NUM_HEX = 1;
+	final static int NUM_FLOAT = 2;
+	final static int NUM_EXP = 4;
+    /**
+     * A word that starts with a special symbol, inclusive.
+     * Examples:
+     * :ruby_symbol
+     */
+    public final static int SINGLE_SYMBOL_WORD = 10;
+    /**
+     * Tokens that extend from a single start symbol, inclusive, until the end of line.
+     * Up to 2 types of symbols are supported per language, denoted by A and B
+     * Examples:
+     * #include "myCppFile"
+     * #this is a comment in Python
+     * %this is a comment in Prolog
+     */
+    public final static int SINGLE_SYMBOL_LINE_A = 20;
+    public final static int SINGLE_SYMBOL_LINE_B = 21;
+    /**
+     * Tokens that extend from a two start symbols, inclusive, until the end of line.
+     * Examples:
+     * //this is a comment in C
+     */
+    public final static int DOUBLE_SYMBOL_LINE = 30;
+    /**
+     * Tokens that are enclosed between a start and end sequence, inclusive,
+     * that can span multiple lines. The start and end sequences contain exactly
+     * 2 symbols.
+     * Examples:
+     * {- this is a...
+     * ...multi-line comment in Haskell -}
+     */
+    public final static int DOUBLE_SYMBOL_DELIMITED_MULTILINE = 40;
+    /**
+     * Tokens that are enclosed by the same single symbol, inclusive, and
+     * do not span over more than one line.
+     * Examples: 'c', "hello world"
+     */
+    public final static int SINGLE_SYMBOL_DELIMITED_A = 50;
+    public final static int SINGLE_SYMBOL_DELIMITED_B = 51;
+    private final static int MAX_KEYWORD_LENGTH = 31;
+    private static Language _globalLanguage = LanguageNonProg.getInstance();
+    LexCallback _callback = null;
+    private Document _hDoc;
+    private LexThread _workerThread = null;
+    public Lexer(LexCallback callback) {
+        _callback = callback;
+    }
+
+    synchronized public static Language getLanguage() {
+        return _globalLanguage;
+    }
+
+    synchronized public static void setLanguage(Language lang) {
+        _globalLanguage = lang;
+    }
+
+    public void tokenize(Document hDoc) {
+        if (!Lexer.getLanguage().isProgLang()) {
+            return;
+        }
+
+        //tokenize will modify the state of hDoc; make a copy
+        setDocument(hDoc);
+        if (_workerThread == null) {
+            _workerThread = new LexThread(this);
+            _workerThread.start();
+        } else {
+            _workerThread.restart();
+        }
+    }
+
+    void tokenizeDone(List<Pair> result) {
+        if (_callback != null) {
+            _callback.lexDone(result);
+        }
+        _workerThread = null;
+    }
+
+    public void cancelTokenize() {
+        if (_workerThread != null) {
+            _workerThread.abort();
+            _workerThread = null;
+        }
+    }
+
+    public synchronized Document getDocument() {
+        return _hDoc;
+    }
+
+    public synchronized void setDocument(Document hDoc) {
+        _hDoc = hDoc;
+    }
+
+
+    public interface LexCallback {
+		public boolean lexing;
+        public void lexDone(List<Pair> results);
+    }
+
+    private class LexThread extends Thread {
+        private final Lexer _lexManager;
+        /**
+         * can be set by another thread to stop the scan immediately
+         */
+        private final Flag _abort;
+        private boolean rescan = false;
+        /**
+         * A collection of Pairs, where Pair.first is the start
+         * position of the token, and Pair.second is the type of the token.
+         */
+        private ArrayList<Pair> _tokens;
+
+        public LexThread(Lexer p) {
+            _lexManager = p;
+            _abort = new Flag();
+        }
+
+        @Override
+        public void run() {
+            do {
+                rescan = false;
+                _abort.clear();
+                tokenize();
+            }
+            while (rescan);
+
+            if (!_abort.isSet()) {
+                // lex complete
+                _lexManager.tokenizeDone(_tokens);
+            }
+        }
+
+        public void restart() {
+            rescan = true;
+            _abort.set();
+        }
+
+        public void abort() {
+            _abort.set();
+        }
+
+        /**
+         * Scans the document referenced by _lexManager for tokens.
+         * The result is stored internally.
+         */
+        public void tokenize() {
+            Document hDoc = getDocument();
+            Language language = Lexer.getLanguage();
+            ArrayList<Pair> tokens = new ArrayList<Pair>();
+
+            if (!language.isProgLang()) {
+                tokens.add(new Pair(0, NORMAL));
+                _tokens = tokens;
+                return;
+            }
+
+            char[] candidateWord = new char[MAX_KEYWORD_LENGTH];
+            int currentCharInWord = 0;
+
+            int spanStartPosition = 0;
+            int workingPosition = 0;
+            int state = UNKNOWN;
+			int substate = 0;
+            char prevChar = 0;
+			boolean stateChanged;
+
+            //hDoc.seekChar(0);
+            for (int idx=0, mL=hDoc.getTextLength(); idx<mL && !_abort.isSet();) {
+                char currentChar = hDoc.charAt(idx++);
+
+                switch (state) {
+					case NUMBER:
+						stateChanged = false;
+						boolean t = (substate&NUM_HEX)==0;
+						boolean f = (substate&NUM_FLOAT)==0;
+						char upc = Character.toLowerCase(currentChar);
+						char plc;
+						// 十六进制
+						if (currentCharInWord==1&&prevChar=='0'&&upc=='x') {
+							substate |= NUM_HEX;
+							stateChanged = true;
+							// 浮点数
+						} else if (f&&upc=='.') {
+							substate |= NUM_FLOAT;
+							stateChanged = true;
+							// 科学计数法
+						} else if ((substate&NUM_EXP)==0
+								   && (t&&upc=='e'
+								   || (!t)&&upc=='p')) {
+							substate |= NUM_EXP;
+							substate |= NUM_FLOAT;
+							substate &= (~NUM_HEX);
+							stateChanged = true;
+							// 科学计数后
+						} else if (((plc=Character.toLowerCase(prevChar))=='p'||plc=='e')
+								   &&(upc=='-'||upc=='+')) {
+							stateChanged = true;
+							// 结尾
+						} else if (f&&upc=='l' || (!f)&&upc=='f') {
+							currentChar = ' ';
+						}
+						if (stateChanged||Character.isDigit(currentChar)||((!t)&&'a'<=upc&&'f'>=upc)) {
+							currentCharInWord++;
+							break;
+						}
+						if (!Character.isJavaIdentifierStart(currentChar)) {
+							spanStartPosition = workingPosition - currentCharInWord;
+							tokens.add(new Pair(spanStartPosition, state));
+						}
+						currentCharInWord = 0;
+						state = UNKNOWN;
+					case OPERATOR:
+                    case UNKNOWN: //fall-through
+                    case NORMAL: //fall-through
+                    case KEYWORD: //fall-through
+					case KEYNAME:
+					case TYPE:
+                    case SINGLE_SYMBOL_WORD:
+                        int pendingState = state;
+                        stateChanged = false;
+                        if (language.isLineStart(prevChar, currentChar)) {
+                            pendingState = DOUBLE_SYMBOL_LINE;
+                            stateChanged = true;
+                        } else if (language.isMultilineStartDelimiter(prevChar, currentChar)) {
+                            pendingState = DOUBLE_SYMBOL_DELIMITED_MULTILINE;
+                            stateChanged = true;
+                        } else if (language.isDelimiterA(currentChar)) {
+                            pendingState = SINGLE_SYMBOL_DELIMITED_A;
+                            stateChanged = true;
+                        } else if (language.isDelimiterB(currentChar)) {
+                            pendingState = SINGLE_SYMBOL_DELIMITED_B;
+                            stateChanged = true;
+						} else if ((!Character.isJavaIdentifierPart(prevChar)) && Character.isDigit(currentChar)) {
+							state = NUMBER;
+                        } else if (language.isLineAStart(currentChar)) {
+                            pendingState = SINGLE_SYMBOL_LINE_A;
+                            stateChanged = true;
+                        } else if (language.isLineBStart(currentChar)) {
+                            pendingState = SINGLE_SYMBOL_LINE_B;
+                            stateChanged = true;
+                        }
+
+                        if (stateChanged) {
+                            if (pendingState == DOUBLE_SYMBOL_LINE ||
+                                    pendingState == DOUBLE_SYMBOL_DELIMITED_MULTILINE) {
+                                // account for previous char
+                                spanStartPosition = workingPosition - 1;
+								//TODO consider less greedy approach and avoid adding token for previous char
+                                if (tokens.get(tokens.size() - 1).first == spanStartPosition) {
+                                    tokens.remove(tokens.size() - 1);
+                                }
+                            } else {
+                                spanStartPosition = workingPosition;
+                            }
+
+                            // If a span appears mid-word, mark the chars preceding
+                            // it as NORMAL, if the previous span isn't already NORMAL
+                            if (currentCharInWord > 0 && state != NORMAL) {
+                                tokens.add(new Pair(workingPosition - currentCharInWord, NORMAL));
+                            }
+
+                            state = pendingState;
+                            tokens.add(new Pair(spanStartPosition, state));
+                            currentCharInWord = 0;
+                        } else if (language.isWhitespace(currentChar) || language.isOperator(currentChar)) {
+                            if (currentCharInWord > 0) {
+                                // full word obtained; mark the beginning of the word accordingly
+								stateChanged = false;
+                                if (language.isWordStart(candidateWord[0])) {
+                                    state = SINGLE_SYMBOL_WORD;
+									stateChanged = true;
+                                } else if (language.isKeyword(new String(candidateWord, 0, currentCharInWord))) {
+                                    state = KEYWORD;
+									stateChanged = true;
+                                } else {
+									Integer i = language.type(new String(candidateWord, 0, currentCharInWord));
+									int _t;
+									if (i != null && (_t=i.intValue()) != Lexer.NAME) {
+										state = _t;
+										stateChanged = true;
+									} else if (state != NORMAL) {
+                                    	state = NORMAL;
+										stateChanged = true;
+                                	}
+								}
+								if (stateChanged) {
+									spanStartPosition = workingPosition - currentCharInWord;
+									tokens.add(new Pair(spanStartPosition, state));
+								}
+                                currentCharInWord = 0;
+                            }
+
+                            // mark operators as normal
+                            if (state != OPERATOR && language.isOperator(currentChar)) {
+                                state = OPERATOR;
+                                tokens.add(new Pair(workingPosition, state));
+                            }
+                        } else if (currentCharInWord < MAX_KEYWORD_LENGTH) {
+                            // collect non-whitespace chars up to MAX_KEYWORD_LENGTH
+                            candidateWord[currentCharInWord] = currentChar;
+                            currentCharInWord++;
+                        }
+                        break;
+
+
+                    case SINGLE_SYMBOL_LINE_A: // fall-through
+						if (language.isEscapeChar(prevChar))
+							break;
+					case DOUBLE_SYMBOL_LINE:
+                    case SINGLE_SYMBOL_LINE_B:
+                        if (currentChar == '\n') {
+                            state = UNKNOWN;
+                        }
+                        break;
+
+
+                    case SINGLE_SYMBOL_DELIMITED_A:
+                        if ((language.isDelimiterA(currentChar) || currentChar == '\n')
+                                && !language.isEscapeChar(prevChar)) {
+                            state = UNKNOWN;
+                        }
+                        // consume escape of the escape character by assigning
+                        // currentChar as something else so that it would not be
+                        // treated as an escape char in the next iteration
+                        else if (language.isEscapeChar(currentChar) && language.isEscapeChar(prevChar)) {
+                            currentChar = ' ';
+                        }
+                        break;
+                    case SINGLE_SYMBOL_DELIMITED_B:
+                        if ((language.isDelimiterB(currentChar) || currentChar == '\n')
+                                && !language.isEscapeChar(prevChar)) {
+                            state = UNKNOWN;
+                        }
+                        // consume escape of the escape character by assigning
+                        // currentChar as something else so that it would not be
+                        // treated as an escape char in the next iteration
+                        else if (language.isEscapeChar(currentChar)
+                                && language.isEscapeChar(prevChar)) {
+                            currentChar = ' ';
+                        }
+                        break;
+
+                    case DOUBLE_SYMBOL_DELIMITED_MULTILINE:
+                        if (language.isMultilineEndDelimiter(prevChar, currentChar)) {
+                            state = UNKNOWN;
+                        }
+                        break;
+
+                    default:
+                        TextWarriorException.fail("Invalid state in TokenScanner");
+                        break;
+                }
+                ++workingPosition;
+                prevChar = currentChar;
+            }
+            // end state machine
+
+
+            if (tokens.isEmpty()) {
+                // return value cannot be empty
+                tokens.add(new Pair(0, NORMAL));
+            }
+
+            _tokens = tokens;
+        }
+
+
+    }//end inner class
+}
+
+
+    Identify any of these issues:
+    NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+LeakingInnerClass, LeakingThread

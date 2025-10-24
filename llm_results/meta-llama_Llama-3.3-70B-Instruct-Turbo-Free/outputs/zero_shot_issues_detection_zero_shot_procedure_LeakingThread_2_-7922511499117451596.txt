@@ -1,0 +1,124 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.kunzisoft.keyboard.switcher;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.IBinder;
+import android.support.v4.app.NotificationCompat;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.preference.PreferenceManager;
+import android.util.Log;
+
+import static android.content.ContentValues.TAG;
+
+public class KeyboardNotificationService extends Service {
+
+    private static final String CHANNEL_ID_KEYBOARD = "com.kunzisoft.keyboard.notification.channel";
+    private static final String CHANNEL_NAME_KEYBOARD = "Keyboard switcher notification";
+
+    private NotificationManager notificationManager;
+    private Thread cleanNotificationTimer;
+    private int notificationId = 1;
+    private long notificationTimeoutMilliSecs;
+
+    public KeyboardNotificationService() {
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+
+        // Create notification channel for Oreo+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID_KEYBOARD,
+                    CHANNEL_NAME_KEYBOARD,
+                    NotificationManager.IMPORTANCE_LOW);
+            notificationManager.createNotificationChannel(channel);
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        //Get settings
+        // TODO Get timeout
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        notificationTimeoutMilliSecs = 100000;
+
+        if (intent == null) {
+            Log.w(TAG, "null intent");
+
+        } else {
+            newNotification();
+
+        }
+        return START_NOT_STICKY;
+    }
+
+    private PendingIntent getPendingIntent() {
+        Intent chooserIntent = new Intent(this, KeyboardManagerActivity.class);
+        chooserIntent.setAction(Intent.ACTION_MAIN);
+        chooserIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        return PendingIntent.getActivity(
+                this, 0, chooserIntent, PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private void newNotification() {
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID_KEYBOARD)
+                .setSmallIcon(R.drawable.ic_notification_white_24dp)
+                .setColor(ContextCompat.getColor(this, R.color.colorPrimary))
+                .setContentTitle(getString(R.string.notification_title));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP)
+            builder.setVisibility(Notification.VISIBILITY_SECRET);
+        builder.setContentText(getString(R.string.notification_content_text));
+        builder.setContentIntent(getPendingIntent());
+
+        notificationManager.cancel(notificationId);
+        notificationManager.notify(notificationId, builder.build());
+
+        stopTask(cleanNotificationTimer);
+        cleanNotificationTimer = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(notificationTimeoutMilliSecs);
+                } catch (InterruptedException e) {
+                    cleanNotificationTimer = null;
+                    return;
+                }
+                notificationManager.cancel(notificationId);
+            }
+        });
+        cleanNotificationTimer.start();
+    }
+
+    private void stopTask(Thread task) {
+        if (task != null && task.isAlive())
+            task.interrupt();
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        Log.e("DESTROY", "destroy service");
+        notificationManager.cancel(notificationId);
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `cleanNotificationTimer` thread is not properly cleaned up when the service is destroyed. This can cause a memory leak if the service is restarted multiple times.  2. **Thread Safety**: The `cleanNotificationTimer` thread is not properly synchronized, which can cause issues if multiple threads try to access the `notificationManager` at the same time.  3. **Timeout Value**: The `notificationTimeoutMilliSecs` value is hardcoded to 100000, but there is a TODO comment indicating that it should be retrieved from settings. This could cause issues if the timeout value needs to be changed.  4. **Null Intent Handling**: The service does not properly handle null intents. While it logs a warning, it does not take any further action, which could cause issues if the service is started with a null intent.  5. **Service Restart Policy**: The service returns `START_NOT_STICKY`, which means that if the service is killed, it will not be restarted. This could cause issues if the service needs to be running continuously.  6. **Thread Interruption**: The `stopTask` method interrupts the `cleanNotificationTimer` thread, but it does not wait for the thread to finish. This could cause issues if the thread is in the middle of a critical section when it is interrupted.  7. **Notification Channel Creation**: The notification channel is created in the `onCreate` method, but it is not checked if the channel already exists. This could cause issues if the channel is created multiple times.  8. **PendingIntent Creation**: The `getPendingIntent` method creates a new pending intent every time it is called, but it does not check if a pending intent with the same intent and flags already exists. This could cause issues if multiple pending intents are created with the same intent and flags.

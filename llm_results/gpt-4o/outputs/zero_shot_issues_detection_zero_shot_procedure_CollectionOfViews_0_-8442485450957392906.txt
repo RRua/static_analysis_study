@@ -1,0 +1,140 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.commit451.gitlab.fragments;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+
+import com.commit451.gitlab.IssueActivity;
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.IssuesAdapter;
+import com.commit451.gitlab.model.Issue;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class IssuesFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+
+	@Bind(R.id.add_issue_button) View addIssueButton;
+	@Bind(R.id.fragmentList) ListView listView;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public IssuesFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_issues, container, false);
+		ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+        ButterKnife.unbind(this);
+    }
+
+    @Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		Repository.getService().getIssues(Repository.selectedProject.getId(), issuesCallback);
+	}
+	
+	private Callback<List<Issue>> issuesCallback = new Callback<List<Issue>>() {
+		
+		@Override
+		public void success(List<Issue> issues, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			IssuesAdapter issueAdapter = new IssuesAdapter(getActivity(), issues);
+			listView.setAdapter(issueAdapter);
+			
+			Repository.issueAdapter = issueAdapter;
+
+			addIssueButton.setEnabled(true);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			RetrofitHelper.printDebugInfo(getActivity(), e);
+			
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_issues), Snackbar.LENGTH_SHORT)
+					.show();
+			listView.setAdapter(null);
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+
+	@OnClick(R.id.add_issue_button)
+	public void onAddIssueClick() {
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = AddIssueDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedIssue = ((IssuesAdapter) listView.getAdapter()).getItem(position);
+		startActivity(new Intent(getActivity(), IssueActivity.class));
+	}
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **List Adapter Recreation:**
+   - A new `IssuesAdapter` is created and set on the `ListView` every time data is loaded. This can lead to performance issues if data doesn't change frequently. Consider using a method to update the adapter's dataset instead.
+
+2. **Network Call on Main Thread:**
+   - Ensure that `Repository.getService().getIssues(...)` is not executed on the main thread. While Retrofit typically handles networking off the main thread, ensure that callbacks do not perform heavy operations on the main thread.
+
+3. **Static Variables:**
+   - The use of `Repository.selectedProject` and `Repository.selectedIssue` to store selected items can lead to memory leaks and other issues if not managed properly.
+
+4. **Null Check for `swipeLayout`:**
+   - Several redundant null checks for `swipeLayout` may indicate an improper management of view lifecycle states.
+
+5. **Enable/Disable View Without State Handling:**
+   - Only the `addIssueButton` is enabled after successfully fetching issues; consider handling state across the lifecycle for more consistent behavior.
+
+6. **Potential Memory Leak with ButterKnife:**
+   - Although you're using `ButterKnife.unbind(this)` in `onDestroyView`, ensure that no other references in callbacks or static instances are preventing view deallocation.
+
+Fixing these issues could improve performance and stability.

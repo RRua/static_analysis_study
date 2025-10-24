@@ -1,0 +1,144 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package ch.bailu.aat.services.icons;
+
+import android.graphics.Bitmap;
+
+import java.io.File;
+import java.io.IOException;
+
+import ch.bailu.aat.gpx.GpxAttributes;
+import ch.bailu.aat.gpx.interfaces.GpxPointInterface;
+import ch.bailu.aat.services.ServiceContext;
+import ch.bailu.aat.services.VirtualService;
+import ch.bailu.aat.util.fs.AppDirectory;
+import ch.bailu.aat.util.fs.FileAccess;
+import ch.bailu.aat.util.ui.AppLog;
+
+public class IconMapService extends VirtualService {
+    private final String NKEY_KEY = "class";
+    private final String NKEY_VALUE = "type";
+
+    private final static String MAP_FILE="iconmap.txt";
+
+
+    private final IconMap map;
+    private final IconCache cache;
+
+
+    public IconMapService(ServiceContext sc) {
+        super(sc);
+
+        cache = new IconCache(sc);
+
+        File directory = AppDirectory.getDataDirectory(getContext(), AppDirectory.DIR_OSM_FEATURES_ICONS);
+        map = new IconMap(directory.toString());
+
+        final File mapFile = new File(directory, MAP_FILE);
+
+        if (mapFile.exists()) {
+            try {
+                new IconMapParser(new FileAccess(mapFile), map);
+            } catch (IOException e) {
+                AppLog.e(getContext(), this, e);
+            }
+        }
+
+
+    }
+
+
+    public Bitmap getIconSVG(GpxPointInterface point, int size) {
+        return cache.getIcon(point, size);
+    }
+
+    public String getSVGIconPath(GpxAttributes attr) {
+        final IconMap.Icon icon = getIconEntry(attr);
+
+        if (icon != null) {
+
+            return icon.svg;
+        }
+        return null;
+    }
+
+
+    /*
+    public AppBitmap getIcon(GpxPointInterface point) {
+        return cache.getIcon(point);
+    }
+*/
+
+    private IconMap.Icon getIconEntry(GpxAttributes attr) {
+        for (int i=0; i<attr.size(); i++) {
+            IconMap.Icon icon = map.get(attr.getKey(i), attr.getValue(i));
+            if (icon != null) return icon;
+        }
+        return getIconEntryNominatimType(attr);
+
+    }
+
+
+    private IconMap.Icon getIconEntryNominatimType(GpxAttributes attr) {
+        String key = attr.get(NKEY_KEY);
+
+        if (key != null) {
+            String value = attr.get(NKEY_VALUE);
+            if (value != null)
+                return map.get(key, value);
+        }
+        return null;
+    }
+
+  /*
+    public String getIconPath(GpxAttributes attr) {
+        IconMap.Icon i= getIconEntry(attr);
+
+        if (i != null) return i.big;
+        return null;
+    }
+
+
+*/
+    private String getBigIconPath(String key, String value) {
+        final IconMap.Icon icon = map.get(key,value);
+
+        if (icon == null) {
+            return null;
+        }
+
+        return icon.big;
+    }
+
+
+
+    public void iconify(StringBuilder html, String key, String value) {
+        String icon = getBigIconPath(key, value);
+
+        if (icon != null) {
+            html.append("<p><img src=\"");
+            html.append(icon);
+            html.append("\"/></p>");
+        }
+    }
+
+
+
+    @Override
+    public void close() {
+        cache.close();
+    }
+
+
+    @Override
+    public void appendStatusText(StringBuilder builder) {
+        // TODO Auto-generated method stub
+
+    }
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **Blocking operation in constructor:** The constructor calls `new IconMapParser(new FileAccess(mapFile), map);`. Reading and parsing a file (`iconmap.txt`) can be a blocking and potentially time-consuming operation, especially if the file is large. If the `IconMapService` is instantiated on the main (UI) thread, this can cause Application Not Responding (ANR) errors or UI jank during application startup or service creation. This initialization work should ideally be performed off the main thread.
+2.  **Potential blocking operation in `getIconSVG`:** The method `getIconSVG` delegates to `cache.getIcon(point, size)`. While getting an item from a cache is typically fast (a lookup), a cache *miss* will likely involve reading, decoding, and processing icon data (such as SVG rendering) from storage. These operations are I/O and CPU-bound and can block the calling thread. If `getIconSVG` is called from the main (UI) thread, a cache miss can cause UI unresponsiveness or jank. Icon loading/processing, especially for formats like SVG, should ideally be handled asynchronously or off the main thread.

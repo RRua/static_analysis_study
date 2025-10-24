@@ -1,0 +1,335 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package ch.rmy.android.http_shortcuts;
+
+import android.annotation.SuppressLint;
+import android.app.AlertDialog;
+import android.content.ContentUris;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.provider.MediaStore.Images.Media;
+import android.view.ContextMenu;
+import android.view.ContextMenu.ContextMenuInfo;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import butterknife.Bind;
+import ch.rmy.android.http_shortcuts.http.HttpRequester;
+import ch.rmy.android.http_shortcuts.shortcuts.Header;
+import ch.rmy.android.http_shortcuts.shortcuts.PostParameter;
+import ch.rmy.android.http_shortcuts.shortcuts.Shortcut;
+import ch.rmy.android.http_shortcuts.shortcuts.ShortcutAdapter;
+import ch.rmy.android.http_shortcuts.shortcuts.ShortcutStorage;
+
+/**
+ * Main activity to list all shortcuts
+ *
+ * @author Roland Meyer
+ */
+public class ListActivity extends BaseActivity implements OnItemClickListener {
+
+    private static final String ACTION_INSTALL_SHORTCUT = "com.android.launcher.action.INSTALL_SHORTCUT";
+
+    @Bind(R.id.no_shortcuts)
+    TextView emptyListText;
+    @Bind(R.id.shortcut_list)
+    ListView shortcutList;
+
+    private ShortcutStorage shortcutStorage;
+    private ShortcutAdapter shortcutAdapter;
+
+    private boolean shortcutPlacementMode = false;
+    private boolean forwardedToEditor = false;
+
+    @SuppressLint("NewApi")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_list);
+
+        shortcutStorage = new ShortcutStorage(this);
+        shortcutAdapter = new ShortcutAdapter(this);
+
+        shortcutList.setOnItemClickListener(this);
+        shortcutList.setAdapter(shortcutAdapter);
+        registerForContextMenu(shortcutList);
+
+        forwardedToEditor = false;
+
+        ChangeLogDialog changeLog = new ChangeLogDialog(this, true);
+        if (!changeLog.isPermanentlyHidden() && !changeLog.wasAlreadyShown()) {
+            changeLog.show();
+        }
+    }
+
+    @Override
+    protected void enableUpArrow() {
+
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+
+        shortcutPlacementMode = Intent.ACTION_CREATE_SHORTCUT.equals(getIntent().getAction());
+
+        updateShortcutList();
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        MenuInflater inflater = getMenuInflater();
+        inflater.inflate(R.menu.list_activity_menu, menu);
+        return super.onCreateOptionsMenu(menu);
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.action_create_shortcut:
+                openEditorForCreation();
+                return true;
+            case R.id.action_settings:
+                Intent intent = new Intent(this, SettingsActivity.class);
+                startActivity(intent);
+                return true;
+            default:
+                return super.onOptionsItemSelected(item);
+        }
+    }
+
+    private void openEditorForCreation() {
+        Intent intent = new Intent(this, EditorActivity.class);
+        startActivityForResult(intent, EditorActivity.EDIT_SHORTCUT);
+    }
+
+    @Override
+    public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+        Shortcut shortcut = shortcutStorage.getShortcuts().get(position);
+
+        if (shortcutPlacementMode) {
+            Intent intent = getShortcutPlacementIntent(shortcut);
+            setResult(RESULT_OK, intent);
+            finish();
+        } else {
+            String action = PreferenceManager.getDefaultSharedPreferences(this).getString("click_behavior", "run");
+
+            switch (action) {
+                case "run":
+                    HttpRequester.executeShortcut(this, shortcut, shortcutStorage);
+                    break;
+                case "edit":
+                    editShortcut(shortcut);
+                    break;
+                case "menu":
+                    view.showContextMenu();
+                    break;
+            }
+        }
+    }
+
+    @Override
+    public void onCreateContextMenu(ContextMenu menu, View v, ContextMenuInfo menuInfo) {
+        super.onCreateContextMenu(menu, v, menuInfo);
+
+        AdapterView.AdapterContextMenuInfo info = (AdapterView.AdapterContextMenuInfo) menuInfo;
+        Shortcut shortcut = shortcutStorage.getShortcuts().get(info.position);
+
+        menu.setHeaderTitle(shortcut.getName());
+
+        menu.add(0, 0, 0, R.string.action_place);
+        menu.add(0, 1, 0, R.string.action_run);
+        menu.add(0, 2, 0, R.string.action_edit);
+        menu.add(0, 3, 0, R.string.action_move_up);
+        menu.add(0, 4, 0, R.string.action_move_down);
+        menu.add(0, 5, 0, R.string.action_duplicate);
+        menu.add(0, 6, 0, R.string.action_delete);
+    }
+
+    @Override
+    public boolean onContextItemSelected(MenuItem item) {
+        AdapterView.AdapterContextMenuInfo info = (AdapterView.AdapterContextMenuInfo) item.getMenuInfo();
+
+        final Shortcut shortcut = shortcutStorage.getShortcuts().get(info.position);
+
+        switch (item.getItemId()) {
+            case 0: // place shortcut
+                Intent shortcutPlacementIntent = getShortcutPlacementIntent(shortcut);
+                sendBroadcast(shortcutPlacementIntent);
+                return true;
+            case 1: // run
+                HttpRequester.executeShortcut(this, shortcut, shortcutStorage);
+                return true;
+            case 2: // edit
+                editShortcut(shortcut);
+                return true;
+            case 3: // move up
+                shortcut.setPosition(shortcut.getPosition() - 1);
+                shortcutStorage.storeShortcut(shortcut);
+                updateShortcutList();
+                return true;
+            case 4: // move down
+                shortcut.setPosition(shortcut.getPosition() + 1);
+                shortcutStorage.storeShortcut(shortcut);
+                updateShortcutList();
+                return true;
+            case 5: // duplicate
+                String newName = String.format(getText(R.string.copy).toString(), shortcut.getName());
+                Shortcut newShortcut = shortcut.duplicate(newName);
+                long newId = shortcutStorage.storeShortcut(newShortcut);
+
+                List<PostParameter> oldParameters = shortcutStorage.getPostParametersByID(shortcut.getID());
+                List<PostParameter> newParameters = new ArrayList<PostParameter>();
+                for (PostParameter oldParameter : oldParameters) {
+                    newParameters.add(new PostParameter(0, oldParameter.getKey(), oldParameter.getValue()));
+                }
+                shortcutStorage.storePostParameters(newId, newParameters);
+
+                List<Header> oldHeaders = shortcutStorage.getHeadersByID(shortcut.getID());
+                List<Header> newHeaders = new ArrayList<Header>();
+                for (Header oldHeader : oldHeaders) {
+                    newHeaders.add(new Header(0, oldHeader.getKey(), oldHeader.getValue()));
+                }
+                shortcutStorage.storeHeaders(newId, newHeaders);
+
+                updateShortcutList();
+
+                Toast.makeText(this, String.format(getText(R.string.shortcut_duplicated).toString(), shortcut.getName()), Toast.LENGTH_SHORT).show();
+
+                return true;
+            case 6: // delete
+                new AlertDialog.Builder(this).setTitle(R.string.confirm_delete_title).setMessage(R.string.confirm_delete_message)
+                        .setPositiveButton(android.R.string.yes, new DialogInterface.OnClickListener() {
+
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                shortcutStorage.deleteShortcut(shortcut);
+                                updateShortcutList();
+                            }
+
+                        }).setNegativeButton(android.R.string.no, null).show();
+                return true;
+        }
+
+        return false;
+    }
+
+    private Intent getShortcutPlacementIntent(Shortcut shortcut) {
+        Intent shortcutIntent = new Intent(this, ExecuteActivity.class);
+        shortcutIntent.setAction(ExecuteActivity.ACTION_EXECUTE_SHORTCUT);
+
+        shortcutIntent.setData(ContentUris.withAppendedId(Uri.fromParts("content", getPackageName(), null), shortcut.getID()));
+
+        Intent addIntent = new Intent();
+        addIntent.putExtra(Intent.EXTRA_SHORTCUT_INTENT, shortcutIntent);
+        addIntent.putExtra(Intent.EXTRA_SHORTCUT_NAME, shortcut.getName());
+        if (shortcut.getIconName() != null) {
+
+            Uri uri = shortcut.getIconURI(this);
+            Bitmap icon;
+            try {
+                icon = Media.getBitmap(this.getContentResolver(), uri);
+                addIntent.putExtra(Intent.EXTRA_SHORTCUT_ICON, icon);
+
+            } catch (Exception e) {
+                addIntent.putExtra(Intent.EXTRA_SHORTCUT_ICON_RESOURCE, Intent.ShortcutIconResource.fromContext(getApplicationContext(), Shortcut.DEFAULT_ICON));
+            }
+        } else {
+            addIntent.putExtra(Intent.EXTRA_SHORTCUT_ICON_RESOURCE, Intent.ShortcutIconResource.fromContext(getApplicationContext(), Shortcut.DEFAULT_ICON));
+        }
+
+        addIntent.setAction(ACTION_INSTALL_SHORTCUT);
+
+        return addIntent;
+    }
+
+    protected void onActivityResult(int requestCode, int resultCode, Intent intent) {
+        if (requestCode == EditorActivity.EDIT_SHORTCUT && resultCode == RESULT_OK) {
+            updateShortcutList();
+
+            if (shortcutPlacementMode) {
+                long shortcutID = intent.getLongExtra(EditorActivity.EXTRA_SHORTCUT_ID, 0);
+                Shortcut shortcut = shortcutStorage.getShortcutByID(shortcutID);
+                Intent shortcutIntent = getShortcutPlacementIntent(shortcut);
+                setResult(RESULT_OK, shortcutIntent);
+                finish();
+            }
+        }
+    }
+
+    private void updateShortcutList() {
+        List<Shortcut> shortcuts = shortcutStorage.getShortcuts();
+        shortcutAdapter.clear();
+        shortcutAdapter.addAll(shortcuts);
+
+        if (shortcuts.isEmpty()) {
+
+            if (!forwardedToEditor && shortcutPlacementMode) {
+                forwardedToEditor = true;
+                openEditorForCreation();
+            }
+
+            emptyListText.setVisibility(View.VISIBLE);
+        } else {
+            forwardedToEditor = true;
+            emptyListText.setVisibility(View.GONE);
+        }
+    }
+
+    private void editShortcut(Shortcut shortcut) {
+        Intent intent = new Intent(this, EditorActivity.class);
+        intent.putExtra(EditorActivity.EXTRA_SHORTCUT_ID, shortcut.getID());
+        startActivityForResult(intent, EditorActivity.EDIT_SHORTCUT);
+    }
+
+}
+
+
+    Identify any of these issues:
+    CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string; just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+BigIntegerInstantiation: 
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+1. StaticBitmap
+2. AvoidInstantiatingObjectsInLoops (in the duplication logic for PostParameters and Headers)
+3. TooFewBranchesForSwitch

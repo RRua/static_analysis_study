@@ -1,0 +1,187 @@
+
+    Given the following performance issue:
+    URLCaching
+    This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+HttpURLConnection conn = (HttpURLConnection) new URL("https://api.example.com/data").openConnection();
+InputStream is = conn.getInputStream();
+
+
+
+
+Expected fix:
+
+
+HttpURLConnection conn = (HttpURLConnection) new URL("https://api.example.com/data").openConnection();
+String cachedETag = getCachedETag("data"); // Retrieve stored ETag
+if (cachedETag != null) {
+    conn.setRequestProperty("If-None-Match", cachedETag);
+}
+if (conn.getResponseCode() == HttpURLConnection.HTTP_NOT_MODIFIED) {
+    reuseCachedData(); 
+} else {
+    String newETag = conn.getHeaderField("ETag");
+    saveCachedETag("data", newETag); 
+    processData(conn.getInputStream());
+}
+
+
+Example 2:
+HttpURLConnection conn = (HttpURLConnection) new URL("https://api.example.com/image.png").openConnection();  
+InputStream is = conn.getInputStream();  
+
+
+
+Expected fix:
+
+
+
+HttpURLConnection conn = (HttpURLConnection) new URL("https://api.example.com/image.png").openConnection();  
+long lastModified = SharedPrefs.getLong("image_last_modified");  
+if (lastModified > 0) {  
+    conn.setRequestProperty("If-Modified-Since", new Date(lastModified).toString());  
+}  
+if (conn.getResponseCode() == 304) {  
+    // Use cached image  
+} else {  
+    long newLastModified = conn.getHeaderFieldDate("Last-Modified", 0);  
+    SharedPrefs.save("image_last_modified", newLastModified);  
+    processImage(conn.getInputStream());  
+}  
+
+
+    And the following code to be analyzed:
+    
+    /*
+    Copyright 2020 Julien STEPHAN (stephan-julien@laposte.net)
+
+    This file is part of YARC.
+
+    YARC is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Foobar is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with YARC. If not, see <https://www.gnu.org/licenses/>
+
+ */
+
+package com.jstephan.yarc;
+
+import android.util.JsonReader;
+
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.TreeSet;
+
+final class ExchangeRateApi extends RateConverter {
+    private final String apiURL = "https://api.exchangeratesapi.io/latest";
+    private String lastUpdateDate;
+    private String errorMessage;
+    private TreeSet<Currency> currencies;
+
+    ExchangeRateApi() {
+        currencies = new TreeSet<>();
+    }
+
+    @Override
+    public boolean requireToken() {
+        return false;
+    }
+
+    @Override
+    public String getApiUrl() {
+        return apiURL;
+    }
+
+    @Override
+    public String getLastUpdateDate() {
+        return lastUpdateDate;
+    }
+
+    @Override
+    public String getName() {
+        return "Exchange Rate Api";
+    }
+
+    @Override
+    public String getWebsite() {
+        return "http://exchangeratesapi.io/";
+    }
+
+    @Override
+    public TreeSet<Currency> getCurrencies() {
+        return currencies;
+    }
+
+    @Override
+    public Integer fetchRates() {
+        URL url;
+        HttpURLConnection request;
+        JsonReader jsonReader;
+
+        try {
+            Currency currency;
+            url = new URL(apiURL);
+            request = (HttpURLConnection) url.openConnection();
+            request.connect();
+            jsonReader = new JsonReader(new InputStreamReader((InputStream) request.getContent()));
+
+            jsonReader.beginObject();
+            while (jsonReader.hasNext()) {
+                String key = jsonReader.nextName();
+                switch (key) {
+                    case "base":
+                        //todo handle error
+                        currency = Currency.isoCodeToCurrency(jsonReader.nextString());
+                        currency.setRate("1.0");
+                        currencies.add(currency);
+                        break;
+                    case "date":
+                        lastUpdateDate = jsonReader.nextString();
+                        break;
+                    case "rates":
+                        jsonReader.beginObject();
+                        while (jsonReader.hasNext()) {
+                            currency = Currency.isoCodeToCurrency(jsonReader.nextName());
+                            double rate = jsonReader.nextDouble();
+                            currency.setRate(Double.toString(rate));
+                            currencies.add(currency);
+                        }
+                        jsonReader.endObject();
+                        break;
+                    default:
+                        jsonReader.skipValue();
+                        break;
+                }
+            }
+            jsonReader.endObject();
+            jsonReader.close();
+            request.disconnect();
+        } catch (Exception e) {
+            errorMessage = e.getMessage();
+            return ERROR;
+        }
+
+        return SUCCESS;
+    }
+
+    @Override
+    public String getErrorMessage() {
+        return errorMessage;
+    }
+}
+
+    
+    Analyze the code above and evaluate if the URLCaching issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm looking at the code provided for the `ExchangeRateApi` class, specifically the `fetchRates()` method. The goal is to determine whether this code exhibits the URLCaching issue as described.  First, I need to understand what the URLCaching issue is. From the examples given, it seems that the issue arises when an application fetches data from a URL without checking if the data has changed since the last request. This can lead to unnecessary network requests and data usage, which is inefficient and could drain battery life on mobile devices.  In the examples provided, the solution involves using caching mechanisms. For instance, in Example 1, an ETag is used. The application checks if the cached ETag matches the one from the server; if it does, it reuses the cached data. In Example 2, the Last-Modified header is used similarly to determine if the data has changed.  Now, looking at the `fetchRates()` method in the `ExchangeRateApi` class:  1. **Network Request**: The method creates a `URL` object and opens a connection using `HttpURLConnection`. It then connects to the URL and reads the response using a `JsonReader`.  2. **Data Handling**: The method parses the JSON response, extracting the base currency, the date of the last update, and the exchange rates. It then populates a set of `Currency` objects with this data.  3. **Error Handling**: If any exception occurs during this process, an error message is set, and an error code is returned.  4. **Caching Mechanism**: I'm looking for any signs that the method checks for cached data or uses headers like ETag or Last-Modified to avoid unnecessary network requests. From the code provided, there doesn't seem to be any such mechanism in place.  5. **Potential Issues**: Since the method always fetches data from the URL without checking if the data has changed, it could be making redundant network requests. This aligns with the URLCaching issue described.  6. **Possible Fixes**: To address this, the method could be modified to include checks using ETag or Last-Modified headers, similar to the examples provided. This would involve storing the ETag or Last-Modified value from the previous request and using it in subsequent requests to determine if the data has changed.  In conclusion, the `fetchRates()` method in the `ExchangeRateApi` class does not implement any caching mechanism to avoid unnecessary network requests. Therefore, it exhibits the URLCaching issue.   Exists

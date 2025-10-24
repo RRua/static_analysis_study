@@ -1,0 +1,95 @@
+
+    Given the following performance issue:
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses HandlerThread with proper lifecycle management
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses a coroutine with proper lifecycle management
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.dkanada.chip.async;
+
+import android.util.Log;
+
+import com.dkanada.chip.core.Core;
+import com.dkanada.chip.interfaces.EventListener;
+import com.dkanada.chip.views.GameView;
+
+public class GameThread extends Thread implements EventListener {
+    GameView gameView;
+
+    public GameThread(GameView view) {
+        gameView = view;
+    }
+
+    @Override
+    public void run() {
+        Log.e("GameThread: ", "START THREAD");
+        Core core = new Core(this);
+        while (true) {
+            core.step();
+            try {
+                sleep(1);
+            } catch (Exception e) {
+                // nothing
+            }
+        }
+    }
+
+    @Override
+    public void updateDisplay(byte[][] array) {
+        gameView.setDisplay(array);
+        gameView.postInvalidate();
+    }
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to threads not being properly stopped, which could cause memory leaks. Let me go through this step by step.  First, I remember that in Android, if a thread is started and not properly managed, it can remain in memory even after the activity is destroyed. This is because the thread itself is considered a garbage collector root, so the GC won't collect it if it's still running. That's a problem because it can lead to memory leaks, causing the app to consume more memory over time.  Looking at the provided code, there's a class called GameThread that extends Thread and implements EventListener. The constructor takes a GameView and assigns it to a member variable. The run() method has an infinite loop where it calls core.step() and then sleeps for 1 millisecond. There's also an updateDisplay method that updates the game view.  Now, the key here is to see if the thread is ever stopped. In the run() method, there's a while(true) loop, which means the thread will run indefinitely until it's explicitly stopped. I don't see any condition in the loop that would break it, so the thread will keep running as long as the app is alive.  Next, I check if there's any code that stops the thread. The GameThread class itself doesn't have a stop method, and I don't see any calls to stop() or interrupt() elsewhere in the code. Since the thread is started but never stopped, it will continue running even after the activity is destroyed, which is a problem.  I also notice that the thread is implementing EventListener, which probably means it's listening for some events. However, without proper cleanup, even if the activity is destroyed, the thread remains, holding onto the GameView and other resources, leading to a memory leak.  In the examples provided earlier, the fixes involved using HandlerThread with proper lifecycle management or coroutines with scopes that can be canceled. In this case, the GameThread isn't using any of those best practices. It's a raw thread without any mechanism to stop it when the activity's lifecycle ends.  So, putting it all together, the thread is started in the activity's onCreate() method, runs indefinitely, and isn't stopped when the activity is destroyed. This means the thread will remain in memory, causing a memory leak. Therefore, the performance issue exists in this code.   The performance issue exists in the provided code because the GameThread runs indefinitely without a mechanism to stop it when the activity is destroyed, leading to a memory leak.  **Answer:** Exists

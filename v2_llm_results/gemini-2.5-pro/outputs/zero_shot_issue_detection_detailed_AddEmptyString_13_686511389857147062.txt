@@ -1,0 +1,542 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package allen.town.focus.twitter.activities;
+/*
+ *
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import static code.name.monkey.appthemehelper.constants.ThemeConstants.TAB_TEXT_MODE;
+
+import android.app.ActivityOptions;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.transition.ChangeBounds;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.Menu;
+import android.view.View;
+import android.view.Window;
+import android.view.animation.Animation;
+import android.view.animation.AnimationUtils;
+
+import androidx.fragment.app.Fragment;
+import androidx.preference.PreferenceManager;
+import androidx.viewpager.widget.ViewPager;
+
+import com.google.android.material.floatingactionbutton.FloatingActionButton;
+
+import org.greenrobot.eventbus.EventBus;
+
+import allen.town.focus.twitter.BuildConfig;
+import allen.town.focus.twitter.R;
+import allen.town.focus.twitter.activities.compose.ComposeActivity;
+import allen.town.focus.twitter.activities.drawer_activities.DrawerActivity;
+import allen.town.focus.twitter.activities.main_fragments.MainFragment;
+import allen.town.focus.twitter.activities.setup.material_login.MaterialLogin;
+import allen.town.focus.twitter.adapters.MainDrawerArrayAdapter;
+import allen.town.focus.twitter.adapters.TimelinePagerAdapter;
+import allen.town.focus.twitter.api.session.AccountSessionManager;
+import allen.town.focus.twitter.data.sq_lite.DMDataSource;
+import allen.town.focus.twitter.data.sq_lite.FavoriteUsersDataSource;
+import allen.town.focus.twitter.data.sq_lite.FollowersDataSource;
+import allen.town.focus.twitter.data.sq_lite.HomeDataSource;
+import allen.town.focus.twitter.data.sq_lite.InteractionsDataSource;
+import allen.town.focus.twitter.data.sq_lite.ListDataSource;
+import allen.town.focus.twitter.data.sq_lite.MentionsDataSource;
+import allen.town.focus.twitter.event.AuthFailedEvent;
+import allen.town.focus.twitter.receivers.IntentConstant;
+import allen.town.focus.twitter.services.SendScheduledTweet;
+import allen.town.focus.twitter.settings.AppSettings;
+import allen.town.focus.twitter.utils.NotificationUtils;
+import allen.town.focus.twitter.utils.PermissionModelUtils;
+import allen.town.focus.twitter.utils.UpdateUtils;
+import allen.town.focus_common.ad.ConsentRequestManager;
+import allen.town.focus_common.dialog.RatingDialog;
+import allen.town.focus_common.extensions.ActivityThemeExtensionsUtils;
+import allen.town.focus_common.extensions.ColorExtensionsUtils;
+import allen.town.focus_common.inappupdate.InAppPlayUpdateUtil;
+import allen.town.focus_common.util.BasePreferenceUtil;
+import allen.town.focus_common.views.AccentMaterialDialog;
+
+
+public class MainActivity extends DrawerActivity implements SharedPreferences.OnSharedPreferenceChangeListener {
+
+    public static boolean isPopup;
+    public static Context sContext;
+
+    public static FloatingActionButton sendButton;
+    public static boolean showIsRunning = false;
+    public static boolean hideIsRunning = false;
+    public static Handler sendHandler;
+    public static Runnable showSend = new Runnable() {
+        @Override
+        public void run() {
+            if (sendButton.getVisibility() == View.GONE && !showIsRunning) {
+
+                Animation anim = AnimationUtils.loadAnimation(sContext, R.anim.fab_in);
+                anim.setAnimationListener(new Animation.AnimationListener() {
+                    @Override
+                    public void onAnimationStart(Animation animation) {
+                        showIsRunning = true;
+                    }
+
+                    @Override
+                    public void onAnimationEnd(Animation animation) {
+                        sendButton.setVisibility(View.VISIBLE);
+                        showIsRunning = false;
+                    }
+
+                    @Override
+                    public void onAnimationRepeat(Animation animation) {
+
+                    }
+                });
+                sendButton.startAnimation(anim);
+            }
+        }
+    };
+    public static Runnable hideSend = new Runnable() {
+        @Override
+        public void run() {
+            if (sendButton.getVisibility() == View.VISIBLE && !hideIsRunning) {
+                Animation anim = AnimationUtils.loadAnimation(sContext, R.anim.fab_out);
+                anim.setAnimationListener(new Animation.AnimationListener() {
+                    @Override
+                    public void onAnimationStart(Animation animation) {
+                        hideIsRunning = true;
+                    }
+
+                    @Override
+                    public void onAnimationEnd(Animation animation) {
+                        sendButton.setVisibility(View.GONE);
+                        hideIsRunning = false;
+                    }
+
+                    @Override
+                    public void onAnimationRepeat(Animation animation) {
+
+                    }
+                });
+                anim.setDuration(ANIM_DURATION);
+                sendButton.startAnimation(anim);
+            }
+        }
+    };
+
+    public void topCurrentFragment() {
+        Intent top = new Intent(IntentConstant.TOP_TIMELINE_ACTION);
+        top.putExtra("fragment_number", mViewPager.getCurrentItem());
+        sendBroadcast(top);
+    }
+
+    public void showAwayFromTopToast() {
+        Intent toast = new Intent(IntentConstant.SHOW_TOAST_ACTION);
+        toast.putExtra("fragment_number", mViewPager.getCurrentItem());
+        sendBroadcast(toast);
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        addEntranceActivityName(MainActivity.class.getSimpleName());
+        AppSettings settings = AppSettings.getInstance(this);
+        if (settings.myScreenName == null || settings.myScreenName.isEmpty()) {
+            if (settings.currentAccount == 1) {
+                settings.sharedPrefs.edit().putInt(AppSettings.CURRENT_ACCOUNT, 2).commit();
+            } else {
+                settings.sharedPrefs.edit().putInt(AppSettings.CURRENT_ACCOUNT, 1).commit();
+            }
+
+            AppSettings.invalidate();
+        }
+        AccountSessionManager.getInstance().maybeUpdateLocalInfo();
+        UpdateUtils.checkUpdate(this);
+        //不要放在onresume中，否则即使点击不更新会一直走这个回调并且弹窗
+        InAppPlayUpdateUtil.checkGooglePlayInAppUpdate(this, BuildConfig.VERSION_CODE);
+
+        MainActivity.sendHandler = new Handler();
+
+        context = this;
+        sContext = this;
+        sharedPrefs = AppSettings.getSharedPreferences(context);
+
+        DrawerActivity.settings = AppSettings.getInstance(context);
+
+        try {
+            requestWindowFeature(Window.FEATURE_ACTION_BAR_OVERLAY);
+        } catch (Exception e) {
+
+        }
+
+        sharedPrefs.edit().putBoolean(AppSettings.REFRESH_ME, getIntent().getBooleanExtra("from_notification", false)).commit();
+
+        setUpTheme();
+        setUpWindow();
+        setContentView(R.layout.main_activity);
+        mViewPager = (ViewPager) findViewById(R.id.pager);
+        setUpDrawer(0, getResources().getString(R.string.timeline));
+
+        ActivityThemeExtensionsUtils.setNavigationBarColor(this, ColorExtensionsUtils.surfaceColor(this));
+        MainActivity.sendButton = (FloatingActionButton) findViewById(R.id.send_button);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            getWindow().setSharedElementExitTransition(new ChangeBounds());
+        }
+
+        MainActivity.sendHandler.postDelayed(showSend, 1000);
+        MainActivity.sendButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent compose = new Intent(context, ComposeActivity.class);
+                ActivityOptions opts = ActivityOptions.makeScaleUpAnimation(v, 0, 0,
+                        v.getMeasuredWidth(), v.getMeasuredHeight());
+                compose.putExtra("already_animated", true);
+                startActivity(compose, opts.toBundle());
+            }
+        });
+
+
+        if (!settings.isTwitterLoggedIn) {
+            // set the default theme for new users to be dark timeline style, with a dark app bar
+            AppSettings.getInstance(this).sharedPrefs.edit()
+                    .putString("timeline_pictures", "" + AppSettings.PICTURES_NORMAL)
+                    .putInt("material_theme_1", AppSettings.DEFAULT_THEME)
+                    .commit();
+            Intent login = new Intent(context, MaterialLogin.class);
+            startActivity(login);
+        } else {
+            //已经登录的用户才会去检查token是否有效
+        }
+
+        mSectionsPagerAdapter = new TimelinePagerAdapter(getSupportFragmentManager(), context, sharedPrefs, getIntent().getBooleanExtra("from_launcher", false));
+        int currAccount = sharedPrefs.getInt(AppSettings.CURRENT_ACCOUNT, 1);
+        int defaultPage = sharedPrefs.getInt(AppSettings.DEFAULT_TIMELINE_PAGE + currAccount, 0);
+        actionBar.setTitle(mSectionsPagerAdapter.getPageTitle(defaultPage));
+
+        mViewPager.setOnPageChangeListener(new ViewPager.OnPageChangeListener() {
+            public void onPageScrollStateChanged(int state) {
+                if (state == ViewPager.SCROLL_STATE_DRAGGING) {
+                    int count = mSectionsPagerAdapter.getCount();
+                    for (int i = 0; i < count; i++) {
+                        MainFragment f = (MainFragment) mSectionsPagerAdapter.getRealFrag(i);
+                        f.allowBackPress();
+                        f.resetVideoHandler();
+                    }
+                }
+            }
+
+            public void onPageScrolled(int position, float positionOffset, int positionOffsetPixels) {
+                showBars();
+            }
+
+            public void onPageSelected(int position) {
+                Fragment f = (Fragment) mSectionsPagerAdapter.getRealFrag(position);
+                if(f instanceof MainFragment){
+                    ((MainFragment)f).playCurrentVideos();
+                }
+
+
+                String title = "" + mSectionsPagerAdapter.getPageTitle(position);
+
+                MainDrawerArrayAdapter.setCurrent(context, position);
+                adapter.setSelectedItemId(position);
+                drawerList.invalidateViews();
+
+                actionBar.setTitle(title);
+            }
+        });
+
+        mViewPager.setAdapter(mSectionsPagerAdapter);
+        mViewPager.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        mViewPager.setCurrentItem(defaultPage);
+        MainDrawerArrayAdapter.setCurrent(this, defaultPage);
+        adapter.setSelectedItemId(defaultPage);
+
+        drawerList.invalidateViews();
+
+        if (getIntent().getBooleanExtra("from_launcher", false)) {
+            actionBar.setTitle(mSectionsPagerAdapter.getPageTitle(getIntent().getIntExtra("launcher_page", 0)));
+        }
+
+        mViewPager.setOffscreenPageLimit(TimelinePagerAdapter.MAX_EXTRA_PAGES);
+
+        final PermissionModelUtils permissionUtils = new PermissionModelUtils(this);
+
+            if (permissionUtils.needPermissionCheck()) {
+                permissionUtils.showPermissionExplanationThenAuthorization();
+            }
+
+        setLauncherPage();
+
+        if (getIntent().getBooleanExtra(AppSettings.FROM_DRAW, false)) {
+            mViewPager.setCurrentItem(getIntent().getIntExtra(AppSettings.PAGE_TO_OPEN, 1));
+        }
+
+        Log.v("Focus_for_Mastodon_starting", "ending on create");
+    }
+
+    /**
+     * 检查api key 是否还有效
+     */
+
+    private void showAuthInvalidDialog() {
+        new AccentMaterialDialog(
+                this,
+                R.style.MaterialAlertDialogTheme
+        )
+                .setMessage(getResources().getString(R.string.login_error))
+                .setPositiveButton(R.string.menu_logout, (dialogInterface, i) -> {
+                    EventBus.getDefault().post(
+                            new AuthFailedEvent()
+                    );
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .create()
+                .show();
+    }
+
+    public void setLauncherPage() {
+        // do nothing here
+    }
+
+    public void setUpWindow() {
+        // nothing here, will be overrode
+        MainActivity.isPopup = false;
+
+        if ((getIntent().getFlags() & 0x00002000) != 0) {
+            MainActivity.isPopup = true;
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        recreate();
+    }
+
+    @Override
+    public void onBackPressed() {
+
+        // this will go through all the current fragments and check if one has an expanded item
+        int count = mSectionsPagerAdapter.getCount();
+        boolean clicked = false;
+        for (int i = 0; i < count; i++) {
+            MainFragment f = (MainFragment) mSectionsPagerAdapter.getRealFrag(i);
+
+            // we only want it to quit if there is an expanded item and the view pager is currently looking at the
+            // page with that expanded item. If they swipe to mentions while something is expanded on the main
+            // timeline , then it should still quit if the back button is pressed
+
+            if (!f.allowBackPress() && mViewPager.getCurrentItem() == i) {
+                clicked = true;
+            }
+        }
+
+        if (!clicked) {
+            super.onBackPressed();
+        }
+    }
+
+    private void handleOpenPage() {
+        if (sharedPrefs.getBoolean(AppSettings.OPEN_A_PAGE, false)) {
+            sharedPrefs.edit().putBoolean(AppSettings.OPEN_A_PAGE, false).commit();
+            int page = sharedPrefs.getInt(AppSettings.OPEN_WHAT_PAGE, 1);
+            String title = "" + mSectionsPagerAdapter.getPageTitle(page);
+            actionBar.setTitle(title);
+            mViewPager.setCurrentItem(page);
+        }
+
+        //没有用到了
+        if (sharedPrefs.getBoolean("open_interactions", false)) {
+            sharedPrefs.edit().putBoolean("open_interactions", false).commit();
+            mDrawerLayout.openDrawer(Gravity.END);
+        }
+    }
+
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleOpenPage();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        handleOpenPage();
+        RatingDialog.check();
+        new ConsentRequestManager().showConsentForm(this);
+        PreferenceManager.getDefaultSharedPreferences(this).registerOnSharedPreferenceChangeListener(this);
+        try {
+            int current = mViewPager.getCurrentItem();
+            MainFragment currentFragment = (MainFragment) mSectionsPagerAdapter.getRealFrag(current);
+            currentFragment.scrollDown();
+        } catch (Exception e) {
+
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            HomeDataSource.getInstance(context).close();
+        } catch (Exception e) { }
+        try {
+            MentionsDataSource.getInstance(context).close();
+        } catch (Exception e) { }
+        try {
+            DMDataSource.getInstance(context).close();
+        } catch (Exception e) { }
+        try {
+            ListDataSource.getInstance(context).close();
+        } catch (Exception e) { }
+        try {
+            FollowersDataSource.getInstance(context).close();
+        } catch (Exception e) { }
+        try {
+            FavoriteUsersDataSource.getInstance(context).close();
+        } catch (Exception e) { }
+        try {
+            InteractionsDataSource.getInstance(context).close();
+        } catch (Exception e) { }
+
+        PreferenceManager.getDefaultSharedPreferences(this).unregisterOnSharedPreferenceChangeListener(this);
+        super.onDestroy();
+    }
+
+    public static boolean caughtstarting = false;
+
+    @Override
+    public void onStart() {
+        super.onStart();
+
+        MainActivity.isPopup = false;
+
+        Log.v("Focus_for_Mastodon_starting", "main activity starting");
+
+        sharedPrefs = AppSettings.getSharedPreferences(this);
+
+
+        if (sharedPrefs.getBoolean("launcher_frag_switch", false)) {
+
+            sharedPrefs.edit().putBoolean("launcher_frag_switch", false)
+                              .putBoolean(AppSettings.DONT_REFRESH, true).commit();
+
+            AppSettings.invalidate();
+
+            Log.v("Focus_for_Mastodon_theme", "no action bar overlay found, recreating");
+
+            finish();
+            overridePendingTransition(0, 0);
+            startActivity(getRestartIntent());
+            overridePendingTransition(0, 0);
+
+            MainActivity.caughtstarting = true;
+
+            // return so that it doesn't start the background refresh, that is what caused the dups.
+            sharedPrefs.edit().putBoolean("dont_refresh_on_start", true).commit();
+            return;
+        } else {
+            sharedPrefs.edit().putBoolean(AppSettings.DONT_REFRESH, false)
+                              .putBoolean(AppSettings.SHOULD_REFRESH, true).commit();
+
+            MainActivity.caughtstarting = false;
+        }
+
+        UpdateUtils.checkUpdate(this);
+        RatingDialog.init(this);
+
+        if (sharedPrefs.getBoolean("force_reverse_click", true)) {
+            sharedPrefs.edit().putBoolean("reverse_click_option", false)
+                    .putBoolean("force_reverse_click", false)
+                    .commit();
+        }
+
+        new Handler().postDelayed(() -> {
+            NotificationUtils.sendTestNotification(MainActivity.this);
+            SendScheduledTweet.scheduleNextRun(context);
+        }, 1000);
+    }
+
+    public Intent getRestartIntent() {
+        return new Intent(context, MainActivity.class);
+    }
+
+    @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        super.onPrepareOptionsMenu(menu);
+
+        if (settings.floatingCompose) {
+            menu.getItem(2).setVisible(false); // hide the compose button here
+        }
+
+        if (settings.tweetmarkerManualOnly) {
+            menu.getItem(7).setVisible(true);
+        }
+
+        return true;
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String key) {
+        if(key.equals(TAB_TEXT_MODE)){
+            navigationView.setLabelVisibilityMode(BasePreferenceUtil.getTabTitleMode());
+        }else if(key.equals("timeline_pictures")
+                || key.equals(AppSettings.WEB_PREVIEW_TIMELINE_KEY)
+        ){
+            postRecreate();
+        } else if(key.equals("text_size")){
+            clearAllAppcompactActivities(true);
+        }
+
+    }
+}
+
+
+    Identify any of these issues:
+    UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+RedundantNamespace: In Android XML documents, only specify the namespace on the root/document element. Namespace declarations elsewhere in the document are typically accidental leftovers from copy/pasting XML from other files or documentation.
+TooManyViews: Using too many views in a single layout is bad for performance. Consider using compound drawables or other tricks for reducing the number of views in this layout.The maximum view count defaults to 80 but can be configured with the environment variable ANDROID_LINT_MAX_VIEW_COUNT.
+TooDeepLayout: Layouts with too much nesting is bad for performance. Consider using a flatter layout (such as RelativeLayout or GridLayout).The default maximum depth is 10 but can be configured with the environment variable ANDROID_LINT_MAX_DEPTH.
+UseCompoundDrawables: A LinearLayout which contains an ImageView and a TextView can be more efficiently handled as a compound drawable (a single TextView, using the drawableTop, drawableLeft, drawableRight and/or drawableBottom attributes to draw one or more images adjacent to the text).
+UseOfBundledGooglePlayServices: Google Play services SDK's can be selectively included, which enables a smaller APK size. Consider declaring dependencies on individual Google Play services SDK's. If you are using Firebase API's(https://firebase.google.com/docs/android/setup), Android Studio's Tools → Firebase assistant window can automatically add just the dependencies needed for each feature.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+AddEmptyString, LogConditional

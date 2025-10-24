@@ -1,0 +1,646 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.sanad.gemini_2_dot_5_pro_preview.flappybird;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.AttributeSet;
+import android.util.Log;
+import android.view.Display;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.WindowManager;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+public class GameView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
+
+    private static final String TAG = "GameView";
+
+    // Game Thread
+    private Thread gameThread = null;
+    private volatile boolean isPlaying; // volatile for thread safety
+    private boolean isGameOver = false;
+
+    // Drawing
+    private SurfaceHolder surfaceHolder;
+    private Canvas canvas;
+    private Paint paint;
+    private Paint scorePaint; // Separate paint for score text
+
+    // Screen dimensions
+    private int screenWidth;
+    private int screenHeight;
+
+    // Game Objects
+    private Bitmap backgroundBitmap;
+    private Bitmap birdBitmap;
+    private Bitmap topPipeBitmap;
+    private Bitmap bottomPipeBitmap;
+
+    // Bird properties
+    private int birdX;
+    private int birdY;
+    private int birdVelocityY;
+    private final int GRAVITY = 1; // Adjust gravity strength
+    private final int FLAP_STRENGTH = -20; // Negative for upward velocity, adjust flap power
+
+    // Pipe properties
+    private List<PipePair> pipes;
+    private final int PIPE_SPEED = 7; // Adjust pipe scrolling speed
+    private final int PIPE_GAP = 500; // Adjust gap between top/bottom pipes
+    private final int PIPE_WIDTH = 150; // Adjust pipe width visually
+    private final int PIPE_SPAWN_DISTANCE = 450; // Distance between pipe pairs
+    private int lastPipeX; // Track the X position of the last spawned pipe
+
+    // Scoring
+    private int score = 0;
+    private Random random;
+
+    // Need Handler to post Runnable updates back to UI thread if needed, though not strictly required for drawing here
+    // private Handler handler;
+
+    // Timing for consistent updates (Optional but good practice)
+    private long lastFrameTime;
+    private final long TARGET_FRAME_TIME = 16; // Approx 60 FPS (1000ms / 60fps)
+
+    // Scaling factors (in case assets are not designed for screen density)
+    private float scaleFactorX = 1.0f;
+    private float scaleFactorY = 1.0f;
+    private int scaledBirdWidth;
+    private int scaledBirdHeight;
+    private int scaledPipeWidth;
+    // Pipe height will be determined dynamically
+
+    // --- Constructors ---
+    public GameView(Context context) {
+        super(context);
+        init(context);
+    }
+
+    public GameView(Context context, AttributeSet attrs) {
+        super(context, attrs);
+        init(context);
+    }
+
+    public GameView(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+        init(context);
+    }
+
+    // --- Initialization ---
+    private void init(Context context) {
+        surfaceHolder = getHolder();
+        surfaceHolder.addCallback(this);
+        setFocusable(true); // To receive touch events
+
+        // Get screen dimensions
+        WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+        Display display = wm.getDefaultDisplay();
+        Point size = new Point();
+        display.getSize(size); // Use getSize for modern approach
+        screenWidth = size.x;
+        screenHeight = size.y;
+
+        paint = new Paint();
+        scorePaint = new Paint();
+        scorePaint.setColor(Color.WHITE);
+        scorePaint.setTextSize(80); // Adjust score text size
+        scorePaint.setTextAlign(Paint.Align.LEFT);
+        scorePaint.setFakeBoldText(true); // Make score stand out
+        // Add shadow for better visibility
+        scorePaint.setShadowLayer(5.0f, 3.0f, 3.0f, Color.BLACK);
+
+
+        // Load and scale Bitmaps (handle potential nulls)
+        try {
+            backgroundBitmap = BitmapFactory.decodeResource(getResources(), R.drawable.background);
+            if (backgroundBitmap != null) {
+                backgroundBitmap = Bitmap.createScaledBitmap(backgroundBitmap, screenWidth, screenHeight, false);
+            } else {
+                Log.e(TAG, "Failed to load background bitmap");
+                // Maybe create a default colored background if loading fails
+                backgroundBitmap = Bitmap.createBitmap(screenWidth, screenHeight, Bitmap.Config.ARGB_8888);
+                backgroundBitmap.eraseColor(Color.CYAN); // Simple blue sky fallback
+            }
+
+            Bitmap originalBird = BitmapFactory.decodeResource(getResources(), R.drawable.bird);
+            if (originalBird != null) {
+                // Calculate desired bird size (e.g., a fraction of screen height)
+                scaledBirdHeight = screenHeight / 15; // Example size
+                // Calculate width based on aspect ratio
+                scaledBirdWidth = (int) (((float)scaledBirdHeight / originalBird.getHeight()) * originalBird.getWidth());
+                birdBitmap = Bitmap.createScaledBitmap(originalBird, scaledBirdWidth, scaledBirdHeight, false);
+            } else {
+                Log.e(TAG, "Failed to load bird bitmap");
+                // Handle error - maybe draw a simple shape?
+            }
+
+
+            Bitmap originalTopPipe = BitmapFactory.decodeResource(getResources(), R.drawable.pipe_top);
+            Bitmap originalBottomPipe = BitmapFactory.decodeResource(getResources(), R.drawable.pipe_bottom);
+            if (originalTopPipe != null && originalBottomPipe != null) {
+                scaledPipeWidth = screenWidth / 8; // Example width
+                // Heights will vary, so we keep originals for scaling later or scale to a large max height
+                // For simplicity, let's keep original pipes here and scale in draw/update logic if needed,
+                // or create scaled versions on the fly in PipePair.
+                // Let's just store the originals for now.
+                topPipeBitmap = originalTopPipe;
+                bottomPipeBitmap = originalBottomPipe;
+
+                // Alternative: Scale to a maximum possible height and clip later
+                // int maxPipeHeight = screenHeight;
+                // topPipeBitmap = Bitmap.createScaledBitmap(originalTopPipe, scaledPipeWidth, maxPipeHeight, false);
+                // bottomPipeBitmap = Bitmap.createScaledBitmap(originalBottomPipe, scaledPipeWidth, maxPipeHeight, false);
+
+            } else {
+                Log.e(TAG, "Failed to load pipe bitmaps");
+                // Handle error
+            }
+
+        } catch (Exception e) {
+            Log.e(TAG, "Error loading bitmaps: " + e.getMessage());
+            // Fallback drawing can be implemented here
+        }
+
+
+        random = new Random();
+        pipes = new ArrayList<>();
+
+        // handler = new Handler(Looper.getMainLooper()); // If needed for UI thread tasks
+
+        resetGame();
+    }
+
+    private void resetGame() {
+        birdX = screenWidth / 4; // Starting position
+        birdY = screenHeight / 2;
+        birdVelocityY = 0;
+        score = 0;
+        pipes.clear();
+        isGameOver = false;
+        lastPipeX = screenWidth; // Start spawning pipes immediately
+        spawnInitialPipes();
+        lastFrameTime = System.currentTimeMillis(); // Reset frame timer
+    }
+
+    private void spawnInitialPipes() {
+        // Spawn a couple of pipes off-screen initially to start the flow
+        int currentX = screenWidth + PIPE_SPAWN_DISTANCE; // Start well off-screen
+        for (int i = 0; i < 2; i++) {
+            addPipePair(currentX);
+            currentX += PIPE_SPAWN_DISTANCE;
+        }
+        lastPipeX = currentX - PIPE_SPAWN_DISTANCE; // Correct lastPipeX
+    }
+
+
+    // --- Game Loop ---
+    @Override
+    public void run() {
+        while (isPlaying) {
+            long currentTime = System.currentTimeMillis();
+            long elapsedTime = currentTime - lastFrameTime;
+
+            // Optional: Frame rate limiting / delta time (can be simpler without initially)
+            if (elapsedTime < TARGET_FRAME_TIME) {
+                try {
+                    Thread.sleep(TARGET_FRAME_TIME - elapsedTime);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); // Restore interrupt status
+                    Log.e(TAG, "Game thread interrupted", e);
+                }
+                // Recalculate elapsed time after sleep for more accuracy if needed
+                // currentTime = System.currentTimeMillis();
+                // elapsedTime = currentTime - lastFrameTime;
+            }
+            lastFrameTime = currentTime; // Use current time for next frame's calculation
+
+
+            if (!isGameOver) {
+                update();
+            }
+            draw();
+        }
+    }
+
+    // --- Update Game State ---
+    private void update() {
+        // 1. Apply Gravity to Bird
+        birdVelocityY += GRAVITY;
+        birdY += birdVelocityY;
+
+        // 2. Bird Bounds Check (Ground and Ceiling)
+        if (birdY < 0) { // Hit ceiling
+            birdY = 0;
+            birdVelocityY = 0; // Stop upward movement
+            // Optionally trigger game over on ceiling hit too
+            // gameOver();
+        }
+        if (birdY + scaledBirdHeight > screenHeight) { // Hit ground
+            birdY = screenHeight - scaledBirdHeight;
+            birdVelocityY = 0;
+            gameOver();
+            return; // Stop further updates if game over
+        }
+
+        // 3. Move Pipes
+        List<PipePair> pipesToRemove = new ArrayList<>();
+        boolean passedPipe = false;
+        for (PipePair pipe : pipes) {
+            pipe.x -= PIPE_SPEED;
+
+            // 4. Collision Detection
+            if (pipe.intersects(birdX, birdY, scaledBirdWidth, scaledBirdHeight)) {
+                gameOver();
+                return; // Stop updates
+            }
+
+            // 5. Scoring
+            if (!pipe.isScored && birdX > pipe.x + scaledPipeWidth) {
+                score++;
+                pipe.isScored = true;
+                passedPipe = true; // Flag that we passed a pipe this frame (optional)
+                Log.d(TAG,"Score: " + score);
+            }
+
+            // 6. Remove Off-screen Pipes
+            if (pipe.x + scaledPipeWidth < 0) {
+                pipesToRemove.add(pipe);
+            }
+        }
+        pipes.removeAll(pipesToRemove);
+
+        // 7. Spawn New Pipes
+        // Check if the last spawned pipe has moved enough to spawn a new one
+        if (!pipes.isEmpty()) {
+            lastPipeX = pipes.get(pipes.size() - 1).x; // Get the x of the rightmost pipe
+        } else {
+            lastPipeX = 0; // Reset if no pipes exist, ensure spawning starts
+        }
+
+        if (screenWidth - lastPipeX >= PIPE_SPAWN_DISTANCE) {
+            addPipePair(screenWidth); // Spawn just off the right edge
+        }
+
+        // Optional: Add sound effects here if passedPipe is true
+    }
+
+    private void addPipePair(int startX) {
+        // Calculate height for the top pipe's bottom edge
+        int minTopPipeHeight = screenHeight / 8; // Ensure minimum space
+        int maxTopPipeHeight = screenHeight - PIPE_GAP - minTopPipeHeight; // Max height for top pipe bottom edge
+        int topPipeBottomY = random.nextInt(maxTopPipeHeight - minTopPipeHeight + 1) + minTopPipeHeight;
+
+        pipes.add(new PipePair(startX, topPipeBottomY));
+        Log.d(TAG, "Added pipe pair at x=" + startX + ", topPipeBottomY=" + topPipeBottomY);
+    }
+
+    private void gameOver() {
+        if (!isGameOver) {
+            Log.d(TAG, "Game Over!");
+            isGameOver = true;
+            // Optionally stop the bird's horizontal movement if it had any
+            // Play sound effect, show Game Over screen etc.
+        }
+    }
+
+
+    // --- Draw Frame ---
+    private void draw() {
+        if (surfaceHolder.getSurface().isValid()) {
+            try {
+                canvas = surfaceHolder.lockCanvas();
+                if (canvas != null) {
+                    synchronized (surfaceHolder) {
+                        // 1. Draw Background
+                        if (backgroundBitmap != null) {
+                            canvas.drawBitmap(backgroundBitmap, 0, 0, paint);
+                        } else {
+                            canvas.drawColor(Color.CYAN); // Fallback color
+                        }
+
+
+                        // 2. Draw Pipes
+                        for (PipePair pipe : pipes) {
+                            pipe.draw(canvas);
+                        }
+
+                        // 3. Draw Bird
+                        if (birdBitmap != null) {
+                            canvas.drawBitmap(birdBitmap, birdX, birdY, paint);
+                        } else {
+                            // Fallback: draw a rectangle if bird bitmap failed
+                            paint.setColor(Color.YELLOW);
+                            canvas.drawRect(birdX, birdY, birdX + scaledBirdWidth, birdY + scaledBirdHeight, paint);
+                        }
+
+                        // 4. Draw Score
+                        canvas.drawText("Score: " + score, 50, 100, scorePaint);
+
+                        // 5. Draw Game Over Text (if applicable)
+                        if (isGameOver) {
+                            drawGameOverScreen(canvas);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Error during drawing: " + e.getMessage());
+            }
+            finally {
+                if (canvas != null) {
+                    try {
+                        surfaceHolder.unlockCanvasAndPost(canvas);
+                    } catch (Exception e) {
+                        Log.e(TAG, "Error unlocking canvas: " + e.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    private void drawGameOverScreen(Canvas canvas) {
+        Paint gameOverPaint = new Paint();
+        gameOverPaint.setColor(Color.RED);
+        gameOverPaint.setTextSize(120);
+        gameOverPaint.setTextAlign(Paint.Align.CENTER);
+        gameOverPaint.setFakeBoldText(true);
+        gameOverPaint.setShadowLayer(10.0f, 5.0f, 5.0f, Color.BLACK);
+
+        Paint instructionPaint = new Paint(gameOverPaint); // Copy properties
+        instructionPaint.setTextSize(60);
+        instructionPaint.setFakeBoldText(false);
+        instructionPaint.setColor(Color.WHITE);
+
+
+        int centerX = screenWidth / 2;
+        int centerY = screenHeight / 2;
+
+        canvas.drawText("Game Over!", centerX, centerY - 80, gameOverPaint);
+        canvas.drawText("Score: " + score, centerX, centerY, instructionPaint);
+        canvas.drawText("Tap to Restart", centerX, centerY + 80, instructionPaint);
+    }
+
+
+    // --- Input Handling ---
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            if (isGameOver) {
+                // Restart the game on tap if game over
+                resetGame();
+            } else {
+                // Flap the bird
+                birdVelocityY = FLAP_STRENGTH;
+                // Play flap sound effect here
+            }
+            return true; // Indicate event was handled
+        }
+        return super.onTouchEvent(event);
+    }
+
+
+    // --- SurfaceHolder.Callback Methods ---
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        Log.d(TAG, "Surface Created");
+        // Surface is ready, safe to start the game loop
+        if (gameThread == null || !gameThread.isAlive()) {
+            isPlaying = true;
+            gameThread = new Thread(this);
+            gameThread.start();
+            lastFrameTime = System.currentTimeMillis(); // Initialize frame timer when thread starts
+        } else {
+            // If thread exists but was paused, just set isPlaying
+            isPlaying = true;
+            lastFrameTime = System.currentTimeMillis(); // Re-initialize timer on resume
+        }
+
+        // Ensure game state is appropriate (might need reset if resuming from pause)
+        if (isGameOver) {
+            // Keep game over state if surface recreated after game over
+        } else if (pipes.isEmpty()) { // If surface created first time or after full stop
+            resetGame();
+        }
+
+
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        Log.d(TAG, "Surface Changed: " + width + "x" + height);
+        // Handle screen size changes if necessary (e.g., orientation change, though we lock it)
+        // We get dimensions in init, but could update here if needed.
+        screenWidth = width;
+        screenHeight = height;
+        // Re-scale assets if necessary based on new dimensions
+        // Re-calculate bird/pipe sizes, etc.
+        // backgroundBitmap = Bitmap.createScaledBitmap(backgroundBitmap, screenWidth, screenHeight, false); // Example
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        Log.d(TAG, "Surface Destroyed");
+        // Surface is gone, must stop the game loop thread
+        pause();
+    }
+
+    // --- Control Methods ---
+    public void pause() {
+        Log.d(TAG, "Pausing game thread");
+        isPlaying = false;
+        try {
+            if (gameThread != null) {
+                gameThread.join(); // Wait for thread to finish
+                gameThread = null; // Clean up thread reference
+            }
+        } catch (InterruptedException e) {
+            Log.e(TAG, "Error joining game thread", e);
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public void resume() {
+        Log.d(TAG, "Resuming game thread");
+        // Game thread will be restarted in surfaceCreated
+        // If the surface wasn't destroyed, we might need to manually restart here,
+        // but standard lifecycle handles this via surfaceCreated.
+        // isPlaying = true; // Let surfaceCreated handle thread start
+    }
+
+    // --- Helper PipePair Class ---
+    private class PipePair {
+        int x;
+        int topPipeBottomY; // Y-coordinate of the bottom edge of the top pipe
+        boolean isScored = false;
+
+        Rect topPipeRect = new Rect();
+        Rect bottomPipeRect = new Rect();
+
+        PipePair(int x, int topPipeBottomY) {
+            this.x = x;
+            this.topPipeBottomY = topPipeBottomY;
+        }
+
+        void draw(Canvas canvas) {
+            if (topPipeBitmap != null && bottomPipeBitmap != null) {
+                // Draw top pipe (anchored to top)
+                int topPipeHeight = topPipeBottomY; // Height is simply its bottom Y
+                // Source rect: Use whole bitmap height
+                Rect srcTop = new Rect(0, 0, topPipeBitmap.getWidth(), topPipeBitmap.getHeight());
+                // Destination rect: Scale height correctly
+                topPipeRect.set(x, 0, x + scaledPipeWidth, topPipeHeight); // Draw from top edge down
+                canvas.drawBitmap(topPipeBitmap, srcTop, topPipeRect, paint);
+
+
+                // Draw bottom pipe (anchored to bottom)
+                int bottomPipeTopY = topPipeBottomY + PIPE_GAP;
+                int bottomPipeHeight = screenHeight - bottomPipeTopY;
+                // Source rect: Use whole bitmap height
+                Rect srcBottom = new Rect(0, 0, bottomPipeBitmap.getWidth(), bottomPipeBitmap.getHeight());
+                // Destination rect: Scale height correctly
+                bottomPipeRect.set(x, bottomPipeTopY, x + scaledPipeWidth, screenHeight); // Draw from gap bottom down to screen bottom
+                canvas.drawBitmap(bottomPipeBitmap, srcBottom, bottomPipeRect, paint);
+
+            } else {
+                // Fallback drawing if bitmaps failed
+                paint.setColor(Color.GREEN);
+                // Top Pipe
+                topPipeRect.set(x, 0, x + scaledPipeWidth, topPipeBottomY);
+                canvas.drawRect(topPipeRect, paint);
+                // Bottom Pipe
+                int bottomPipeTopY = topPipeBottomY + PIPE_GAP;
+                bottomPipeRect.set(x, bottomPipeTopY, x + scaledPipeWidth, screenHeight);
+                canvas.drawRect(bottomPipeRect, paint);
+            }
+        }
+
+        boolean intersects(int birdX, int birdY, int birdWidth, int birdHeight) {
+            Rect birdRect = new Rect(birdX, birdY, birdX + birdWidth, birdY + birdHeight);
+            // Update pipe rects just before check (needed if not updated in draw every frame)
+            topPipeRect.set(x, 0, x + scaledPipeWidth, topPipeBottomY);
+            int bottomPipeTopY = topPipeBottomY + PIPE_GAP;
+            bottomPipeRect.set(x, bottomPipeTopY, x + scaledPipeWidth, screenHeight);
+
+            return Rect.intersects(birdRect, topPipeRect) || Rect.intersects(birdRect, bottomPipeRect);
+        }
+    }
+}
+
+    Identify any of these issues:
+    UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+RedundantNamespace: In Android XML documents, only specify the namespace on the root/document element. Namespace declarations elsewhere in the document are typically accidental leftovers from copy/pasting XML from other files or documentation.
+TooManyViews: Using too many views in a single layout is bad for performance. Consider using compound drawables or other tricks for reducing the number of views in this layout.The maximum view count defaults to 80 but can be configured with the environment variable ANDROID_LINT_MAX_VIEW_COUNT.
+TooDeepLayout: Layouts with too much nesting is bad for performance. Consider using a flatter layout (such as RelativeLayout or GridLayout).The default maximum depth is 10 but can be configured with the environment variable ANDROID_LINT_MAX_DEPTH.
+UseCompoundDrawables: A LinearLayout which contains an ImageView and a TextView can be more efficiently handled as a compound drawable (a single TextView, using the drawableTop, drawableLeft, drawableRight and/or drawableBottom attributes to draw one or more images adjacent to the text).
+UseOfBundledGooglePlayServices: Google Play services SDK's can be selectively included, which enables a smaller APK size. Consider declaring dependencies on individual Google Play services SDK's. If you are using Firebase API's(https://firebase.google.com/docs/android/setup), Android Studio's Tools → Firebase assistant window can automatically add just the dependencies needed for each feature.
+StringFormatTrivial: Every call to String.format creates a new Formatter instance, which will decrease the performance of your app. String.format should only be used when necessary—if the formatted string contains only trivial conversions (e.g. b, s, c) and there are no translation concerns, it will be more efficient to replace them and concatenate with +.
+AssertionSideEffect: There's a lint quickfix to perform this conversion in the Eclipse plugin.
+DuplicateStrings: Duplicate strings can make applications larger unnecessarily. This lint check looks for duplicate strings, including differences for strings where the only difference is in capitalization. Title casing and all uppercase can all be adjusted in the layout or in code.
+ExpensiveAssertion: In Kotlin, assertions are not handled the same way as from the Java programming language. In particular, they're just implemented as a library call, and inside the library call the error is only thrown if assertions are enabled.This means that the arguments to the assert call will always be evaluated. If you're doing any computation in the expression being asserted, that computation will unconditionally be performed whether or not assertions are turned on. This typically turns into wasted work in release builds. This check looks for cases where the assertion condition is nontrivial, e.g. it is performing method calls or doing more work than simple comparisons on local variables or fields.
+LaunchActivityFromNotification: Notifications should only launch activities — that's what users expect (and has been the guidance in both the Android SDK and Material Design documentation for a while).
+NotificationTrampoline: A Service or a BroadcastReceiver should not be used as an intermediate, because this can lead to significant performance problems, and as a result, this will not be allowed in Android 12.
+AutoboxingStateCreation: Calling mutableStateOf<t>() when T is either backed by a primitive type on the JVM or is a value class results in a state implementation that requires all state values to be boxed. This usually causes an additional allocation for each state write, and adds some additional work to auto-unbox values when reading the value of the state. Instead, prefer to use a specialized primitive state implementation for Int, Long, Float, and Double when the state does not need to track null values and does not override the default SnapshotMutationPolicy. See mutableIntStateOf(), mutableLongStateOf(), mutableFloatStateOf(), and mutableDoubleStateOf() for more information.
+AutoboxingStateValueProperty: Avoid using the generic value property when using a specialized State type. Reading or writing to the state's generic value property will result in an unnecessary autoboxing operation. Prefer the specialized value property (e.g. intValue for MutableIntState), or use property delegation to avoid unnecessary allocations.
+FrequentlyChangedStateReadInComposition: This property is observable and is updated after every scroll or remeasure. If you use it in the composable function directly, it will be recomposed on every change, causing potential performance issues including infinity recomposition loops. Prefer wrapping it with derivedStateOf to use calculation based on this property in composition or collect changes inside LaunchedEffect instead.
+KaptUsageInsteadOfKsp: KSP is a more efficient replacement for kapt. For libraries that support both, KSP should be used to improve build times.
+NotifyDataSetChanged: The RecyclerView adapter's onNotifyDataSetChanged method does not specify what about the data set has changed, forcing any observers to assume that all existing items and structure may no longer be valid. LayoutManagers will be forced to fully rebind and relayout all visible views.
+UnnecessaryArrayInit: When constructing an array in Kotlin, you don't need to pass a lambda to set the initial value if it's identical to the default or if you're going to overwrite all the values without reading them anyway.
+SyntheticAccessor: A private inner class which is accessed from the outer class will force the compiler to insert a synthetic accessor. this means that you are causing extra overhead. This is not important in small projects, but is important for large apps running up against the 64K method handle limit, and especially for libraries where you want to make sure your library is as small as possible for the cases where your library is used in an app running up against the 64K limit.
+UseOfNonLambdaOffsetOverload: Modifier.offset() is recommended to be used with static arguments only to avoid unnecessary recompositions. Modifier.offset{ } is preferred in the cases where the arguments are backed by a State.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+BitmapFormatUsage, CollectionOfBitmaps, StaticBitmap, AvoidInstantiatingObjectsInLoops, InefficientStringBuffering, InsufficientStringBufferDeclaration, ConsecutiveAppendsShouldReuse

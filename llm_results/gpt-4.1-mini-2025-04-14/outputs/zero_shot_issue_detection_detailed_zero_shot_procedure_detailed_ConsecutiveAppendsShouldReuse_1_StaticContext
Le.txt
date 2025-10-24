@@ -1,0 +1,556 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+   Copyright 2017 Abhijit Kiran Valluri
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+package com.abhijitvalluri.android.fitnotifications;
+
+import android.app.ActivityOptions;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.TaskStackBuilder;
+import android.appwidget.AppWidgetManager;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.preference.PreferenceManager;
+import androidx.fragment.app.Fragment;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
+import androidx.appcompat.app.AlertDialog;
+import androidx.core.app.NotificationCompat;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.RemoteViews;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.abhijitvalluri.android.fitnotifications.services.NLService;
+import com.abhijitvalluri.android.fitnotifications.setup.AppIntroActivity;
+import com.abhijitvalluri.android.fitnotifications.utils.Constants;
+import com.abhijitvalluri.android.fitnotifications.utils.DebugLog;
+import com.abhijitvalluri.android.fitnotifications.widget.ServiceToggle;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.Set;
+
+/**
+ * Contains the main home fragment
+ */
+public class HomeFragment extends Fragment {
+
+    private final Handler mHandler = new Handler();
+
+    public static final String STATE_IS_DONATE_BANNER = "donateBanner";
+
+    private static boolean mDismissPlaceholderNotif;
+    private static int mPlaceholderNotifDismissDelayMillis;
+
+    private TextView mInstructionTV;
+    private TextView mAppSelectionTV;
+    private Button mServiceButton;
+    private TextView mDemoTV;
+    private TextView mNotificationAccessTV;
+    private TextView mServiceStateTV;
+    private TextView mBannerTV;
+    private Switch mEnableLogs;
+    private Button mSendLogs;
+    private TextView mLogStatus;
+
+    private SharedPreferences mPreferences;
+    private Boolean mIsDonateBanner = false;
+
+    private Bundle LAUNCH_ACTIVITY_ANIM_BUNDLE;
+    private Context mContext;
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container,
+                             Bundle savedInstanceState) {
+        // Inflate the layout for this fragment
+        View v = inflater.inflate(R.layout.fragment_home, container, false);
+
+        if (savedInstanceState != null) {
+            mIsDonateBanner = savedInstanceState.getBoolean(STATE_IS_DONATE_BANNER);
+        }
+
+        mInstructionTV = (TextView) v.findViewById(R.id.instructionsTV);
+        mAppSelectionTV = (TextView) v.findViewById(R.id.appSelectionTV);
+        mServiceButton = (Button) v.findViewById(R.id.serviceButton);
+        mDemoTV = (TextView) v.findViewById(R.id.demoNotifTV);
+        mNotificationAccessTV = (TextView) v.findViewById(R.id.notificationAccessTV);
+        mServiceStateTV = (TextView) v.findViewById(R.id.serviceStateText);
+        mBannerTV = (TextView) v.findViewById(R.id.rate_app);
+        mEnableLogs = (Switch) v.findViewById(R.id.enableLogSwitch);
+        mSendLogs = (Button) v.findViewById(R.id.sendLogsButton);
+        mLogStatus = (TextView) v.findViewById(R.id.logStatus);
+
+        mContext = getContext();
+        mPreferences = PreferenceManager.getDefaultSharedPreferences(mContext);
+        if (!mIsDonateBanner && Math.random() < 0.5) {
+            mIsDonateBanner = true;
+            if (mPreferences.getBoolean(getString(R.string.probably_donated), false)) {
+                mBannerTV.setVisibility(View.GONE);
+            } else {
+                mBannerTV.setText(R.string.support_dev);
+            }
+        } else {
+            mIsDonateBanner = false;
+            if (mPreferences.getBoolean(getString(R.string.probably_rated_app), false)) {
+                mBannerTV.setVisibility(View.GONE);
+            } else {
+                mBannerTV.setText(R.string.rate_app);
+            }
+        }
+
+        boolean enableLogs = mPreferences.getBoolean(getString(R.string.enable_debug_logs), false);
+        mEnableLogs.setChecked(enableLogs);
+        if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT) {
+            mSendLogs.setVisibility((enableLogs ? View.VISIBLE : View.GONE));
+            mLogStatus.setVisibility((enableLogs ? View.VISIBLE : View.GONE));
+        } else {
+            mSendLogs.setVisibility(View.GONE);
+            mLogStatus.setVisibility(View.GONE);
+        }
+
+        mEnableLogs.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                mPreferences.edit().putBoolean(getString(R.string.enable_debug_logs), isChecked).apply();
+                if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT) {
+                    mSendLogs.setVisibility((isChecked ? View.VISIBLE : View.GONE));
+                    mLogStatus.setVisibility((isChecked ? View.VISIBLE : View.GONE));
+                } else {
+                    mSendLogs.setVisibility(View.GONE);
+                    mLogStatus.setVisibility(View.GONE);
+                }
+
+                DebugLog log = DebugLog.get(getActivity());
+                int status = isChecked ? log.enable() : log.disable();
+                updateLogStatus(status);
+                if (isChecked) {
+                    new AlertDialog.Builder(getActivity())
+                            .setTitle("Warning: Storage Usage!")
+                            .setMessage("Please note that enabling logging will use storage space on your phone. We will limit log file size to 10 MB.\n\n" +
+                                    "If you enable logging for too long, then old log contents will be over-written to stay within the 10 MB file size limit. " +
+                                    "To avoid this, and preserve debugging information, please enable logs for only a brief period during troubleshooting.")
+                            .setPositiveButton(android.R.string.ok, null)
+                            .create().show();
+                }
+            }
+        });
+
+        mSendLogs.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(getActivity())
+                        .setTitle("Send logs to developer?")
+                        .setMessage("If you send logs to the developer now, the app will stop collecting logs immediately and send whatever logs are present. It will then delete the logs from your phone. Do you want to proceed?")
+                        .setPositiveButton("SEND", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                StringBuilder logcat=new StringBuilder();
+                                try {
+                                    Process process = Runtime.getRuntime().exec("logcat -d");
+                                    BufferedReader bufferedReader = new BufferedReader(
+                                            new InputStreamReader(process.getInputStream()));
+
+                                    String line;
+                                    while ((line = bufferedReader.readLine()) != null) {
+                                        logcat.append(line).append('\n');
+                                    }
+                                } catch (Exception e) {
+                                    logcat.append("Exception when accessing logcat. Exception: ")
+                                          .append(e.getMessage());
+                                }
+
+                                sendDebugLogEmail(logcat);
+                            }
+                        })
+                        .setNegativeButton("CANCEL", null)
+                        .create().show();
+            }
+        });
+
+        DebugLog log = DebugLog.get(getActivity());
+
+        if (log.getFileStatus() == DebugLog.STATUS_LOG_OPENED) {
+            updateLogStatus(log.getWriteStatus());
+        } else {
+            updateLogStatus(log.getFileStatus());
+        }
+
+        initializeSettings();
+        initializeButtons();
+
+        LAUNCH_ACTIVITY_ANIM_BUNDLE = ActivityOptions.
+                makeCustomAnimation(mContext,
+                        R.transition.left_in,
+                        R.transition.left_out).toBundle();
+        activateTextViewLinks();
+
+        return v;
+    }
+
+    private void sendDebugLogEmail(final StringBuilder body) {
+        final LinearLayout layout = new LinearLayout(getContext());
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(32,16,32,16);
+
+
+        final TextView title = new TextView(getContext());
+        title.setText("Explain the problem below:");
+        title.setTextSize(18);
+        final EditText input = new EditText(getContext());
+        layout.addView(title);
+        layout.addView(input);
+
+        final AlertDialog dialog = new AlertDialog.Builder(getContext())
+                .setTitle("Send Logs: Step 1")
+                .setView(layout)
+                .setPositiveButton(android.R.string.ok, null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+
+        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+
+            @Override
+            public void onShow(DialogInterface dialogInterface) {
+
+                Button button = ((AlertDialog) dialog).getButton(AlertDialog.BUTTON_POSITIVE);
+                button.setOnClickListener(new View.OnClickListener() {
+
+                    @Override
+                    public void onClick(View view) {
+                        String issue = input.getText().toString();
+                        issue = issue.trim();
+                        if (issue.isEmpty()) {
+                            Toast.makeText(getContext(), "You must describe the problem you are facing to proceed!", Toast.LENGTH_SHORT).show();
+                        } else {
+                            body.insert(0, "\n\n------\n\n");
+                            body.insert(0, issue);
+
+                            DebugLog log = DebugLog.get(getActivity());
+                            startActivity(log.emailLogIntent(getContext(), body.toString()));
+
+                            mEnableLogs.setChecked(false);
+                            dialog.dismiss();
+                        }
+                    }
+                });
+            }
+        });
+
+        dialog.show();
+    }
+
+    private void updateLogStatus(int status) {
+        switch (status) {
+            case DebugLog.STATUS_LOG_OPENED:
+                mLogStatus.setText("STATUS: Log opened successfully");
+                break;
+            case DebugLog.STATUS_IO_EXCEPTION:
+                mLogStatus.setText("STATUS: Error opening log");
+                break;
+            case DebugLog.STATUS_WRITE_OK:
+                mLogStatus.setText("STATUS: Writing logs...");
+                break;
+            case DebugLog.STATUS_UNINITIALIZED:
+                mLogStatus.setText("STATUS: Logs cleared and uninitialized");
+        }
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        outState.putBoolean(STATE_IS_DONATE_BANNER, mIsDonateBanner);
+        super.onSaveInstanceState(outState);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        initializeServiceButtons();
+        updateNotificationAccessText();
+    }
+
+    // TODO: implement proper callbacks where possible
+    //TODO: use Google Analytics! HIGH PRIORITY!
+    public static void onPlaceholderNotifSettingUpdated(boolean dismissNotif, int delaySeconds) {
+        mDismissPlaceholderNotif = dismissNotif;
+        mPlaceholderNotifDismissDelayMillis = delaySeconds*1000;
+    }
+
+    private void activateTextViewLinks() {
+        mInstructionTV.setText(R.string.instructions);
+        mInstructionTV.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(AppIntroActivity.newIntent(mContext), LAUNCH_ACTIVITY_ANIM_BUNDLE);
+            }
+        });
+
+        mAppSelectionTV.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(AppChoicesActivity.newIntent(mContext), LAUNCH_ACTIVITY_ANIM_BUNDLE);
+            }
+        });
+    }
+
+    private void initializeSettings() {
+        PreferenceManager.setDefaultValues(mContext, R.xml.main_settings, false);
+        SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(mContext);
+        mDismissPlaceholderNotif = preferences.getBoolean(
+                getString(R.string.dismiss_placeholder_notif_key), false);
+        mPlaceholderNotifDismissDelayMillis = preferences.getInt(
+                getString(R.string.placeholder_dismiss_delay_key), Constants.DEFAULT_DELAY_SECONDS)
+                *1000;
+    }
+
+    private void initializeButtons() {
+        initializeServiceButtons();
+        initializeDemoButton();
+        initializeEnableNotificationButton();
+
+        mBannerTV.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (mIsDonateBanner) {
+                    mPreferences.edit().putBoolean(getString(R.string.probably_donated), true).apply();
+                    startActivity(HomeActivity.userDonationIntent());
+                } else {
+                    Uri uri = Uri.parse("market://details?id=" + Constants.PACKAGE_NAME);
+                    Intent gotoPlayStore = new Intent(Intent.ACTION_VIEW, uri);
+                    // To count with Play market backstack, After pressing back button,
+                    // to taken back to our application, we need to add following flags to intent.
+                    gotoPlayStore.addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY |
+                            Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                    try {
+                        mPreferences.edit().putBoolean(getString(R.string.probably_rated_app), true).apply();
+                        startActivity(gotoPlayStore);
+                    } catch (ActivityNotFoundException e) {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse("http://play.google.com/store/apps/details?id=" + Constants.PACKAGE_NAME)));
+                    }
+                }
+            }
+        });
+    }
+
+    private void initializeEnableNotificationButton() {
+        updateNotificationAccessText();
+        mNotificationAccessTV.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new
+                        Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+            }
+        });
+    }
+
+    private void initializeDemoButton() {
+        mDemoTV.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Bundle newExtra = new Bundle();
+
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(mContext);
+                String notificationText = "Sample notification subject";
+                String notificationBigText = "Sample notification body. This is where the details of the notification will be shown.";
+
+                StringBuilder sb = new StringBuilder();
+                sb.append("[").append("example").append("] ");
+                sb.append(notificationText);
+                if (notificationBigText.length() > 0) {
+                    sb.append(" -- ").append(notificationBigText);
+                }
+
+                RemoteViews contentView = new RemoteViews(mContext.getPackageName(), R.layout.custom_notification);
+                contentView.setTextViewText(R.id.customNotificationText, getString(R.string.placeholder_notification_text));
+                builder.setSmallIcon(R.drawable.ic_sms_white_24dp)
+                        .setContentText(sb.toString())
+                        .setExtras(newExtra)
+                        .setContentTitle("Sample Notification Title")
+                        .setContent(contentView);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setChannelId(Constants.NOTIFICATION_CHANNEL_ID_CURRENT);
+                }
+
+                // Creates an explicit intent for the SettingsActivity in the app
+                Intent settingsIntent = new Intent(mContext, SettingsActivity.class);
+
+                // The stack builder object will contain an artificial back stack for the
+                // started Activity.
+                // This ensures that navigating backward from the Activity leads out of
+                // the application to the Home screen.
+                TaskStackBuilder stackBuilder = TaskStackBuilder.create(mContext);
+                // Adds the back stack for the Intent (but not the Intent itself)
+                stackBuilder.addParentStack(SettingsActivity.class);
+                // Adds the Intent that starts the Activity to the top of the stack
+                stackBuilder.addNextIntent(settingsIntent);
+                PendingIntent settingsPendingIntent =
+                        stackBuilder.getPendingIntent(
+                                0,
+                                PendingIntent.FLAG_UPDATE_CURRENT
+                        );
+                builder.setContentIntent(settingsPendingIntent).setAutoCancel(true);
+
+                ((NotificationManager) mContext.getSystemService(Context.NOTIFICATION_SERVICE))
+                        .notify(Constants.NOTIFICATION_ID, builder.build());
+
+                Toast.makeText(mContext, getString(R.string.test_notification_sent), Toast.LENGTH_LONG)
+                        .show();
+
+                if (mDismissPlaceholderNotif) {
+                    mHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            ((NotificationManager) mContext.getSystemService(Context.NOTIFICATION_SERVICE))
+                                    .cancel(Constants.NOTIFICATION_ID);
+                        }
+                    }, mPlaceholderNotifDismissDelayMillis);
+                }
+            }
+        });
+    }
+
+    private void updateNotificationAccessText() {
+        Set<String> EnabledListenerPackagesSet = NotificationManagerCompat.
+                getEnabledListenerPackages(getContext());
+        if (EnabledListenerPackagesSet.contains(Constants.PACKAGE_NAME)
+                && EnabledListenerPackagesSet.contains(Constants.FITBIT_PACKAGE_NAME)) {
+            mNotificationAccessTV.setText(getString(R.string.notification_access_disable_textView));
+        } else {
+            mNotificationAccessTV.setText(getString(R.string.notification_access_enable_textView));
+        }
+    }
+
+    private void updateWidget() {
+        Intent i = new Intent(getActivity(), ServiceToggle.class);
+        i.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+        int[] ids = AppWidgetManager.getInstance(getContext()).getAppWidgetIds(new ComponentName(getContext(), ServiceToggle.class));
+        i.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
+        getActivity().sendBroadcast(i);
+    }
+
+    private void initializeServiceButtons() {
+        boolean serviceEnabled = NLService.isEnabled();
+
+        if(serviceEnabled) {
+            mServiceButton.setText(R.string.turn_off_service);
+            mServiceStateTV.setText(R.string.service_on);
+            mServiceStateTV.setTextColor(ContextCompat.getColor(getContext(), R.color.brightGreen));
+            mServiceButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    mContext.stopService(new Intent(mContext, NLService.class));
+                    mPreferences.edit().putBoolean(getString(R.string.notification_listener_service_state_key), false).apply();
+                    NLService.setEnabled(false);
+                    updateWidget();
+                    initializeServiceButtons();
+                }
+            });
+        } else {
+            mServiceButton.setText(R.string.turn_on_service);
+            mServiceStateTV.setText(R.string.service_off);
+            mServiceStateTV.setTextColor(ContextCompat.getColor(getContext(), R.color.red));
+            mServiceButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    mContext.startService(new Intent(mContext, NLService.class));
+                    mPreferences.edit().putBoolean(getString(R.string.notification_listener_service_state_key), true).apply();
+                    NLService.setEnabled(true);
+                    updateWidget();
+                    initializeServiceButtons();
+                }
+            });
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class; In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler; Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext
+LeakingHandler

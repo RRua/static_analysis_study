@@ -1,0 +1,133 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.gulshansingh.hackerlivewallpaper;
+
+import java.util.LinkedList;
+import java.util.List;
+
+import android.graphics.Canvas;
+import android.os.Handler;
+import android.service.wallpaper.WallpaperService;
+import android.util.Log;
+import android.view.SurfaceHolder;
+
+public class HackerWallpaperService extends WallpaperService {
+    
+	@Override
+	public Engine onCreateEngine() {
+		return new HackerWallpaperEngine();
+	}
+	
+	public class HackerWallpaperEngine extends Engine {
+
+		private Handler handler = new Handler();
+		private boolean visible = true;
+		
+		/** The sequences to draw on the screen */
+		private List<BitSequence> sequences = new LinkedList<BitSequence>();
+
+		/**
+		 * The main runnable that is given to the Handler to draw the animation
+		 */
+		private Runnable drawRunnable = new Runnable() {
+			public void run() {
+				Log.d("TAG", "Running");
+				draw();
+			}
+		};
+		
+		/** Draws all of the bit sequences on the screen */
+		private void draw() {
+			SurfaceHolder holder = getSurfaceHolder();
+			Canvas c = holder.lockCanvas();
+			try {
+				if (c != null) {
+					c.drawARGB(255, 0, 0, 0);
+
+					for (BitSequence sequence : sequences) {
+						sequence.draw(c);
+					}
+				}
+			} finally {
+				if (c != null) {
+					holder.unlockCanvasAndPost(c);
+				}
+			}
+
+			// Remove the runnable, and only schedule the next run if visible
+			handler.removeCallbacks(drawRunnable);
+			if (visible) {
+				handler.post(drawRunnable);
+			}
+		}
+
+		@Override
+		public void onSurfaceCreated(SurfaceHolder holder) {
+			super.onSurfaceCreated(holder);
+		}
+
+		@Override
+		public void onSurfaceDestroyed(SurfaceHolder holder) {
+			super.onSurfaceDestroyed(holder);
+			handler.removeCallbacks(drawRunnable);
+		}
+
+		@Override
+		public void onSurfaceChanged(SurfaceHolder holder, int format,
+				int width, int height) {
+			super.onSurfaceChanged(holder, format, width, height);
+
+			handler.removeCallbacks(drawRunnable);
+			BitSequence.configure(width, height);
+
+			int numSequences = (int) (width / BitSequence.getWidth());
+
+			// Initialize BitSequences
+			sequences.clear();
+			for (int i = 0; i < numSequences; i++) {
+				sequences.add(new BitSequence(
+						(int) (i * BitSequence.getWidth())));
+			}
+
+			handler.post(drawRunnable);
+		}
+
+		@Override
+		public void onVisibilityChanged(boolean visible) {
+			super.onVisibilityChanged(visible);
+			if (visible) {
+				handler.post(drawRunnable);
+			} else {
+				handler.removeCallbacks(drawRunnable);
+			}
+			this.visible = visible;
+		}
+	}
+}
+Okay, so I'm trying to figure out if the given Android code has a performance issue called "LeakingThread." From what I understand, a LeakingThread happens when an Activity starts a thread and doesn't stop it properly, causing the thread to stay in memory and waste resources. The GC can't collect it because it's a root object.  Looking at the code provided, it's a WallpaperService, not an Activity. The main part is the HackerWallpaperEngine class, which extends Engine. Inside this engine, there's a Handler and a Runnable called drawRunnable. The draw() method is where the drawing happens, and it's scheduled using the Handler.  In the onSurfaceChanged method, when the surface changes, the handler posts the drawRunnable. Similarly, in onVisibilityChanged, if the wallpaper becomes visible, it posts the runnable again. The draw() method itself uses handler.post(drawRunnable) to keep the animation running, but only if visible is true.  I notice that the drawRunnable is a private inner class. Since it's using a Handler, which is tied to the Looper of the thread it's created on, and in this case, it's the main thread's Handler. The runnable doesn't start a new thread; it just runs on the main thread via the Handler.  Wait, but the problem description mentions threads started in an Activity. Here, the code is in a WallpaperService, which is a Service, not an Activity. Services can have their own threads, but in this case, the code is using a Handler on the main thread to post runnables. So no new Thread objects are being created with new Thread(...).start(); like in the examples.  The drawRunnable is just a Runnable that the Handler executes on the main thread. So it's not a separate thread that could leak. The Handler manages the posting and removing of callbacks, and in onSurfaceDestroyed, it removes the callbacks, which should prevent any further runs.  So, in this code, there's no explicit creation of a Thread object that isn't stopped. The potential issue in the examples was starting a Thread in an Activity's onCreate without stopping it, but here, the code uses the main thread's Handler correctly, and the callbacks are managed properly.  Therefore, I don't think this code has the LeakingThread issue because it's not starting any threads that aren't managed. It's using the Handler on the main thread, which is a standard practice and doesn't leak threads.   Does not exist

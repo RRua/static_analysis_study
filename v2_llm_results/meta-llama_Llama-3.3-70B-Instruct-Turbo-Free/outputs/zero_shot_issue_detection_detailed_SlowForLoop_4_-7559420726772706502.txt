@@ -1,0 +1,287 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.dozingcatsoftware.dodge;
+
+import java.util.LinkedList;
+
+/** This class records how long frames take to generate and display, for assistance in maintaining a
+ * consistent frame rate. A FrameRateManager object is created with a list of target frames per second,
+ * and a list with the minimum frames per second for each target. Before each frame is generated,
+ * the client should call frameStarted(). The FrameRateManager will determine whether the client is 
+ * maintaining the desired frame rate; if not, it will reduce the target frame rate if possible. 
+ * The client can call nanosToWaitUntilNextFrame() to determine the optimum number of nanoseconds
+ * to wait before starting the next frame, and sleepUntilNextFrame() to sleep the current thread for
+ * that interval.
+ * @author brian
+ *
+ */
+
+public class FrameRateManager {
+	
+	double[] targetFrameRates;
+	double[] minimumFrameRates;
+	int currentRateIndex = 0;
+	long currentNanosPerFrame;
+	
+	// apply fudge factor to requested frame rates; if 60 fps requested, internally aim for 61.2
+	double targetFrameRateFudgeFactor = 1.015;
+	double[] unfudgedTargetFrameRates; // report un-fudged target frame rates to client
+	
+	LinkedList<Long> previousFrameTimestamps = new LinkedList<Long>();
+	
+	int frameHistorySize = 10;
+	boolean allowReducingFrameRate = true;
+	boolean allowLockingFrameRate = true;
+	
+	boolean frameRateLocked = false;
+	
+	int maxGoodFrames = 500; // after maintaining target FPS for this many frames, lock frame rate
+	int maxSlowFrames = 150; // after this many slow frames, reduce target FPS if possible
+	
+	double currentFPS = -1;
+	int goodFrames = 0;
+	int slowFrames = 0;
+
+	long totalFrames = 0;
+	
+	final static long BILLION = 1000000000L; // nanoseconds per second
+	final static long MILLION = 1000000L; // nanoseconds per millisecond
+	
+	/** Creates a new FrameRateManager object with the specified target frame rates. The first array contains
+	 * the desired frame rates, and the second array contains the minimum frame rates that must be maintained
+	 * in order to consider the target rate met. For example, if the targetRates array is {60, 45, 30} and
+	 * the minRates array is {57, 43}, the FrameRateManager will initially attempt to maintain a rate of 60 fps.
+	 * If the measured frame rate falls below 57 fps for a sufficient number of frames, the FrameRateManager 
+	 * will switch the target rate to 45 fps. If the measured frame rate subsequently falls below 43 fps, the
+	 * FrameRateManager will switch the target rate to the final 30 fps, where it will remain until reset.
+	 * The length of minRates must be at least targetRates.length-1. (It can be longer, extra values are ignored).  
+	 * @param targetRates
+	 * @param minRates
+	 */
+	public FrameRateManager(double[] targetRates, double[] minRates) {
+		if (targetRates==null || minRates==null || minRates.length < targetRates.length-1) {
+			throw new IllegalArgumentException("Must specify as many minimum rates as target rates minus one");
+		}
+		
+		this.unfudgedTargetFrameRates = targetRates;
+		this.minimumFrameRates = minRates;
+		
+		this.targetFrameRates = new double[targetRates.length];
+		for(int i=0; i<targetRates.length; i++) {
+			this.targetFrameRates[i] = targetFrameRateFudgeFactor * targetRates[i];
+		}
+		
+		setCurrentRateIndex(0);
+	}
+	
+	/** Creates a new FrameRateManager with the given target frame rate. Will not attempt to reduce the target frame
+	 * rate if the measured frame rate is lower.
+	 */
+	public FrameRateManager(double frameRate) {
+		this(new double[] {frameRate}, new double[0]);
+	}
+	
+	/** Clears the history of frame starting times. Should be called when the app is paused or otherwise not generating frames,
+	 * to avoid inaccurate frame rates when it starts again.
+	 */
+	public void clearTimestamps() {
+		previousFrameTimestamps.clear();
+		goodFrames = 0;
+		slowFrames = 0;
+		currentFPS = -1;
+	}
+	
+	void setCurrentRateIndex(int index) {
+		currentRateIndex = index;
+		currentNanosPerFrame = (long)(BILLION / targetFrameRates[currentRateIndex]);
+	}
+	
+	/** Internal method to reduce the target frame rate to the next lower value. */
+	void reduceFPS() {
+		setCurrentRateIndex(currentRateIndex + 1);
+		goodFrames = 0;
+		slowFrames = 0;
+		frameRateLocked = false;
+	}
+	
+	/** Restores the target frame rate to the maximum value, and clears the history of frame starting times. Should
+	 * be called when the app changes state such that frame rendering times may be different from the past 
+	 * (e.g. a new game level is started), and the previous target frame rate may no longer be ideal.
+	 */
+	public void resetFrameRate() {
+		clearTimestamps();
+		setCurrentRateIndex(0);
+	}
+	
+	
+	/** Records the given frame start time in nanoseconds. Normally clients will call the no-argument frameStarted(),
+	 * which calls this method with System.nanoTime(). Updates current frame rate, and adjusts target rate if 
+	 * it has not been met for a sufficient number of frames. Should be called at the beginning of the frame generation.
+	 */
+	public void frameStarted(long time) {
+		++totalFrames;
+		previousFrameTimestamps.add(time);
+		if (previousFrameTimestamps.size() > frameHistorySize) {
+			long firstTime = previousFrameTimestamps.removeFirst();
+			double seconds = (time - firstTime) / (double)BILLION;
+			currentFPS = frameHistorySize / seconds;
+			
+			if (!frameRateLocked && currentRateIndex < minimumFrameRates.length) {
+				if (currentFPS < minimumFrameRates[currentRateIndex]) {
+					// too slow; increment slow frame counter and reduce FPS if hit limit
+					++slowFrames;
+					if (slowFrames >= maxSlowFrames) {
+						reduceFPS();
+					}
+				}
+				else {
+					++goodFrames;
+					if (maxGoodFrames > 0 && goodFrames >= maxGoodFrames) {
+						// enough good frames to lock frame rate, assuming any future slowdowns are temporary
+						if (allowLockingFrameRate) {
+							frameRateLocked = true;
+						}
+						// reset frame counters in any case, so we won't slow down after 150 bad frames and a million good ones
+						slowFrames = 0;
+						goodFrames = 0;
+					}
+				}
+			}
+		}
+	}
+	
+	/** Calls frameStarted() with the current system time. */
+	public void frameStarted() {
+		frameStarted(System.nanoTime());
+	}
+	
+	/** Returns the current frames per second, based on previously recorded frame times. If there have not
+	 * been a sufficient number of times recorded, returns -1.
+	 */
+	public double currentFramesPerSecond() {
+		return currentFPS;
+	}
+	
+	/** Returns the target frame rate. */
+	public double targetFramesPerSecond() {
+		return unfudgedTargetFrameRates[currentRateIndex];
+	}
+	
+	/** Returns a String representation of the current frames per second, formatted to 1 decimal place. 
+	 */
+	public String formattedCurrentFramesPerSecond() {
+		return String.format("%.1f", currentFPS);
+	}
+	
+	/** Returns a String with debugging info, including current frame rate, target rate, and whether the rate is locked. */
+	public String fpsDebugInfo() {
+		return String.format("FPS: %.1f target: %.1f %s", currentFPS, targetFramesPerSecond(), (frameRateLocked) ? "(locked)" : "");
+	}
+	
+	/** Returns the time of the last call to frameStarted(). */
+	public long lastFrameStartTime() {
+		return previousFrameTimestamps.getLast();
+	}
+
+	/** Returns the best number of nanoseconds to wait before starting the next frame, based on previously recorded
+	 * frame start times. The argument is the system time in nanoseconds; clients should normally use the no-argument
+	 * nanosToWaitUntilNextFrame(), which calls this method with an argument of System.nanoTime().
+	 */
+	public long nanosToWaitUntilNextFrame(long time) {
+		long lastStartTime = previousFrameTimestamps.getLast();
+		long singleFrameGoalTime = lastStartTime + currentNanosPerFrame;
+		long waitTime = singleFrameGoalTime - time;
+		// adjust based on previous frame rates
+		if (previousFrameTimestamps.size()==frameHistorySize) {
+			long multiFrameGoalTime = previousFrameTimestamps.getFirst() + frameHistorySize*currentNanosPerFrame;
+			long behind = singleFrameGoalTime - multiFrameGoalTime;
+			// behind>0 means we're behind schedule and should decrease wait time
+			// behind<0 means we're ahead of schedule, but don't adjust
+			if (behind > 0) waitTime -= behind;
+		}
+		
+		// always wait for at least 1 millisecond
+		if (waitTime < MILLION) waitTime = MILLION;
+		return waitTime;
+	}
+	
+	/** Calls frameStarted() with the current system time. */
+	public long nanosToWaitUntilNextFrame() {
+		return nanosToWaitUntilNextFrame(System.nanoTime());
+	}
+	
+	/** Sleeps the current thread until the next frame should start generation. The time the current thread sleeps is
+	 * the number of nanoseconds returned by nanosToWaitUntilNextFrame(). Returns immediately if an InterruptedException
+	 * is raised during sleep. Returns the number of nanoseconds slept.
+	 */
+	public long sleepUntilNextFrame() {
+		long nanos = nanosToWaitUntilNextFrame(System.nanoTime());
+		try {
+			Thread.sleep(nanos/MILLION, (int)(nanos%MILLION));
+		}
+		catch(InterruptedException ignored) {}
+		return nanos;
+	}
+
+	public boolean allowReducingFrameRate() {
+		return allowReducingFrameRate;
+	}
+	/** Sets whether the FrameRateManager should reduce the target frame rate if the current rate falls below the minimum
+	 * value set in the constructor. Defaults to true.
+	 */
+	public void setAllowReducingFrameRate(boolean value) {
+		allowReducingFrameRate = value;
+	}
+
+	public boolean allowLockingFrameRate() {
+		return allowLockingFrameRate;
+	}
+	/** Sets whether the FrameRateManager should lock the current frame rate if it has been successfully maintained for
+	 * a sufficient number of frames. This is useful so that a temporary slowdown won't permanently reduce the target
+	 * frame rate, once the app has demonstrated that it can normally maintain the existing rate. Defaults to true.
+	 * @param value
+	 */
+	public void setAllowLockingFrameRate(boolean value) {
+		allowLockingFrameRate = value;
+	}
+
+	/** Returns the total number of frames recorded by calls to frameStarted(). This can be used when clients want to 
+	 * perform an action every N frames, such as updating an FPS display.
+	 */
+	public long getTotalFrames() {
+		return totalFrames;
+	}
+
+}
+
+
+    Identify any of these issues:
+    SlowForLoop: The standard version of the for loop is slower than the for-each loop. Therefore, Android developers should always use an enhanced version of the loop to improve the efﬁciency of the app.
+DrawAllocation: You should avoid allocating objects during a drawing or layout operation. These are called frequently, so a smooth UI can be interrupted by garbage collection pauses caused by the object allocations. The way this is generally handled is to allocate the needed objects up front and to reuse them for each drawing operation. Some methods allocate memory on your behalf (such as Bitmap.create), and these should be handled in the same way.
+Recycle: Many resources, such as TypedArrays, VelocityTrackers, etc., should be recycled (with a recycle() call) after use. This lint check looks for missing recycle() calls.
+WakeLock: Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+WakelockTimeout: Wakelocks have two acquire methods: one with a timeout, and one without. You should generally always use the one with a timeout. A typical timeout is 10 minutes. If the task takes longer than it is critical that it happens (i.e. can't use JobScheduler) then maybe they should consider a foreground service instead (which is a stronger run guarantee and lets the user know something long/important is happening).
+ViewHolder: When implementing a view Adapter, you should avoid unconditionally inflating a new layout. If an available item is passed in for reuse, you should try to use that one instead. This helps make for example ListView scrolling much smoother.
+ObsoleteLayoutParam: The given layout_param is not defined for the given layout, meaning it has no effect. This usually happens when you change the parent layout or move view code around without updating the layout params. This will cause useless attribute processing at runtime, and is misleading for others reading the layout so the parameter should be removed.
+BLOBClass: Blob Class (BLOB) - OO: A Blob class, also know as God class, is a class with a large number of attributes and/or methods [17]. The Blob class handles a lot of responsibilities compared to other classes. Attributes and methods of this class are related to different concepts and processes, implying a very low cohesion. Blob classes are also often associated with numerous data classes. Blob classes are hard to maintain and increase the difﬁculty to modify the software. In PAPRIKA, classes are identiﬁed as Blob classes whenever the metrics numbers_of_attributes, number_of_methods and lack_of_cohesion_in_methods are very high.
+SwissArmyKnife: A Swiss army knife is a class with numerous interface signatures, resulting in a very complex class interface designed to handle a wide diversity obstractions. This type of class is hard to understand and to maintain because of the resulting complexity. A SAK is detected by Paprika when a class implements a large number of interfaces.
+Longmethod: Long methods are implemented with much more lines of code than other methods. They are often very complex, and thus hard to understand and main-tain. These methods can be split into smaller methodstofixtheproblem[21]. Paprika iden- tifies a long method when the number of instructions for one method is very high.
+ComplexClass: A complex class is a class containing complex methods. Again, these classes are hard to understandand maintain and need to be refactored [21]. The class complexity is calculated by summing the internal methods complexities. The complexity of a method can be calculated using McCabe’s Cyclomatic Complexity [27].
+MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+Error code: 429 - {"message": "You are on tier Limited, which offers 0.6 queries and 45000 tokens per minute for this model. Please upgrade to higher tier for higher rate limit at https://api.together.ai/settings/billing.", "type_": "model_rate_limit"}

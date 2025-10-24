@@ -1,0 +1,317 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.confinement.diconfinement;
+
+import android.app.SearchManager;
+import android.app.SearchableInfo;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.Html;
+import android.text.SpannableString;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.widget.ArrayAdapter;
+import android.widget.ListView;
+import android.widget.SearchView;
+
+import androidx.annotation.RequiresApi;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+
+import java.io.File;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+
+public class SearchResultsActivity extends AppCompatActivity {
+
+    private String searchedWord;
+    private Menu searchResultsMenu;
+    private boolean needsSave;
+
+    private Menu menu;
+
+    public Menu getMenu() {
+        return menu;
+    }
+
+    public void setMenu(Menu menu) {
+        this.menu = menu;
+    }
+    private String packageName = "com.confinement.diconfinement";
+
+    static Boolean addDefinitionsToList(ArrayList<SpannableString> list, String userQuery, NodeList definitionsList, int definitionsNumber) {
+        boolean previousDefinitionsFound = false;
+        for (int i = 0; i<definitionsNumber; i++)
+        {
+            if(definitionsList.item(i).getNodeType() == Node.ELEMENT_NODE)
+            {
+                final Element definition = (Element) definitionsList.item(i);
+
+                String wordOfDictionnary = definition.getAttribute(FileUtils.wordAttribute);
+
+                if (wordOfDictionnary != null && wordOfDictionnary.equalsIgnoreCase(userQuery)){
+                    previousDefinitionsFound = true;
+                    String def = definition.getElementsByTagName(Globals.defXml).item(0).getTextContent();
+                    String nature = definition.getElementsByTagName(Globals.natureXml).item(0).getTextContent();
+                    String[] stringArray = def.split("\n");
+                    list.add(new SpannableString(Html.fromHtml(nature)));
+                    Pattern p = Pattern.compile(Globals.regexpPattern);
+                    for (int cpt=0; cpt<stringArray.length; cpt++) {
+                        Matcher m = p.matcher(stringArray[cpt]);
+                        DisplayUtils.removeUnwantedCharacters(stringArray, cpt, m);
+                        list.add(new SpannableString(DisplayUtils.trimTrailingWhitespace(Html.fromHtml(stringArray[cpt]))));
+                    }
+                } else if (!wordOfDictionnary.equalsIgnoreCase(userQuery) && previousDefinitionsFound){
+                    return true;
+                }
+            }
+        }
+        return null;
+    }
+
+    private String getSearchedWord() {
+        return this.searchedWord;
+    }
+
+    private void setSearchedWord(String word) {
+        this.searchedWord = word;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        // Inflate the menu; this adds items to the action bar if it is present.
+        getMenuInflater().inflate(R.menu.menu_search, menu);
+        setNeedsSave(FileUtils.needsSave(getApplicationContext(), getSearchedWord()));
+        setMenu(menu);
+
+        SearchManager searchManager =
+                (SearchManager) getSystemService(Context.SEARCH_SERVICE);
+        final MenuItem searchMenuItem = menu.findItem(R.id.search);
+        final SearchView searchView =
+                (SearchView) menu.findItem(R.id.search).getActionView();
+        if (searchManager != null) {
+            SearchableInfo searchinfo = searchManager.getSearchableInfo(getComponentName());
+            searchView.setSearchableInfo(
+                    searchManager.getSearchableInfo(getComponentName()));
+        }
+        searchView.setOnQueryTextListener(new SearchView.OnQueryTextListener(){
+
+            @Override
+            public boolean onQueryTextSubmit(String query) {
+                DisplayUtils.hideSearchBar(searchView);
+                return false;
+            }
+
+            @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+            @Override
+            public boolean onQueryTextChange(String newText) {
+                AutoCompletion.getInstance().autocomplete(newText, getMenu(), (ContextWrapper) getApplicationContext());
+                return true;
+            }
+
+        });
+        searchView.setOnSuggestionListener(new SearchView.OnSuggestionListener() {
+            @Override
+            public boolean onSuggestionSelect(int position) {
+                return false;
+            }
+
+            @Override
+            public boolean onSuggestionClick(int position) {
+                startActivity(AutoCompletion.getInstance().createIntent(searchView));
+                return true;
+            }
+        });
+        final MenuItem saveMenuItem = getMenu().findItem(R.id.action_save);
+        return true;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    @Override
+    public boolean onPrepareOptionsMenu(Menu menu){
+        setSearchResultsMenu(menu);
+        String wordToSave = getSearchedWord();
+        boolean needsSave = FileUtils.needsSave(getApplicationContext(), wordToSave);
+        setIconAlpha(needsSave);
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    private void setIconAlpha(boolean needsSave) {
+        Drawable resIcon = getResources().getDrawable(R.drawable.ic_save);
+        if (needsSave) {
+            resIcon.setAlpha(255);
+        } else {
+            resIcon.setAlpha(50);
+        }
+    }
+
+    private void setSearchResultsMenu(Menu menu) {
+        this.searchResultsMenu = menu;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        // handle arrow click here
+        switch (item.getItemId())  {
+            case android.R.id.home :
+                startActivity(new Intent(SearchResultsActivity.this, MainActivity.class));
+                finish(); // close this activity and return to preview activity (if there is any)
+                break;
+            case R.id.action_save :
+                File filesDir = getApplicationContext().getFilesDir();
+                if (getNeedsSave()) {
+                    String wordToSave = getSearchedWord();
+                    if (filesDir != null && getSearchedWord() != null) {
+                        addWordToSavedList(filesDir, wordToSave);
+                    }
+                } else {
+                    removeWordFromSavedList(filesDir);
+                }
+                break;
+            }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    private void removeWordFromSavedList(File filesDir) {
+        String wordToRemove = getSearchedWord();
+        FileUtils.removeFromFile(filesDir, wordToRemove);
+        DisplayUtils.displayToast(getApplicationContext(), Globals.wordUnsaved);
+        setNeedsSave(true);
+        setIconAlpha(true);
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.KITKAT)
+    private void addWordToSavedList(File filesDir, String wordToSave) {
+        FileUtils.writeToFile(filesDir, wordToSave);
+        DisplayUtils.displayToast(getApplicationContext(), Globals.wordSaved);
+        setNeedsSave(false);
+        setIconAlpha(false);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        handleIntent(intent);
+    }
+
+    private ArrayList<SpannableString> handleIntent(Intent intent) {
+        ArrayList<SpannableString> list = new ArrayList<>();
+        if (Intent.ACTION_SEARCH.equals(intent.getAction())) {
+            if (hasDefinitions(intent, list)) return list;
+        }
+        list.add(new SpannableString(Globals.userQueryNotInDict));
+        return list;
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.searchable_activity);
+        ListView listView = findViewById(R.id.view_list);
+        ArrayList<SpannableString> definition = handleIntent(getIntent());
+        ArrayAdapter adapter = new ArrayAdapter<>(this,
+                R.layout.textview, definition);
+        setSearchedWord("");
+        if (getIntent() != null) {
+            setTitle(getIntent().getStringExtra(SearchManager.QUERY));
+            setSearchedWord(getIntent().getStringExtra(SearchManager.QUERY));
+        }
+        listView.setAdapter(adapter);
+        Toolbar toolbar = findViewById(R.id.toolbar);
+        if (toolbar != null) {
+            toolbar.setNavigationIcon(R.drawable.ic_back);
+            setSupportActionBar(toolbar);
+            if (getSupportActionBar() != null) {
+                getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+                getSupportActionBar().setDisplayShowHomeEnabled(false);
+            }
+        }
+    }
+
+     boolean hasDefinitions(Intent intent, ArrayList<SpannableString> list) {
+        String userQuery = intent.getStringExtra(SearchManager.QUERY);
+        if (userQuery == null || userQuery.isEmpty()) {
+            return false;
+        }
+        userQuery = userQuery.toLowerCase();
+        Integer file = FileUtils.filetoSearch(userQuery);
+         if (file != null) {
+             InputStream is = getResources().openRawResource(file);
+             DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+             DocumentBuilder db;
+             Document dictionnaryXml;
+             try {
+                 db = dbf.newDocumentBuilder();
+                 dictionnaryXml = db.parse(is);
+             } catch (Exception e) {
+                 e.printStackTrace();
+                 return false;
+             }
+             final Element dictionnaryRacine = dictionnaryXml.getDocumentElement();
+             final NodeList definitionsList = dictionnaryRacine.getChildNodes();
+             final int definitionsNumber = definitionsList.getLength();
+
+             Boolean definitionsAdded = addDefinitionsToList(list, userQuery, definitionsList, definitionsNumber);
+             if (definitionsAdded != null) return definitionsAdded;
+         }
+        return false;
+    }
+
+    private boolean getNeedsSave() {
+        return this.needsSave;
+    }
+    private void setNeedsSave(boolean needsSave) {
+        this.needsSave=needsSave;
+    }
+
+}
+
+
+
+    Identify any of these issues:
+    DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+InefficientDataFormatAndParser,ExcessiveLoopCallsDetector

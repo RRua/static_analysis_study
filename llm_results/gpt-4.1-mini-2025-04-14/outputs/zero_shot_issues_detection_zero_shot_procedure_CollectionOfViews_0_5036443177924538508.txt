@@ -1,0 +1,146 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.commit451.gitlab.fragments;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+
+import com.commit451.gitlab.IssueActivity;
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.IssuesAdapter;
+import com.commit451.gitlab.model.Issue;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class IssuesFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+
+	@Bind(R.id.add_issue_button) View addIssueButton;
+	@Bind(R.id.fragmentList) ListView listView;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public IssuesFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_issues, container, false);
+		ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+        ButterKnife.unbind(this);
+    }
+
+    @Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		Repository.getService().getIssues(Repository.selectedProject.getId(), issuesCallback);
+	}
+	
+	private Callback<List<Issue>> issuesCallback = new Callback<List<Issue>>() {
+		
+		@Override
+		public void success(List<Issue> issues, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			IssuesAdapter issueAdapter = new IssuesAdapter(getActivity(), issues);
+			listView.setAdapter(issueAdapter);
+			
+			Repository.issueAdapter = issueAdapter;
+
+			addIssueButton.setEnabled(true);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			RetrofitHelper.printDebugInfo(getActivity(), e);
+			
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_issues), Snackbar.LENGTH_SHORT)
+					.show();
+			listView.setAdapter(null);
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+
+	@OnClick(R.id.add_issue_button)
+	public void onAddIssueClick() {
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = AddIssueDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedIssue = ((IssuesAdapter) listView.getAdapter()).getItem(position);
+		startActivity(new Intent(getActivity(), IssueActivity.class));
+	}
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Creating new `IssuesAdapter` repeatedly in the `success()` callback:**  
+   Each time `loadData()` completes successfully, a new `IssuesAdapter` instance is created and set on the `ListView`. This can cause frequent object allocation and force the `ListView` to reset its scroll position and view recycling state, potentially degrading performance. A better approach would be to reuse the existing adapter and update its data set instead.
+
+2. **Holding a reference to `IssuesAdapter` in a static/global `Repository.issueAdapter`:**  
+   Storing the adapter in a static field could cause memory leaks or unexpected behavior if the fragment lifecycle changes or multiple fragments are involved. This pattern is generally discouraged.
+
+3. **ButterKnife unbind call deprecated and unnecessary:**  
+   The call `ButterKnife.unbind(this)` in `onDestroyView()` may cause issues depending on the ButterKnife version. In newer versions, `unbind()` was removed or replaced with `Unbinder` handling. This may not affect performance but could cause runtime exceptions or leaks.
+
+4. **No pagination or incremental loading of issues:**  
+   If the list of issues is large, fetching all issues at once and setting them directly to the adapter can lead to high memory use and slow UI rendering. Implementing pagination or data streaming would improve performance for large data sets.
+
+5. **No network call cancellation on fragment destruction:**  
+   The Retrofit callback is not cancelled if the fragment is destroyed during a network request, which could lead to updating a UI that no longer exists, potentially causing exceptions and performance penalties.
+
+6. **Use of `getActivity()` calls without null checks:**  
+   Methods like in `success()`, `failure()`, and `onItemClick()` rely on `getActivity()` which may return null if the fragment is detached, possibly leading to NullPointerExceptions or wasted operations.
+
+Summary:  
+- Avoid creating a new adapter repeatedly; update existing adapter data instead.  
+- Avoid storing UI components like adapters in static fields.  
+- Handle lifecycle-aware cancellations of network requests to prevent leaks and wasted cycles.  
+- Add null checks for context-acquiring calls to prevent exceptions.  
+- Consider data pagination for large data sets.  
+- Review ButterKnife unbind usage for compatibility and resource management.

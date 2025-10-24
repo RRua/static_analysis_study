@@ -1,0 +1,320 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package co.loubo.icicle;
+
+import java.io.IOException;
+import java.io.InputStream;
+
+import net.pterodactylus.fcp.SSKKeypair;
+
+import android.annotation.TargetApi;
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.SharedPreferences.Editor;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.AsyncTask;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Message;
+import android.preference.PreferenceManager;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.support.v7.app.ActionBarActivity;
+import android.support.v7.widget.Toolbar;
+import android.view.View;
+import android.widget.ImageButton;
+import android.widget.RadioButton;
+import android.widget.TextView;
+ 
+public class UploadActivity extends ActionBarActivity {
+ 
+	private static final int SELECT_FILE = 0;
+    private static final int SELECT_FILE_KITKAT = 1;
+    private ImageButton thumbnail;
+	private FileUploadMessage fileUploadMessage;
+	private GlobalState gs;
+	private SSKKeypair anSSKey;
+	
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_file_upload);
+        // Set up the action bar.
+        Toolbar toolbar = (Toolbar) findViewById(R.id.my_toolbar);
+        // setHasOptionsMenu(true);
+        setSupportActionBar(toolbar);
+        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        thumbnail = (ImageButton) findViewById(R.id.thumbnail);
+        this.gs = (GlobalState) getApplication();
+        this.fileUploadMessage = new FileUploadMessage();
+        new GetSSKeypairTask().execute("");
+        SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(this);
+        String strUploadKeyType = sharedPref.getString(Constants.PREF_UPLOAD_KEY, Constants.KEY_TYPE_DEFAULT);
+        RadioButton radioButton;
+        ImageButton uploadButton = (ImageButton) this.findViewById(R.id.file_upload_button);
+		if(strUploadKeyType.equals(Constants.KEY_TYPE_SSK)){
+			radioButton = (RadioButton) this.findViewById(R.id.radio_button_SSK);
+			radioButton.setChecked(true);
+			uploadButton.setEnabled(anSSKey != null);
+		}else{
+			radioButton = (RadioButton) this.findViewById(R.id.radio_button_CHK);
+			radioButton.setChecked(true);
+			uploadButton.setEnabled(true);
+		}
+    }
+
+    @Override
+    protected void onStart() {
+        this.gs.registerActivity(this);
+        super.onStart();
+    }
+
+    @Override
+    protected void onStop() {
+        this.gs.unregisterActivity(this);
+        super.onStop();
+    }
+    
+    public void pickFile(View view) {
+        if (Build.VERSION.SDK_INT <19){
+            Intent intent = new Intent();
+            intent.setType("*/*");
+            intent.setAction(Intent.ACTION_GET_CONTENT);
+            startActivityForResult(Intent.createChooser(intent, getResources().getString(R.string.select_file)),SELECT_FILE);
+        } else {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, SELECT_FILE_KITKAT);
+        }
+    }
+    
+    public void updateKeyType(View view){
+    	RadioButton chk_rb = (RadioButton) this.findViewById(R.id.radio_button_CHK);
+    	SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(this);
+    	Editor editor = sharedPref.edit();
+    	ImageButton uploadButton = (ImageButton) this.findViewById(R.id.file_upload_button);
+    	if(chk_rb.isChecked()){
+    		//User has selected CHK
+    		uploadButton.setEnabled(true);
+    		editor.putString(Constants.PREF_UPLOAD_KEY, Constants.KEY_TYPE_CHK);
+    	}else{
+    		//User has selected SSK
+    		uploadButton.setEnabled(anSSKey != null);
+    		editor.putString(Constants.PREF_UPLOAD_KEY, Constants.KEY_TYPE_SSK);
+    	}
+    	 editor.apply();
+    	 if(anSSKey != null){
+    		 RadioButton ssk_rb = (RadioButton) this.findViewById(R.id.radio_button_SSK);
+    		 ssk_rb.setText(R.string.SSK);
+    	 }
+    }
+    
+    @TargetApi(Build.VERSION_CODES.KITKAT)
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    	super.onActivityResult(requestCode, resultCode, data);
+    	if(resultCode != RESULT_OK || data == null) return;
+        if (requestCode != SELECT_FILE && requestCode != SELECT_FILE_KITKAT) return;
+        Uri selectedFileUri;
+        if (requestCode == SELECT_FILE) {
+            selectedFileUri = data.getData();
+        } else {
+            selectedFileUri = data.getData();
+            final int takeFlags = data.getFlags()
+                    & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            // Check for the freshest data.
+
+            //noinspection ResourceType
+            getContentResolver().takePersistableUriPermission(selectedFileUri, takeFlags);
+        }
+        if(selectedFileUri == null) return;
+
+        ImageButton uploadButton = (ImageButton) this.findViewById(R.id.file_upload_button);
+        ImageButton pickButton = (ImageButton) this.findViewById(R.id.file_picker_button);
+        TextView exifRemoved = (TextView) this.findViewById(R.id.remove_exif);
+        exifRemoved.setVisibility(View.INVISIBLE);
+        pickButton.setVisibility(View.GONE);
+        uploadButton.setVisibility(View.VISIBLE);
+        thumbnail.setVisibility(View.VISIBLE);
+        TextView instructions = (TextView) this.findViewById(R.id.file_upload_instructions);
+        instructions.setText(R.string.file_upload_instructions_another);
+
+
+        fileUploadMessage.setUri(selectedFileUri);
+        //just to display the imagepath
+        //Toast.makeText(this.getApplicationContext(), filemanagerstring, Toast.LENGTH_SHORT).show();
+        ContentResolver cR = getApplicationContext().getContentResolver();
+        fileUploadMessage.setMimeType(cR.getType(selectedFileUri));
+        if(fileUploadMessage.getMimeType().startsWith("image/")){
+            try {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                InputStream is;
+                is = cR.openInputStream(selectedFileUri);
+                BitmapFactory.decodeStream(is,null,options);
+                is.close();
+                is = cR.openInputStream(selectedFileUri);
+                // here w and h are the desired width and height
+                options.inSampleSize = Math.max(options.outWidth/getWindow().getDecorView().getWidth(), options.outHeight/getWindow().getDecorView().getHeight());
+                // bitmap is the resized bitmap
+                Bitmap bitmap = BitmapFactory.decodeStream(is,null,options);
+                thumbnail.setImageBitmap(bitmap);
+            } catch (IOException e) {
+                Bitmap b = BitmapFactory.decodeResource(getResources(),
+                        R.drawable.ic_photo_black_48dp);
+                thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+            }
+            if(fileUploadMessage.getMimeType().equals("image/jpeg")){
+                exifRemoved.setVisibility(View.VISIBLE);
+            }
+        }else if(fileUploadMessage.getMimeType().startsWith("video/")){
+            if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && DocumentsContract.isDocumentUri(this, selectedFileUri) ) {
+                final String docId = DocumentsContract.getDocumentId(selectedFileUri);
+                final String strID = docId.split(":")[1];
+                long id = Long.valueOf(strID);
+                ContentResolver crThumb = getContentResolver();
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = 1;
+                Bitmap curThumb = MediaStore.Video.Thumbnails.getThumbnail(crThumb, id, MediaStore.Video.Thumbnails.MINI_KIND, options);
+                if(curThumb!= null) {
+                    thumbnail.setImageBitmap(curThumb);
+                }else{
+                    Bitmap b = BitmapFactory.decodeResource(getResources(),
+                            R.drawable.ic_videocam_black_48dp);
+                    thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+                }
+            }else{
+                Bitmap b = BitmapFactory.decodeResource(getResources(),
+                        R.drawable.ic_videocam_black_48dp);
+                thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+            }
+        }else if(fileUploadMessage.getMimeType().startsWith("audio/")) {
+            if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && DocumentsContract.isDocumentUri(this, selectedFileUri) ) {
+                final String docId = DocumentsContract.getDocumentId(selectedFileUri);
+                final String strID = docId.split(":")[1];
+                long id = Long.valueOf(strID);
+                String selection = MediaStore.Audio.Media._ID + " = " + id + "";
+
+                Cursor cursor = getContentResolver().query(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, new String[]{
+                                MediaStore.Audio.Media._ID, MediaStore.Audio.Media.ALBUM_ID},
+                        selection, null, null);
+
+                if (cursor.moveToFirst()) {
+                    long albumId = cursor.getLong(cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID));
+
+                    Uri sArtworkUri = Uri.parse("content://media/external/audio/albumart");
+                    Uri albumArtUri = ContentUris.withAppendedId(sArtworkUri, albumId);
+                    try {
+                        BitmapFactory.Options options = new BitmapFactory.Options();
+                        InputStream is;
+                        is = cR.openInputStream(albumArtUri);
+                        BitmapFactory.decodeStream(is,null,options);
+                        is.close();
+                        is = cR.openInputStream(albumArtUri);
+
+                        options.inSampleSize = Math.max(options.outWidth/getWindow().getDecorView().getWidth(), options.outHeight/getWindow().getDecorView().getHeight());
+                        // bitmap is the resized bitmap
+                        Bitmap bitmap = BitmapFactory.decodeStream(is,null,options);
+                        thumbnail.setImageBitmap(bitmap);
+                    } catch (IOException e) {
+                        Bitmap b = BitmapFactory.decodeResource(getResources(),
+                                R.drawable.ic_headset_black_48dp);
+                        thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+                    }
+                }else{
+                    Bitmap b = BitmapFactory.decodeResource(getResources(),
+                            R.drawable.ic_headset_black_48dp);
+                    thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+                }
+                cursor.close();
+            }else{
+                Bitmap b = BitmapFactory.decodeResource(getResources(),
+                        R.drawable.ic_headset_black_48dp);
+                thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+            }
+        }else{
+            thumbnail.setImageResource(R.drawable.ic_insert_drive_file_black_48dp);
+        }
+        Cursor returnCursor =
+                getContentResolver().query(selectedFileUri, null, null, null, null);
+        int nameIndex = returnCursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+        int sizeIndex = returnCursor.getColumnIndex(OpenableColumns.SIZE);
+        returnCursor.moveToFirst();
+        fileUploadMessage.setName(returnCursor.getString(nameIndex));
+        fileUploadMessage.setSize(returnCursor.getLong(sizeIndex));
+        returnCursor.close();
+        RadioButton chk_rb = (RadioButton) this.findViewById(R.id.radio_button_CHK);
+        if(chk_rb.isChecked()){
+            fileUploadMessage.setKey(Constants.KEY_TYPE_CHK);
+        }else{
+            fileUploadMessage.setKey(anSSKey.getInsertURI()+fileUploadMessage.getName());
+        }
+
+    }
+    
+    public void uploadFile(View view) {
+    	try {
+			executeMultipartPost();
+		} catch (Exception e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+    }
+    
+    public void executeMultipartPost() throws Exception {
+		try {
+			this.gs.getQueue().put(Message.obtain(null, 0, Constants.MsgFileUpload,0,fileUploadMessage));
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		setResult(Activity.RESULT_OK);
+		finish();
+	}
+    
+
+    private class GetSSKeypairTask extends AsyncTask<String, Void, SSKKeypair> {
+        /** The system calls this to perform work in a worker thread and
+          * delivers it the parameters given to AsyncTask.execute() */
+        protected SSKKeypair doInBackground(String... urls) {
+            return gs.getSSKKeypair();
+        }
+        
+        /** The system calls this to perform work in the UI thread and delivers
+          * the result from doInBackground() */
+        protected void onPostExecute(SSKKeypair result) {
+        	anSSKey = result;
+        	updateKeyType(null);
+        }
+    }
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Potential Memory Leak**: In the `onActivityResult` method, the `Cursor` object `returnCursor` is not checked for null before calling `returnCursor.moveToFirst()`. This could lead to a `NullPointerException` if the query returns no results.
+
+2. **Potential Resource Leak**: The `InputStream` objects `is` are not closed in a finally block, which could lead to resource leaks if an exception is thrown.
+
+3. **Potential Performance Issue**: The `onActivityResult` method performs a lot of work on the main thread, including querying the content resolver, decoding bitmaps, and updating the UI. This could lead to performance issues and ANRs (Application Not Responding) if the work takes too long.
+
+4. **Unused Code**: The `onStart` and `onStop` methods are overridden, but they only call the corresponding methods on the `gs` object. If the `gs` object does not require these methods to be called, they can be removed.
+
+5. **Potential NullPointerException**: In the `updateKeyType` method, the `anSSKey` object is not checked for null before calling `anSSKey.getInsertURI()`. This could lead to a `NullPointerException` if `anSSKey` is null.
+
+6. **Potential Issue with AsyncTask**: The `GetSSKeypairTask` class extends `AsyncTask`, but it does not handle the case where the activity is destroyed before the task completes. This could lead to a `NullPointerException` or other issues if the task tries to update the UI after the activity has been destroyed.
+
+7. **Potential Issue with SharedPreferences**: The `updateKeyType` method uses `SharedPreferences` to store the upload key type, but it does not handle the case where the preferences are not available or cannot be written. This could lead to issues if the preferences are not available or cannot be written.
+
+8. **Potential Issue with Bitmap Decoding**: The `onActivityResult` method decodes bitmaps using `BitmapFactory`, but it does not handle the case where the bitmap is too large to fit in memory. This could lead to an `OutOfMemoryError` if the bitmap is too large.
+
+9. **Potential Issue with Content Resolver**: The `onActivityResult` method uses the content resolver to query the media store, but it does not handle the case where the content resolver is not available or returns an error. This could lead to issues if the content resolver is not available or returns an error.
+
+10. **Potential Issue with Message Queue**: The `executeMultipartPost` method puts a message in a queue, but it does not handle the case where the queue is not available or is full. This could lead to issues if the queue is not available or is full.

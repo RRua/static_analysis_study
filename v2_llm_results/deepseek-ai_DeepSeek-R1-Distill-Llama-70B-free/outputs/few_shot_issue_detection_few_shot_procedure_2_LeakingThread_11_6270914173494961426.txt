@@ -1,0 +1,194 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    And the following code to be analyzed:
+    
+    package biz.binarysolutions.mindfulnessmeditation.ui.audioguides;
+
+import android.content.Context;
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentActivity;
+import androidx.fragment.app.FragmentManager;
+import androidx.fragment.app.FragmentTransaction;
+
+import com.google.android.material.tabs.TabLayout;
+
+import biz.binarysolutions.mindfulnessmeditation.R;
+import biz.binarysolutions.mindfulnessmeditation.data.MeditationDao;
+import biz.binarysolutions.mindfulnessmeditation.data.MeditationDatabase;
+import biz.binarysolutions.mindfulnessmeditation.ui.audioguides.downloadable.DownloadableFragment;
+import biz.binarysolutions.mindfulnessmeditation.ui.audioguides.ondevice.OnDeviceFragment;
+
+/**
+ *
+ */
+public class ParentFragment extends Fragment
+    implements TabLayout.OnTabSelectedListener {
+
+    private OnDeviceFragment     onDeviceFragment;
+    private DownloadableFragment downloadableFragment;
+
+    /**
+     *
+     */
+    private void addFragmentsToContainer() {
+
+        FragmentActivity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+
+        FragmentManager     fm = activity.getSupportFragmentManager();
+        FragmentTransaction ft = fm.beginTransaction();
+        ft.add(R.id.fragmentContainer, onDeviceFragment);
+        ft.add(R.id.fragmentContainer, downloadableFragment);
+        ft.commit();
+    }
+
+    /**
+     *
+     * @return
+     */
+    private void selectDefaultTab(final TabLayout tabLayout) {
+
+        Context context = getContext();
+        if (context == null) {
+            tabLayout.selectTab(tabLayout.getTabAt(1));
+        }
+
+        final MeditationDao dao =
+            MeditationDatabase.getDatabase(context).meditationDao();
+
+        MeditationDatabase.databaseWriteExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                int count = dao.getAllOnDeviceCount();
+                tabLayout.selectTab(tabLayout.getTabAt(count > 0? 0 : 1));
+            }
+        });
+    }
+
+    @Override
+    public void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        onDeviceFragment     = new OnDeviceFragment();
+        downloadableFragment = new DownloadableFragment();
+    }
+
+    /**
+     *
+     * @param inflater
+     * @param container
+     * @param savedInstanceState
+     * @return
+     */
+    public View onCreateView
+        (
+            @NonNull LayoutInflater inflater,
+            ViewGroup               container,
+            Bundle                  savedInstanceState
+        ) {
+
+        View root = inflater.inflate(R.layout.fragment_audio_guides, container, false);
+
+        addFragmentsToContainer();
+
+        TabLayout tabLayout = root.findViewById(R.id.tabLayout);
+        tabLayout.addOnTabSelectedListener(this);
+        selectDefaultTab(tabLayout);
+
+        return root;
+    }
+
+    @Override
+    public void onTabSelected(TabLayout.Tab tab) {
+
+        FragmentActivity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+
+        int position = tab.getPosition();
+
+        FragmentManager     fm = activity.getSupportFragmentManager();
+        FragmentTransaction ft = fm.beginTransaction();
+        ft.hide(position == 0 ? downloadableFragment : onDeviceFragment);
+        ft.show(position == 0 ? onDeviceFragment     : downloadableFragment);
+        ft.commit();
+    }
+
+    @Override
+    public void onTabReselected(TabLayout.Tab tab) {
+        // do nothing
+    }
+
+    @Override
+    public void onTabUnselected(TabLayout.Tab tab) {
+        // do nothing
+    }
+}
+    
+    Analyze the code above and evaluate if the LeakingThread issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, I'm trying to figure out if the provided code has a LeakingThread issue. From what I understand, a LeakingThread happens when an Activity starts a thread and doesn't properly stop it, causing memory leaks. The GC can't collect the thread if it's still running, so it stays in memory.  Looking at the code, it's a Fragment called ParentFragment. I see that in the selectDefaultTab method, there's a Runnable being executed on MeditationDatabase.databaseWriteExecutor. This executor is likely a thread pool or some background thread mechanism.  The Runnable runs dao.getAllOnDeviceCount(), which probably queries the database. After that, it selects a tab based on the count. The issue here is whether this thread is being managed properly. Since it's using an executor, it might not be a traditional thread that needs to be stopped, but I'm not sure if the executor handles stopping the tasks automatically.  In the examples provided, the fix involved using lifecycle-aware components like HandlerThread with quitSafely() or Coroutines with a scope that can be canceled. In this code, there's no explicit stopping of the Runnable. If the Fragment is destroyed, the Runnable might still be running, causing a memory leak.  So, I think the LeakingThread issue exists here because the Runnable isn't being properly canceled when the Fragment's lifecycle ends. Without stopping it, the thread could remain in memory, leading to a leak.   Exists

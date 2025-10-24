@@ -1,0 +1,378 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.dozingcatsoftware.cameratimer;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.Date;
+import java.text.Format;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.List;
+
+import com.dozingcatsoftware.cameratimer.R;
+import com.dozingcatsoftware.cameratimer.AboutActivity;
+
+import com.dozingcatsoftware.util.ARManager;
+import com.dozingcatsoftware.util.AndroidUtils;
+import com.dozingcatsoftware.util.CameraUtils;
+
+import android.app.Activity;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.Window;
+import android.widget.Button;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.hardware.Camera;
+
+public class MainActivity extends Activity implements Camera.PictureCallback, Camera.AutoFocusCallback {
+	
+	ARManager arManager;
+	SurfaceView cameraView;
+	
+	Button pictureNowButton, picture5SecondsButton, picture15SecondsButton, picture30SecondsButton;
+	Button cancelPictureButton;
+	Button switchCameraButton;
+	Button flashButton;
+	Button helpButton;
+	Button numberOfPicturesButton;
+	TextView statusTextField;
+	
+	// only one beep type for now
+	//int beepType;
+	//int numBeepTypes = 3;
+	//Random RAND = new Random();
+	
+	// assign ID when we start a timed picture, used in makeDecrementTimerFunction callback. If the ID changes, the countdown will stop.
+	int currentPictureID = 0;
+	
+	// PictureView works, but for timed pictures it makes more sense to always go to ViewImageActivity
+	// since the user may not be by the camera when it takes the picture
+	//PictureView pictureView;
+	Uri pictureURI;
+	
+	Handler handler = new Handler();
+	int pictureTimer = 0;
+	boolean hasMultipleCameras;
+	
+	List<String> flashModes = new ArrayList<String>();
+	int selectedFlashMode;
+	boolean flashButtonConfigured = false;
+	
+	int picturesToTake = 1;
+	List<Uri> pictureURIs;
+	
+    /** Called when the activity is first created. */
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        this.requestWindowFeature(Window.FEATURE_NO_TITLE);
+    	setContentView(R.layout.main);
+    	
+    	cameraView = (SurfaceView)findViewById(R.id.cameraView);
+    	arManager = ARManager.createAndSetupCameraView(this, cameraView, null);
+    	arManager.setCameraOpenedCallback(new Runnable() {public void run() {cameraOpened();}});
+    	
+    	pictureNowButton = (Button)findViewById(R.id.savePictureNowButton);
+    	picture5SecondsButton = (Button)findViewById(R.id.savePicture5SecondsButton);
+    	picture15SecondsButton = (Button)findViewById(R.id.savePicture15SecondsButton);
+    	picture30SecondsButton = (Button)findViewById(R.id.savePicture30SecondsButton);
+    	
+    	cancelPictureButton = (Button)findViewById(R.id.cancelPictureButton);
+    	flashButton = (Button)findViewById(R.id.flashButton);
+    	helpButton = (Button)findViewById(R.id.helpButton);
+    	numberOfPicturesButton = (Button)findViewById(R.id.numberOfPicturesButton);
+    	
+    	switchCameraButton = (Button)findViewById(R.id.switchCameraButton);
+    	hasMultipleCameras = (CameraUtils.numberOfCameras() > 1);
+    	switchCameraButton.setVisibility(hasMultipleCameras ? View.VISIBLE : View.GONE);
+    	
+    	statusTextField = (TextView)findViewById(R.id.statusText);
+    	
+    	//pictureView = (PictureView)findViewById(R.id.pictureView);
+    	
+    	AndroidUtils.bindOnClickListener(this, pictureNowButton, "savePictureNow");
+    	AndroidUtils.bindOnClickListener(this, picture5SecondsButton, "savePicture5Seconds");
+    	AndroidUtils.bindOnClickListener(this, picture15SecondsButton, "savePicture15Seconds");
+    	AndroidUtils.bindOnClickListener(this, picture30SecondsButton, "savePicture30Seconds");
+    	AndroidUtils.bindOnClickListener(this, cancelPictureButton, "cancelSavePicture");
+    	AndroidUtils.bindOnClickListener(this, switchCameraButton, "switchCamera");
+    	AndroidUtils.bindOnClickListener(this, flashButton, "cycleFlashMode");
+    	AndroidUtils.bindOnClickListener(this, helpButton, "doHelp");
+    	AndroidUtils.bindOnClickListener(this, numberOfPicturesButton, "toggleNumberOfPictures");
+    	
+    	this.setVolumeControlStream(AudioManager.STREAM_MUSIC);
+    	/*
+    	pictureView.setOnTouchListener(new View.OnTouchListener() {
+			public boolean onTouch(View v, MotionEvent event) {
+				if (event.getAction()==MotionEvent.ACTION_DOWN && pictureView.isPointInCornerImage(event.getX(), event.getY())) {
+					showPicture();
+				}
+				return true;
+			}
+    	});
+    	*/
+    }
+
+    @Override
+    public void onPause() {
+    	if (pictureTimer > 0) {
+    		this.cancelSavePicture();
+    	}
+    	arManager.stopCamera();
+    	super.onPause();
+    }
+    
+    @Override
+    public void onResume() {
+    	super.onResume();
+    	arManager.startCameraIfVisible();
+    }
+    
+    // callback from ARManager
+    public void cameraOpened() {
+    	arManager.setPreferredPreviewSize(cameraView.getWidth(), cameraView.getHeight());
+    	CameraUtils.setLargestCameraSize(arManager.getCamera());
+    	//statusTextField.setText(arManager.getCamera().getParameters().getPictureSize().width+"");
+    	if (!flashButtonConfigured) {
+    		configureFlashButton();
+    		flashButtonConfigured = true;
+    	}
+    }
+    
+    void updateButtons(boolean allowSave) {
+    	this.findViewById(R.id.pictureButtonBar).setVisibility(allowSave ? View.VISIBLE : View.GONE);
+    	this.findViewById(R.id.optionsButtonBar).setVisibility(allowSave ? View.VISIBLE : View.GONE);
+		cancelPictureButton.setVisibility(allowSave ? View.GONE : View.VISIBLE);
+    }
+    
+    public void cancelSavePicture() {
+    	pictureTimer = 0;
+    	++currentPictureID;
+    	statusTextField.setText("");
+    	Toast.makeText(this, "Canceled picture", Toast.LENGTH_SHORT).show();
+    	updateButtons(true);
+    }
+    
+    void updateTimerMessage() {
+    	statusTextField.setText("Taking picture in " + pictureTimer);
+    }
+    
+    Runnable makeDecrementTimerFunction(final int pictureID) {
+    	return new Runnable() {
+    		public void run() {decrementTimer(pictureID);}
+    	};
+    }
+    
+    MediaPlayer.OnCompletionListener releaseMediaPlayerFunction = new MediaPlayer.OnCompletionListener() {
+		public void onCompletion(MediaPlayer mp) {
+			mp.release();
+		}
+	};
+    
+    void playTimerBeep() {
+    	int soundResource = R.raw.beep_sound0;
+    	MediaPlayer mp = MediaPlayer.create(this, soundResource);
+    	mp.start();
+    	mp.setOnCompletionListener(releaseMediaPlayerFunction);
+    }
+    
+    public void decrementTimer(final int pictureID) {
+    	if (pictureID!=this.currentPictureID) {
+    		return;
+    	}
+    	boolean takePicture = (pictureTimer==1);
+    	--pictureTimer;
+    	if (takePicture) {
+    		savePictureNow();
+    		playTimerBeep();
+    	}
+    	else if (pictureTimer>0) {
+    		updateTimerMessage();
+    		handler.postDelayed(makeDecrementTimerFunction(pictureID), 1000);
+    		if (pictureTimer<3) playTimerBeep();
+    	}
+    }
+    
+    void savePictureAfterDelay(int delay) {
+    	pictureTimer = delay;
+    	updateTimerMessage();
+    	currentPictureID++;
+		handler.postDelayed(makeDecrementTimerFunction(currentPictureID), 1000);
+		//beepType = RAND.nextInt(numBeepTypes);
+		
+		updateButtons(false);
+    }
+    
+    public void savePicture5Seconds() {
+    	savePictureAfterDelay(5);
+    }
+    
+    public void savePicture15Seconds() {
+    	savePictureAfterDelay(15);
+    }
+    
+    public void savePicture30Seconds() {
+    	savePictureAfterDelay(30);
+    }
+    
+    public void savePictureNow() {
+    	pictureURIs = new ArrayList<Uri>();
+		statusTextField.setText("Taking picture...");
+		arManager.getCamera().autoFocus(this);
+    }
+    
+    public void switchCamera() {
+    	flashButtonConfigured = false;
+    	arManager.switchToNextCamera();
+    }
+    
+    void configureFlashButton() {
+    	flashModes.clear();
+    	if (CameraUtils.cameraSupportsFlash(arManager.getCamera())) {
+    		if (CameraUtils.cameraSupportsAutoFlash(arManager.getCamera())) {
+    			flashModes.add("auto");
+    		}
+    		flashModes.add("off");
+    		flashModes.add("on");
+    	}
+    	
+    	if (flashModes.size() > 0) {
+    		flashButton.setVisibility(View.VISIBLE);
+    		updateFlashMode(0);
+    		String mode = flashModes.get(selectedFlashMode);
+    		flashButton.setText("Flash: " + mode.substring(0,1).toUpperCase() + mode.substring(1));
+    		CameraUtils.setFlashMode(arManager.getCamera(), mode);
+    	}
+    	else {
+    		flashButton.setVisibility(View.GONE);
+    	}
+    }
+    
+    public void cycleFlashMode() {
+    	if (flashModes.size() > 0) {
+    		selectedFlashMode = (selectedFlashMode + 1) % flashModes.size();
+    		updateFlashMode(selectedFlashMode);
+    	}
+    }
+    
+    void updateFlashMode(int mode) {
+    	selectedFlashMode = mode;
+    	String modeString = flashModes.get(selectedFlashMode);
+		flashButton.setText("Flash: " + modeString.substring(0,1).toUpperCase() + modeString.substring(1));
+		CameraUtils.setFlashMode(arManager.getCamera(), modeString);
+    }
+    
+    public void toggleNumberOfPictures() {
+    	picturesToTake = (picturesToTake==1) ? 4 : 1;
+    	numberOfPicturesButton.setText(picturesToTake==1 ? R.string.singleImageButtonLabel : R.string.multiImageButtonLabel);
+    }
+    
+    public void doHelp() {
+    	AboutActivity.startIntent(this);
+    }
+    
+	@Override
+	public void onAutoFocus(boolean success, Camera camera) {
+		camera.takePicture(null, null, this);
+	}
+
+	@Override
+	public void onPictureTaken(byte[] data, Camera camera) {
+		int pictureNum = (picturesToTake > 1) ? pictureURIs.size() + 1 : 0;
+		pictureURI = saveImageData(data, pictureNum);
+		statusTextField.setText("");
+		updateButtons(true);
+		camera.startPreview();
+		
+		if (pictureURI!=null) {
+			pictureURIs.add(pictureURI);
+			if (pictureURIs.size() >= picturesToTake) {
+				if (picturesToTake==1) {
+					ViewImageActivity.startActivityWithImageURI(this, pictureURI, "image/jpeg");
+				}
+				else {
+					// todo: start image grid activity with pictureURIs
+					ViewImageGridActivity.startActivityWithImageURIs(this, pictureURIs);
+				}
+			}
+			else {
+				camera.takePicture(null, null, this);
+			}
+		}
+	}
+	
+	String savedImageDirectory = Environment.getExternalStorageDirectory() + File.separator + "CamTimer";
+	Format dateInFilename = new SimpleDateFormat("yyyyMMDD_HHmmss");
+	
+	Uri saveImageData(byte[] data, int pictureNum) {
+		try {
+    		File dir = new File(savedImageDirectory);
+    		if (!dir.exists()) {
+   				dir.mkdirs();
+    		}
+    		if (!dir.isDirectory()) {
+    			Toast.makeText(this, "Error saving picture: can't create directory " + dir.getPath(), Toast.LENGTH_LONG).show();
+    			return null;
+    		}
+			String filename = String.format("IMG_" + dateInFilename.format(new Date()));
+			if (pictureNum > 0) filename += ("-" + pictureNum);
+			filename += ".jpg";
+			
+			String path = savedImageDirectory + File.separator + filename;
+			FileOutputStream out = new FileOutputStream(path);
+			out.write(data);
+			out.close();
+			
+			AndroidUtils.scanSavedMediaFile(this, path);
+			String toastMessage = "Saved picture";
+			Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show();
+			
+			return Uri.fromFile(new File(path));
+		}
+		catch(Exception ex) {
+			Toast.makeText(this, "Error saving picture: " + ex.getClass().getName(), Toast.LENGTH_LONG).show();
+			return null;
+		}
+	}
+
+}
+
+    Identify any of these issues:
+    MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+LeakingHandler,EarlyResourceBinding

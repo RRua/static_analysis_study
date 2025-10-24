@@ -1,0 +1,240 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+
+Example 2:
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package eu.siacs.conversations.xmpp.jingle;
+
+import android.os.PowerManager;
+import android.util.Log;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
+import eu.siacs.conversations.Config;
+import eu.siacs.conversations.entities.DownloadableFile;
+import eu.siacs.conversations.persistance.FileBackend;
+import eu.siacs.conversations.utils.CryptoHelper;
+import eu.siacs.conversations.utils.SocksSocketFactory;
+import eu.siacs.conversations.xmpp.jingle.stanzas.Content;
+
+public class JingleSocks5Transport extends JingleTransport {
+	private JingleCandidate candidate;
+	private JingleConnection connection;
+	private String destination;
+	private OutputStream outputStream;
+	private InputStream inputStream;
+	private boolean isEstablished = false;
+	private boolean activated = false;
+	protected Socket socket;
+
+	public JingleSocks5Transport(JingleConnection jingleConnection,
+			JingleCandidate candidate) {
+		this.candidate = candidate;
+		this.connection = jingleConnection;
+		try {
+			MessageDigest mDigest = MessageDigest.getInstance("SHA-1");
+			StringBuilder destBuilder = new StringBuilder();
+			if (jingleConnection.getFtVersion() == Content.Version.FT_3) {
+				Log.d(Config.LOGTAG,this.connection.getAccount().getJid().asBareJid()+": using session Id instead of transport Id for proxy destination");
+				destBuilder.append(jingleConnection.getSessionId());
+			} else {
+				destBuilder.append(jingleConnection.getTransportId());
+			}
+			if (candidate.isOurs()) {
+				destBuilder.append(jingleConnection.getAccount().getJid());
+				destBuilder.append(jingleConnection.getCounterPart());
+			} else {
+				destBuilder.append(jingleConnection.getCounterPart());
+				destBuilder.append(jingleConnection.getAccount().getJid());
+			}
+			mDigest.reset();
+			this.destination = CryptoHelper.bytesToHex(mDigest
+					.digest(destBuilder.toString().getBytes()));
+		} catch (NoSuchAlgorithmException e) {
+
+		}
+	}
+
+	public void connect(final OnTransportConnected callback) {
+		new Thread(new Runnable() {
+
+			@Override
+			public void run() {
+				try {
+					final boolean useTor = connection.getAccount().isOnion() || connection.getConnectionManager().getXmppConnectionService().useTorToConnect();
+					if (useTor) {
+						socket = SocksSocketFactory.createSocketOverTor(candidate.getHost(),candidate.getPort());
+					} else {
+						socket = new Socket();
+						SocketAddress address = new InetSocketAddress(candidate.getHost(),candidate.getPort());
+						socket.connect(address,Config.SOCKET_TIMEOUT * 1000);
+					}
+					inputStream = socket.getInputStream();
+					outputStream = socket.getOutputStream();
+					SocksSocketFactory.createSocksConnection(socket,destination,0);
+					isEstablished = true;
+					callback.established();
+				} catch (IOException e) {
+					callback.failed();
+				}
+			}
+		}).start();
+
+	}
+
+	public void send(final DownloadableFile file, final OnFileTransmissionStatusChanged callback) {
+		new Thread(new Runnable() {
+
+			@Override
+			public void run() {
+				InputStream fileInputStream = null;
+				final PowerManager.WakeLock wakeLock = connection.getConnectionManager().createWakeLock("jingle_send_"+connection.getSessionId());
+				try {
+					wakeLock.acquire();
+					MessageDigest digest = MessageDigest.getInstance("SHA-1");
+					digest.reset();
+					fileInputStream = connection.getFileInputStream();
+					if (fileInputStream == null) {
+						Log.d(Config.LOGTAG, connection.getAccount().getJid().asBareJid() + ": could not create input stream");
+						callback.onFileTransferAborted();
+						return;
+					}
+					long size = file.getExpectedSize();
+					long transmitted = 0;
+					int count;
+					byte[] buffer = new byte[8192];
+					while ((count = fileInputStream.read(buffer)) > 0) {
+						outputStream.write(buffer, 0, count);
+						digest.update(buffer, 0, count);
+						transmitted += count;
+						connection.updateProgress((int) ((((double) transmitted) / size) * 100));
+					}
+					outputStream.flush();
+					file.setSha1Sum(digest.digest());
+					if (callback != null) {
+						callback.onFileTransmitted(file);
+					}
+				} catch (Exception e) {
+					Log.d(Config.LOGTAG, connection.getAccount().getJid().asBareJid() + ": "+e.getMessage());
+					callback.onFileTransferAborted();
+				} finally {
+					FileBackend.close(fileInputStream);
+					wakeLock.release();
+				}
+			}
+		}).start();
+
+	}
+
+	public void receive(final DownloadableFile file, final OnFileTransmissionStatusChanged callback) {
+		new Thread(new Runnable() {
+
+			@Override
+			public void run() {
+				OutputStream fileOutputStream = null;
+				final PowerManager.WakeLock wakeLock = connection.getConnectionManager().createWakeLock("jingle_receive_"+connection.getSessionId());
+				try {
+					wakeLock.acquire();
+					MessageDigest digest = MessageDigest.getInstance("SHA-1");
+					digest.reset();
+					//inputStream.skip(45);
+					socket.setSoTimeout(30000);
+					fileOutputStream = connection.getFileOutputStream();
+					if (fileOutputStream == null) {
+						callback.onFileTransferAborted();
+						Log.d(Config.LOGTAG, connection.getAccount().getJid().asBareJid() + ": could not create output stream");
+						return;
+					}
+					double size = file.getExpectedSize();
+					long remainingSize = file.getExpectedSize();
+					byte[] buffer = new byte[8192];
+					int count;
+					while (remainingSize > 0) {
+						count = inputStream.read(buffer);
+						if (count == -1) {
+							callback.onFileTransferAborted();
+							Log.d(Config.LOGTAG, connection.getAccount().getJid().asBareJid() + ": file ended prematurely with "+remainingSize+" bytes remaining");
+							return;
+						} else {
+							fileOutputStream.write(buffer, 0, count);
+							digest.update(buffer, 0, count);
+							remainingSize -= count;
+						}
+						connection.updateProgress((int) (((size - remainingSize) / size) * 100));
+					}
+					fileOutputStream.flush();
+					fileOutputStream.close();
+					file.setSha1Sum(digest.digest());
+					callback.onFileTransmitted(file);
+				} catch (Exception e) {
+					Log.d(Config.LOGTAG, connection.getAccount().getJid().asBareJid() + ": "+e.getMessage());
+					callback.onFileTransferAborted();
+				} finally {
+					wakeLock.release();
+					FileBackend.close(fileOutputStream);
+					FileBackend.close(inputStream);
+				}
+			}
+		}).start();
+	}
+
+	public boolean isProxy() {
+		return this.candidate.getType() == JingleCandidate.TYPE_PROXY;
+	}
+
+	public boolean needsActivation() {
+		return (this.isProxy() && !this.activated);
+	}
+
+	public void disconnect() {
+		FileBackend.close(inputStream);
+		FileBackend.close(outputStream);
+		FileBackend.close(socket);
+	}
+
+	public boolean isEstablished() {
+		return this.isEstablished;
+	}
+
+	public JingleCandidate getCandidate() {
+		return this.candidate;
+	}
+
+	public void setActivated(boolean activated) {
+		this.activated = activated;
+	}
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to WakeLock not being released properly. From the initial problem description, I know that failing to release a WakeLock can drain the battery because it keeps the device in a high power state. The common mistakes include releasing the lock in onDestroy() instead of onPause(), or not releasing it in all possible code paths after acquiring it. Also, using FLAG_KEEP_SCREEN_ON is suggested as a better alternative if the lock is just to keep the screen on.  Looking at the provided code, I see that there are two examples where WakeLock is acquired but not released properly. In Example 1, the WakeLock is acquired in onCreate(), but there's no release() call anywhere. Similarly, in Example 2, the WakeLock is acquired in a method called longOperation(), but again, no release() is present. These examples clearly show the issue because they don't handle releasing the WakeLock, which can cause battery drain.  Now, looking at the code that needs to be evaluated. The class JingleSocks5Transport has methods send() and receive(), both of which acquire a WakeLock. In the send() method, a WakeLock is acquired using wakeLock.acquire(); and then in the finally block, wakeLock.release(); is called. Similarly, in the receive() method, the same pattern is followed: acquire the lock and release it in the finally block.  I need to check if all possible code paths release the WakeLock. In both send() and receive(), the try block is followed by a finally block that releases the lock. This means that even if an exception occurs in the try block, the finally block will execute, ensuring the WakeLock is released. So, in this case, the WakeLock is properly managed.  However, I should also consider if there are any scenarios where the release might not happen. For example, if the thread is interrupted or if some other unexpected error occurs before the finally block is reached. But in Java, the finally block is designed to execute regardless of whether an exception is thrown or not, so it should cover those cases.  Another thing to note is that the code uses PowerManager.WakeLock correctly by wrapping the acquire and release in try-finally blocks, ensuring that the lock is always released even if an error occurs during the operation.  So, based on this analysis, the code does not have the WakeLock performance issue because it properly releases the lock in all possible code paths.   The code provided in the JingleSocks5Transport class correctly manages the WakeLock by acquiring it and ensuring its release in a finally block, covering all possible execution paths. Therefore, the WakeLock performance issue does not exist in this code.  Does not exist

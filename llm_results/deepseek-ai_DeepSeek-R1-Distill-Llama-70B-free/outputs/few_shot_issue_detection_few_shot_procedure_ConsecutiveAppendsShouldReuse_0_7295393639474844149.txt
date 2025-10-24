@@ -1,0 +1,182 @@
+
+    Given the following performance issue:
+    ConsecutiveAppendsShouldReuse
+    Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+String foo = " ";
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello");
+buf.append(foo);
+buf.append("World");
+
+
+
+Expected fix:
+
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello").append(foo).append("World");
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bailu.aat.map.tile.source;
+
+import android.content.Context;
+import android.graphics.Paint;
+
+import org.mapsforge.core.model.Tile;
+
+import java.util.Random;
+
+import ch.bailu.aat.services.cache.BitmapTileObject;
+import ch.bailu.aat.util.fs.AppDirectory;
+
+public class DownloadSource extends Source {
+    public static final int MIN_ZOOM = 1;
+    public static final int MAX_ZOOM =17; // 18 takes way too much space for the gain.
+
+    public final static String EXT = ".png";
+
+    private final Random random = new Random();
+    private final int minZoom, maxZoom;
+
+    private final String name;
+
+    private final String[] urls;
+
+    private final int alpha;
+    private boolean transparent;
+
+
+    public DownloadSource(String n, int a, final String... url) {
+        this(n, MIN_ZOOM, MAX_ZOOM, a, (a != OPAQUE), url);
+    }
+
+    public DownloadSource(String n, int minZ, int maxZ, int a, final String... url) {
+        this(n, minZ, maxZ, a, (a != OPAQUE), url);
+    }
+
+
+    public DownloadSource(String n, int minZ, int maxZ, int a, boolean t, String... u) {
+        name = n;
+        minZoom = minZ;
+        maxZoom = maxZ;
+        urls = u;
+        alpha = a;
+        transparent = (a != OPAQUE);
+    }
+
+
+    public String getName() {
+        return name;
+    }
+
+
+    @Override
+    public String getID(Tile tile, Context context) {
+        return AppDirectory.getTileFile(getTileRelativeFilename(tile), context).getAbsolutePath();
+    }
+
+    @Override
+    public int getPaintFlags() {
+        return 0;
+    }
+
+
+    @Override
+    public int getMinimumZoomLevel() {
+        return minZoom;
+    }
+
+    @Override
+    public int getMaximumZoomLevel() {
+        return maxZoom;
+    }
+
+    public boolean isTransparent() {
+        return transparent;
+    }
+
+    @Override
+    public int getAlpha() {
+        return alpha;
+    }
+
+
+
+    @Override
+    public BitmapTileObject.Factory getFactory(Tile mt) {
+        return new BitmapTileObject.Factory(mt, this);
+    }
+
+    public String getTileURLString(Tile tile) {
+        return getBaseUrl() + tile.zoomLevel + "/" + tile.tileX + "/" + tile.tileY + EXT;
+    }
+
+    private String getBaseUrl() {
+        return urls[random.nextInt(urls.length)];
+    }
+
+
+
+    private String getTileRelativeFilename(final Tile tile) {
+        final StringBuilder sb = new StringBuilder();
+        sb.append(name);
+        sb.append('/');
+        sb.append(tile.zoomLevel);
+        sb.append('/');
+        sb.append(tile.tileX);
+        sb.append('/');
+        sb.append(tile.tileY);
+        sb.append(EXT);
+        return sb.toString();
+    }
+
+
+    public final static DownloadSource MAPNIK =
+            new DownloadSource("Mapnik",
+                    OPAQUE,
+                    "http://a.tile.openstreetmap.org/",
+                    "http://b.tile.openstreetmap.org/",
+                    "http://c.tile.openstreetmap.org/") {
+                @Override
+                public int getPaintFlags() {
+                    return Paint.FILTER_BITMAP_FLAG;
+                }
+            };
+
+
+    public final static DownloadSource TRAIL_MTB =
+            new DownloadSource("TrailMTB",
+                    TRANSPARENT,
+                    "http://tile.waymarkedtrails.org/mtb/");
+
+    public final static DownloadSource TRAIL_SKATING =
+            new DownloadSource("TrailSkating",
+                    TRANSPARENT,
+                    "http://tile.waymarkedtrails.org/skating/");
+
+
+    public final static DownloadSource TRAIL_HIKING =
+            new DownloadSource("TrailHiking",
+                    TRANSPARENT,
+                    "http://tile.waymarkedtrails.org/hiking/");
+
+
+    public final static DownloadSource TRAIL_CYCLING =
+            new DownloadSource("TrailCycling",
+                    TRANSPARENT,
+                    "http://tile.waymarkedtrails.org/cycling/");
+
+
+
+    public final static DownloadSource TRANSPORT_OVERLAY =
+            new DownloadSource("OpenPtMap",
+                    5, 16,
+                    TRANSPARENT,
+                    "http://openptmap.org/tiles/");
+
+}
+
+Okay, so I'm trying to figure out if the given code has the performance issue called ConsecutiveAppendsShouldReuse. From what I understand, this issue happens when you have multiple calls to the append method of a StringBuffer or StringBuilder object in a row, and each time you call append, you don't chain them. Instead, you call each append separately. The problem with that is it can lead to more bytecode being generated, which might affect performance because it's not as efficient as it could be. Chaining the appends can make the code cleaner and more efficient.  Looking at the example provided, the original code had multiple separate append calls on the same StringBuffer object. The fix was to chain them together, which makes sense because each append method returns the same StringBuffer instance, so you can just keep calling append on the result of the previous one.  Now, I need to check the provided code to see if there are any instances where consecutive append calls are made without chaining. The code in question is a Java class called DownloadSource, which seems to be part of an Android application. It's handling tile sources for mapping, I think.  I'll start by looking through the methods of this class. The method that stands out is getTileRelativeFilename, which uses a StringBuilder. Let me look at that method closely.  Here's the code from getTileRelativeFilename:  private String getTileRelativeFilename(final Tile tile) {     final StringBuilder sb = new StringBuilder();     sb.append(name);     sb.append('/');     sb.append(tile.zoomLevel);     sb.append('/');     sb.append(tile.tileX);     sb.append('/');     sb.append(tile.tileY);     sb.append(EXT);     return sb.toString(); }  I see that there are multiple append calls in a row. Each call is made on the sb object, but they're not chained. So, each line is sb.append(...); which is a separate statement. According to the performance issue, this should be refactored to chain the appends.  So, the original code has:  sb.append(name); sb.append('/'); sb.append(tile.zoomLevel); // and so on.  The fix would be to chain them like:  sb.append(name).append('/').append(tile.zoomLevel).append('/').append(tile.tileX).append('/').append(tile.tileY).append(EXT);  This way, each append is called on the result of the previous one, which is more efficient in terms of bytecode and performance.  I don't see any other methods in the provided code that use consecutive append calls without chaining. The rest of the methods seem to either not use append at all or use it in a way that's not consecutive.  Therefore, the performance issue exists in the getTileRelativeFilename method because it uses multiple separate append calls on the same StringBuilder object without chaining them.   The performance issue ConsecutiveAppendsShouldReuse exists in the provided code. The method `getTileRelativeFilename` uses multiple separate `append` calls on a `StringBuilder` object without chaining them, which can be optimized for better performance by chaining the calls together.  **Step-by-Step Explanation:**  1. **Identify the Issue:** The performance issue in question is ConsecutiveAppendsShouldReuse, which suggests that consecutive calls to `StringBuffer` or `StringBuilder`'s `append` method should be chained to improve performance.  2. **Examine the Code:** The provided code includes a method `getTileRelativeFilename` that constructs a string using multiple `append` calls on a `StringBuilder` object.  3. **Analyze the Method:**    - The method initializes a `StringBuilder` object.    - It then makes several consecutive calls to `append` without chaining them.  4. **Determine the Presence of the Issue:** Since the `append` calls are not chained, the code does not adhere to the recommended practice for optimizing performance.  5. **Conclusion:** The performance issue exists in the `getTileRelativeFilename` method.  **Answer:** Exists

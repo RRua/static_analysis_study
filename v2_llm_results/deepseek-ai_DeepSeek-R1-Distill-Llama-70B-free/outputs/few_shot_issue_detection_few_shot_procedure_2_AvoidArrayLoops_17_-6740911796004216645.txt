@@ -1,0 +1,352 @@
+
+    Given the following performance issue:
+    AvoidArrayLoops
+    Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<src.length; i++) {
+    dest[i] = src[i];
+}
+
+
+
+Expected fix:
+
+
+
+System.arraycopy(src, 0, dest, 0, src.length);
+
+
+Example 2:
+int[] a = new int[10];
+int[] b = new int[10];
+for (int i = 0; i < a.length; i++) {
+    b[i] = a[i];
+}
+
+
+
+Expected fix:
+
+
+
+int[] a = new int[10];
+int[] b = new int[10];
+b = Arrays.copyOf(a, a.length);
+
+    And the following code to be analyzed:
+    
+    package com.totsp.crossword.view;
+
+import static com.totsp.crossword.shortyz.ShortyzApplication.RENDERER;
+import static com.totsp.crossword.shortyz.ShortyzApplication.BOARD;
+
+import java.lang.StringBuilder;
+
+import android.preference.PreferenceManager;
+import android.content.SharedPreferences;
+import android.content.Context;
+import android.util.AttributeSet;
+import android.view.KeyEvent;
+import android.view.View;
+import android.content.res.Configuration;
+import java.util.logging.Logger;
+
+import com.totsp.crossword.puz.Playboard.Position;
+import com.totsp.crossword.view.PlayboardRenderer;
+import com.totsp.crossword.puz.Box;
+import com.totsp.crossword.PlayActivity;
+
+public class BoardEditText extends ScrollingImageView {
+    private static final Logger LOG = Logger.getLogger(BoardEditText.class.getCanonicalName());
+
+    public interface BoardEditFilter {
+        /**
+         * @param oldChar the character being deleted
+         * @param pos the position of the box being deleted from
+         * @return true if the deletion is allowed to occur
+         */
+        public boolean delete(char oldChar, int pos);
+
+        /**
+         * @param oldChar the character that used to be in the box
+         * @param newChar the character to replace it with
+         * @param pos the position of the box
+         * @return the actual character to replace the old one with or null char
+         * if the replacement is not allowed
+         */
+        public char filter(char oldChar, char newChar, int pos);
+    }
+
+    private Position selection = new Position(-1, 0);
+    private Box[] boxes;
+    private PlayboardRenderer renderer = RENDERER;
+    // surely a better way...
+    static final String ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+    private boolean useNativeKeyboard = false;
+    private Configuration configuration;
+    private SharedPreferences prefs;
+
+    // we have our own onTap for input, but the activity containing the widget
+    // might also need to know about on taps, so override setContextMenuListener
+    // to intercept
+    private ClickListener ctxListener;
+    private BoardEditFilter[] filters;
+
+    /**
+     * Call setRenderer to set the same renderer as used by the activity using
+     * the boardedittext widget.  Else, falls back onto
+     * ShortyzApplication.RENDERER
+     */
+    public BoardEditText(Context context, AttributeSet as) {
+        super(context, as);
+
+        super.setContextMenuListener(new ClickListener() {
+            public void onContextMenu(Point e) {
+                if (ctxListener != null) {
+                    ctxListener.onContextMenu(e);
+                }
+            }
+
+            public void onTap(Point e) {
+                BoardEditText.this.requestFocus();
+
+                int box = RENDERER.findBoxNoScale(e);
+                if (boxes != null && box < boxes.length) {
+                    selection.across = box;
+                }
+                BoardEditText.this.render();
+
+                if (ctxListener != null) {
+                    ctxListener.onTap(e);
+                }
+            }
+        });
+
+        setOnFocusChangeListener(new OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean gainFocus) {
+                if (!gainFocus) {
+                    selection.across = -1;
+                    BoardEditText.this.render();
+                } else if (boxes != null &&
+                           (selection.across < 0 ||
+                            selection.across >= boxes.length)) {
+                    selection.across = 0;
+                    BoardEditText.this.render();
+                }
+            }
+        });
+
+        prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        useNativeKeyboard = "NATIVE".equals(prefs.getString("keyboardType", ""));
+
+        configuration = context.getResources().getConfiguration();
+    }
+
+    @Override
+    public void setContextMenuListener(ClickListener l) {
+        this.ctxListener = l;
+    }
+
+    public void setFilters(BoardEditFilter[] filters) {
+        this.filters = filters;
+    }
+
+    public void setLength(int len) {
+        if (boxes == null || len != boxes.length) {
+            Box[] newBoxes = new Box[len];
+
+            int overlap = 0;
+            if (boxes != null) {
+                overlap = Math.min(len, boxes.length);
+                for (int i = 0; i < overlap; i++) {
+                    newBoxes[i] = boxes[i];
+                }
+            }
+
+            for (int i = overlap; i < len; ++i) {
+                newBoxes[i] = new Box();
+            }
+
+            boxes = newBoxes;
+
+            render();
+        }
+    }
+
+    public void setRenderer(PlayboardRenderer renderer) {
+        this.renderer = renderer;
+        render();
+    }
+
+    public int getLength() {
+        return (boxes == null) ? 0 : boxes.length;
+    }
+
+    public char getResponse(int pos) {
+        if (boxes != null && 0 <= pos && pos < boxes.length) {
+            return boxes[pos].getResponse();
+        } else {
+            return '\0';
+        }
+    }
+
+    public void setResponse(int pos, char c) {
+        if (boxes != null && 0 <= pos && pos < boxes.length) {
+            boxes[pos].setResponse(c);
+            render();
+        }
+    }
+
+    public void setFromString(String text) {
+        if (text == null) {
+            boxes = null;
+        } else {
+            boxes = new Box[text.length()];
+            for (int i = 0; i < text.length(); i++) {
+                boxes[i] = new Box();
+                boxes[i].setResponse(text.charAt(i));
+            }
+        }
+        render();
+    }
+
+    public String toString() {
+        if (boxes == null) {
+            return "";
+        }
+
+        StringBuilder sb = new StringBuilder();
+
+        for (int i = 0; i < boxes.length; i++) {
+            sb.append(boxes[i].getResponse());
+        }
+
+        return sb.toString();
+    }
+
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        switch (keyCode) {
+        case KeyEvent.KEYCODE_MENU:
+            return false;
+
+        case KeyEvent.KEYCODE_DPAD_LEFT:
+            if (selection.across > 0) {
+                selection.across--;
+                this.render();
+            }
+            return true;
+
+        case KeyEvent.KEYCODE_DPAD_RIGHT:
+            if (boxes != null && selection.across < boxes.length - 1) {
+                selection.across++;
+                this.render();
+            }
+
+            return true;
+
+        case KeyEvent.KEYCODE_DEL:
+            if (boxes != null && canDelete(selection)) {
+                boxes[selection.across].setResponse(' ');
+                if (selection.across > 0) {
+                    selection.across--;
+                }
+                this.render();
+            }
+            return true;
+
+        case KeyEvent.KEYCODE_SPACE:
+            if (boxes != null && canDelete(selection)) {
+                boxes[selection.across].setResponse(' ');
+
+                if (selection.across < boxes.length - 1) {
+                    selection.across++;
+                }
+
+                this.render();
+            }
+            return true;
+        }
+
+        char c = Character
+                .toUpperCase(((this.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO) || this.useNativeKeyboard) ? event
+                        .getDisplayLabel() : ((char) keyCode));
+
+        if (boxes != null && ALPHA.indexOf(c) != -1) {
+            c = filterReplacement(c, selection);
+
+            if (c != '\0') {
+                boxes[selection.across].setResponse(c);
+
+                if (selection.across < boxes.length - 1) {
+                    selection.across++;
+
+                    int nextPos = selection.across;
+
+                    while (BOARD.isSkipCompletedLetters() &&
+                           boxes[selection.across].getResponse() != ' ' &&
+                           selection.across < boxes.length - 1) {
+                        selection.across++;
+                    }
+
+                    if (boxes[selection.across].getResponse() != ' ')
+                        selection.across = nextPos;
+                }
+
+                this.render();
+            }
+
+            return true;
+        }
+
+        return super.onKeyUp(keyCode, event);
+    }
+
+    private void render() {
+        boolean displayScratch = prefs.getBoolean("displayScratch", false);
+        setBitmap(renderer.drawBoxes(boxes, selection, displayScratch, displayScratch));
+    }
+
+    private boolean canDelete(Position pos) {
+        if (filters == null)
+            return true;
+
+        if (boxes == null || pos.across < 0 || pos.across >= boxes.length)
+            return false;
+
+        char oldChar = boxes[pos.across].getResponse();
+
+        for (BoardEditFilter filter : filters) {
+            if (filter != null && !filter.delete(oldChar, pos.across)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private char filterReplacement(char newChar, Position pos) {
+        if (filters == null)
+            return newChar;
+
+        if (boxes == null || pos.across < 0 || pos.across >= boxes.length)
+            return '\0';
+
+        char oldChar = boxes[pos.across].getResponse();
+
+        for (BoardEditFilter filter : filters) {
+            if (filter != null) {
+                newChar = filter.filter(oldChar, newChar, pos.across);
+            }
+        }
+
+        return newChar;
+    }
+}
+
+    
+    Analyze the code above and evaluate if the AvoidArrayLoops issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the given Android code has the AvoidArrayLoops issue. From what I understand, this issue is about using manual array copying with loops instead of more efficient methods like Arrays.copyOf or System.arraycopy.   Looking at the code, I see a few places where arrays are being manipulated. The first example in the problem shows a loop that copies each element from src to dest, which is exactly the kind of thing that should be replaced.   In the provided code, there's a method called setLength. Inside this method, there's a loop that copies elements from the old boxes array to a newBoxes array. The loop runs from 0 to overlap, which is the minimum of the old length and the new length. This looks like a manual array copy, which could be inefficient, especially for large arrays.   I don't see any usage of Arrays.copyOf or System.arraycopy in this part of the code. Instead, it's using a for loop to copy each element individually. That seems to fit the AvoidArrayLoops issue described.   I should check if there are other places in the code where similar manual copying is done. For example, in the setFromString method, there's another loop that initializes a new Box array and sets each element based on the input string. This also involves a loop, but it's not just copying; it's creating new objects and setting their properties. So, this might not be as straightforward to replace with the suggested methods since it's not a direct copy of existing elements.  Focusing back on the setLength method, the loop is definitely a candidate for replacement. Using System.arraycopy would make this more efficient and cleaner.   So, based on this analysis, the code does contain the AvoidArrayLoops issue in the setLength method where it manually copies array elements using a loop instead of using the recommended methods.   The code contains the AvoidArrayLoops issue in the setLength method where it manually copies array elements using a loop.   Answer: Exists

@@ -1,0 +1,164 @@
+
+    Given the following performance issue:
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Manual management of recycled views
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Example 2:
+// Inefficient: Stores strong references to views, potentially causing memory leaks
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.commit451.gitlab.fragments;
+
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentTransaction;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.UserAdapter;
+import com.commit451.gitlab.model.User;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import butterknife.OnClick;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class UsersFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+	
+	@Bind(R.id.add_user_button) View addUserButton;
+	@Bind(R.id.fragmentList) ListView listView;
+	@Bind(R.id.error_text) TextView errorText;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public UsersFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_users, container, false);
+        ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+		ButterKnife.unbind(this);
+	}
+	
+	@Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		if(Repository.selectedProject.getGroup() == null) {
+			errorText.setVisibility(View.VISIBLE);
+			errorText.setText(R.string.not_in_group);
+			listView.setVisibility(View.GONE);
+			addUserButton.setVisibility(View.GONE);
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+				swipeLayout.setRefreshing(false);
+			return;
+		}
+		
+		Repository.getService().getGroupMembers(Repository.selectedProject.getGroup().getId(), usersCallback);
+	}
+	
+	public Callback<List<User>> usersCallback = new Callback<List<User>>() {
+		
+		@Override
+		public void success(List<User> users, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			errorText.setVisibility(View.GONE);
+			listView.setVisibility(View.VISIBLE);
+			addUserButton.setVisibility(View.VISIBLE);
+			
+			Repository.userAdapter = new UserAdapter(getActivity(), users);
+			listView.setAdapter(Repository.userAdapter);
+			
+			addUserButton.setEnabled(true);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			if(e.getResponse() != null && e.getResponse().getStatus() == 404) {
+				errorText.setVisibility(View.VISIBLE);
+				errorText.setText(R.string.groups_not_supported);
+				listView.setVisibility(View.GONE);
+				addUserButton.setVisibility(View.GONE);
+			}
+			else {
+				errorText.setVisibility(View.GONE);
+				listView.setVisibility(View.VISIBLE);
+				addUserButton.setVisibility(View.VISIBLE);
+
+                RetrofitHelper.printDebugInfo(getActivity(), e);
+				Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_users), Snackbar.LENGTH_SHORT)
+						.show();
+				listView.setAdapter(null);
+			}
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+	
+	@OnClick(R.id.add_user_button)
+	public void onAddUserClick() {
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = AddUserDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedUser = Repository.userAdapter.getItem(position);
+		
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		DialogFragment newFragment = RemoveUserDialogFragment.newInstance();
+		newFragment.show(ft, "dialog");
+	}
+}
+Okay, so I need to figure out if the provided Android code has a performance issue related to the collection of views being resource-intensive or if it's storing strong references, which could cause memory leaks. Let me go through the code step by step.  First, looking at the imports and the class definition. The class is a Fragment called UsersFragment. It implements OnItemClickListener and OnRefreshListener. It uses ButterKnife for view binding, which is a good sign because ButterKnife helps manage views efficiently.  In the onCreateView method, the fragment inflates a layout and binds the views using ButterKnife. The views bound are a ListView, a TextView for error messages, a SwipeRefreshLayout, and a button. So far, no red flags here.  The fragment loads data in the loadData method. It checks if the swipe layout is refreshing and sets it accordingly. It then checks if the selected project's group is null and handles the UI accordingly. If everything is fine, it calls getGroupMembers from the Repository service, which uses Retrofit for networking. The callback handles success and failure cases, updating the UI as needed.  Looking at the success callback: it stops the swipe refresh, shows the list view, sets the adapter with the fetched users, and enables the add user button. The adapter is stored in the Repository as a static variable. Wait, that might be an issue. If the adapter holds strong references to the views or the context, it could cause memory leaks, especially since it's stored statically.  In the failure callback, similar UI updates happen. If there's an error, it might show a Snackbar and set the list adapter to null. Setting the adapter to null could help with memory if the fragment is being destroyed, but I'm not sure if that's the case here.  Now, looking for any manual management of recycled views or strong references. The code doesn't seem to have a list of views stored, like in the examples provided. It uses a ListView with an adapter, which is standard and should handle view recycling automatically. The only potential issue is the static adapter in the Repository. Since it's a static variable, it might hold onto the context (the activity) even after the fragment is destroyed, leading to a memory leak.  Also, in the onItemClick method, it sets the selectedUser and shows a dialog fragment. No issues there with view management.  In the onBackPressed method, it just returns false, so nothing to see there.  The onAddUserClick method shows a dialog fragment, again no view collection issues.  So, the main concern is the static UserAdapter being stored in the Repository. Since it's a strong reference, it might prevent the garbage collector from freeing up memory, especially if the fragment is destroyed but the adapter remains. This could lead to memory leaks, which is a performance issue.  Therefore, the code does have a performance issue related to storing strong references to views, similar to Example 2 provided.   Exists

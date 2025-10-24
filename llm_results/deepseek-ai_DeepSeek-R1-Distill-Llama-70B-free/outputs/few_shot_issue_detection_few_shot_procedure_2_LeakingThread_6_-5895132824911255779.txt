@@ -1,0 +1,178 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2019-2024 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.asynctasks;
+
+import android.os.AsyncTask;
+
+import java.util.Iterator;
+import java.util.Set;
+
+import androidx.fragment.app.FragmentManager;
+import ch.threema.app.R;
+import ch.threema.app.ThreemaApplication;
+import ch.threema.app.dialogs.CancelableHorizontalProgressDialog;
+import ch.threema.app.services.ContactService;
+import ch.threema.app.utils.DialogUtil;
+import ch.threema.storage.models.ContactModel;
+
+public class DeleteContactAsyncTask extends AsyncTask<Void, Integer, Integer> {
+	private static final String DIALOG_TAG_DELETE_CONTACT = "dc";
+
+	private final Set<ContactModel> contacts;
+	private final ContactService contactService;
+	private final FragmentManager fragmentManager;
+	private final DeleteContactsPostRunnable runOnCompletion;
+	private boolean cancelled = false;
+
+	public static class DeleteContactsPostRunnable implements Runnable {
+		protected Integer failed;
+
+		protected void setFailed(Integer failed) {
+			this.failed = failed;
+		}
+
+		@Override
+		public void run() {}
+	}
+
+	public DeleteContactAsyncTask(FragmentManager fragmentManager,
+	                              Set<ContactModel> contacts,
+	                              ContactService contactService,
+	                              DeleteContactsPostRunnable runOnCompletion) {
+
+		this.contacts = contacts;
+		this.contactService = contactService;
+		this.fragmentManager = fragmentManager;
+		this.runOnCompletion = runOnCompletion;
+	}
+
+	@Override
+	protected void onPreExecute() {
+		CancelableHorizontalProgressDialog dialog = CancelableHorizontalProgressDialog.newInstance(R.string.deleting_contact, R.string.cancel, contacts.size());
+		dialog.setOnCancelListener((dialog1, which) -> cancelled = true);
+		dialog.show(fragmentManager, DIALOG_TAG_DELETE_CONTACT);
+
+		ThreemaApplication.onAndroidContactChangeLock.lock();
+	}
+
+	@Override
+	protected Integer doInBackground(Void... params) {
+		int failed = 0, i = 0;
+		Iterator<ContactModel> checkedItemsIterator = contacts.iterator();
+		while (checkedItemsIterator.hasNext() && !cancelled) {
+			publishProgress(i++);
+
+			ContactModel contact = checkedItemsIterator.next();
+
+			if (contact == null || !contactService.remove(contact)) {
+				failed++;
+			}
+		}
+		return failed;
+	}
+
+	@Override
+	protected void onProgressUpdate(Integer... index) {
+		DialogUtil.updateProgress(fragmentManager, DIALOG_TAG_DELETE_CONTACT, index[0] + 1);
+	}
+
+	@Override
+	protected void onPostExecute(Integer failed) {
+		DialogUtil.dismissDialog(fragmentManager, DIALOG_TAG_DELETE_CONTACT, true);
+
+		// note: ContactListener.onRemoved() will be triggered by ContactStore.removeContact()
+
+		if (runOnCompletion != null) {
+			runOnCompletion.setFailed(failed);
+			runOnCompletion.run();
+		}
+
+		ThreemaApplication.onAndroidContactChangeLock.unlock();
+	}
+
+	@Override
+	protected void onCancelled(Integer integer) {
+		super.onCancelled(integer);
+
+		// Release the lock just in case this async task was cancelled
+		ThreemaApplication.onAndroidContactChangeLock.unlock();
+	}
+}
+
+Alright, so I'm trying to figure out if the provided code has a LeakingThread issue. From what I understand, a LeakingThread happens when an Activity starts a thread and doesn't properly stop it, causing memory leaks. The GC can't collect the thread if it's still running, which is bad for the app's performance.  Looking at the code, it's an AsyncTask called DeleteContactAsyncTask. AsyncTasks in Android are supposed to handle background operations and they have their own lifecycle. They start when you call execute() and stop when they finish or are cancelled.  In the code, the AsyncTask has an onPreExecute, doInBackground, onProgressUpdate, onPostExecute, and onCancelled methods. The key here is whether the task properly stops when the Activity is destroyed or when it's no longer needed.  I see that the task has a 'cancelled' boolean flag which is set when the dialog is cancelled. In doInBackground, there's a check for 'cancelled' to stop processing. That's good because it stops the task if it's no longer needed.  Also, in onPostExecute, the dialog is dismissed, and any post runnable is executed. In onCancelled, the lock is released, which is a good practice to prevent resource leaks.  But wait, AsyncTasks can sometimes cause issues if not handled properly, especially if they hold references to Activities. In this code, the task uses a FragmentManager and a ContactService, which might be tied to the Activity's context. If the Activity is destroyed and the task is still running, it could hold a reference to the old Activity, causing a leak.  However, the task doesn't seem to be started from an Activity's onCreate method without a proper stop. Instead, it's designed to be cancellable and checks for cancellation regularly. So, as long as the Activity or fragment that starts this task properly cancels it when it's destroyed, there shouldn't be a LeakingThread issue.  I don't see any explicit threads being started without proper stopping mechanisms. The AsyncTask is self-contained and handles its own lifecycle, including cancellation and cleanup in onPostExecute and onCancelled.  So, considering all this, I don't think the code has a LeakingThread issue because it properly manages the AsyncTask's lifecycle and cancellation.   The code provided does not exhibit a LeakingThread issue. The AsyncTask correctly implements cancellation and cleanup mechanisms, ensuring that it does not remain in memory longer than necessary. The task checks for cancellation and properly releases resources, preventing memory leaks.  Answer: Does not exist

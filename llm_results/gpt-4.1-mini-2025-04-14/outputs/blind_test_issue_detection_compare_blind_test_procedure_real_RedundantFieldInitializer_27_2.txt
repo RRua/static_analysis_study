@@ -1,0 +1,1109 @@
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2015-2021 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.adapters;
+
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AbsListView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.Target;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.List;
+
+import androidx.annotation.Nullable;
+import androidx.appcompat.widget.AppCompatImageView;
+import ch.threema.app.R;
+import ch.threema.app.activities.SendMediaActivity;
+import ch.threema.app.ui.MediaItem;
+import ch.threema.app.ui.draggablegrid.BaseDynamicGridAdapter;
+import ch.threema.app.ui.listitemholder.AbstractListItemHolder;
+import ch.threema.app.utils.BitmapUtil;
+import ch.threema.app.utils.StringConversionUtil;
+
+import static com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions.withCrossFade;
+
+public class SendMediaGridAdapter extends BaseDynamicGridAdapter {
+	private static final Logger logger = LoggerFactory.getLogger(SendMediaGridAdapter.class);
+
+	private final List<MediaItem> items;
+	private final Context context;
+	private final LayoutInflater layoutInflater;
+	private final int itemWidth;
+	private final ClickListener clickListener;
+	private boolean holdsResolutionAdjustableImage = false;
+
+	public static final int VIEW_TYPE_NORMAL = 0;
+	public static final int VIEW_TYPE_ADD = 1;
+
+	public SendMediaGridAdapter(
+			Context context,
+			List<MediaItem> items,
+			int itemWidth,
+			ClickListener clickListener) {
+
+		super(context, items, context.getResources().getInteger(R.integer.gridview_num_columns));
+
+		this.context = context;
+		this.items = items;
+		this.itemWidth = itemWidth;
+		this.layoutInflater = LayoutInflater.from(context);
+		this.clickListener = clickListener;
+	}
+
+	public static class SendMediaHolder extends AbstractListItemHolder {
+		public ImageView imageView, deleteView, brokenView, settingsView;
+		public LinearLayout qualifierView;
+		public int itemType;
+	}
+
+	@Override
+	public int getItemViewType(int position) {
+		return position == items.size() ? VIEW_TYPE_ADD : VIEW_TYPE_NORMAL;
+	}
+
+	@Override
+	public int getCount() {
+		return Math.min(items.size() + 1, SendMediaActivity.MAX_SELECTABLE_IMAGES);
+	}
+
+	@Override
+	public View getView(final int position, View convertView, ViewGroup parent) {
+		View itemView;
+		int itemType = getItemViewType(position);
+		SendMediaHolder holder = new SendMediaHolder();
+
+		if (itemType == VIEW_TYPE_ADD) {
+			itemView = layoutInflater.inflate(R.layout.item_send_media_add, parent, false);
+		} else {
+			itemView = layoutInflater.inflate(R.layout.item_send_media, parent, false);
+		}
+
+		AbsListView.LayoutParams params = new AbsListView.LayoutParams(this.itemWidth, this.itemWidth);
+		itemView.setLayoutParams(params);
+
+		holder.imageView = itemView.findViewById(R.id.image_view);
+		holder.qualifierView = itemView.findViewById(R.id.qualifier_view);
+		holder.deleteView = itemView.findViewById(R.id.delete_view);
+		holder.brokenView = itemView.findViewById(R.id.broken_view);
+		holder.settingsView = itemView.findViewById(R.id.settings_view);
+		holder.position = position;
+		holder.itemType = itemType;
+
+		itemView.setTag(holder);
+
+		if (itemType == VIEW_TYPE_NORMAL) {
+			final MediaItem item = items.get(position);
+
+			holder.deleteView.setOnClickListener(v -> clickListener.onDeleteKeyClicked(item));
+			holder.settingsView.setOnClickListener(v -> clickListener.onSettingsKeyClicked(v, item));
+			holder.brokenView.setVisibility(View.GONE);
+
+			Glide.with(context).load(item.getUri())
+				.transition(withCrossFade())
+				.addListener(new RequestListener<Drawable>() {
+					@Override
+					public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Drawable> target, boolean isFirstResource) {
+						holder.brokenView.setVisibility(View.VISIBLE);
+						return false;
+					}
+
+					@Override
+					public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
+						if (item.getType() == MediaItem.TYPE_VIDEO_CAM || item.getType() == MediaItem.TYPE_VIDEO) {
+							holder.qualifierView.setVisibility(View.VISIBLE);
+							holder.settingsView.setVisibility(View.GONE);
+
+							AppCompatImageView imageView = holder.qualifierView.findViewById(R.id.video_icon);
+							imageView.setImageResource(R.drawable.ic_videocam_black_24dp);
+
+							TextView durationView = holder.qualifierView.findViewById(R.id.video_duration_text);
+							if (item.getDurationMs() > 0) {
+								durationView.setText(StringConversionUtil.getDurationString(item.getDurationMs()));
+								durationView.setVisibility(View.VISIBLE);
+							} else {
+								durationView.setVisibility(View.GONE);
+							}
+						} else if (item.getType() == MediaItem.TYPE_GIF) {
+							holder.qualifierView.setVisibility(View.VISIBLE);
+							holder.settingsView.setVisibility(View.GONE);
+
+							AppCompatImageView imageView = holder.qualifierView.findViewById(R.id.video_icon);
+							imageView.setImageResource(R.drawable.ic_gif_24dp);
+
+							holder.qualifierView.findViewById(R.id.video_duration_text).setVisibility(View.GONE);
+						} else {
+							holder.qualifierView.setVisibility(View.GONE);
+							holder.settingsView.setVisibility(item.getType() == MediaItem.TYPE_IMAGE ? View.VISIBLE: View.GONE);
+						}
+						return false;
+					}
+				})
+				.into(holder.imageView);
+
+			rotateAndFlipImageView(holder.imageView, item);
+		}
+		return itemView;
+	}
+
+	public boolean holdsAdjustableImage() {
+		for (MediaItem item : items) {
+			if (item.getType() == MediaItem.TYPE_IMAGE) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void rotateAndFlipImageView(ImageView imageView, MediaItem item) {
+		imageView.setRotation(item.getRotation());
+
+		if (item.getFlip() == BitmapUtil.FLIP_NONE) {
+			imageView.setScaleY(1);
+			imageView.setScaleX(1);
+		}
+
+		if ((item.getFlip() & BitmapUtil.FLIP_HORIZONTAL) == BitmapUtil.FLIP_HORIZONTAL) {
+			imageView.setScaleX(-1);
+		}
+		if ((item.getFlip() & BitmapUtil.FLIP_VERTICAL) == BitmapUtil.FLIP_VERTICAL) {
+			imageView.setScaleY(-1);
+		}
+	}
+
+	@Override
+	public void reorderItems(int originalPosition, int newPosition) {
+		if (newPosition < items.size()) {
+			super.reorderItems(originalPosition, newPosition);
+		}
+	}
+
+	public interface ClickListener {
+		void onDeleteKeyClicked(MediaItem item);
+		void onSettingsKeyClicked(View view, MediaItem item);
+	}
+}
+
+    
+    Sample 2:
+    
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2015-2021 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.adapters;
+
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AbsListView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.Target;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.List;
+
+import androidx.annotation.Nullable;
+import androidx.appcompat.widget.AppCompatImageView;
+import ch.threema.app.R;
+import ch.threema.app.activities.SendMediaActivity;
+import ch.threema.app.ui.MediaItem;
+import ch.threema.app.ui.draggablegrid.BaseDynamicGridAdapter;
+import ch.threema.app.ui.listitemholder.AbstractListItemHolder;
+import ch.threema.app.utils.BitmapUtil;
+import ch.threema.app.utils.StringConversionUtil;
+
+import static com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions.withCrossFade;
+
+public class SendMediaGridAdapter extends BaseDynamicGridAdapter {
+	private static final Logger logger = LoggerFactory.getLogger(SendMediaGridAdapter.class);
+
+	private final List<MediaItem> items;
+	private final Context context;
+	private final LayoutInflater layoutInflater;
+	private final int itemWidth;
+	private final ClickListener clickListener;
+	private boolean holdsResolutionAdjustableImage = false;
+
+	public static final int VIEW_TYPE_NORMAL = 0;
+	public static final int VIEW_TYPE_ADD = 1;
+
+	public SendMediaGridAdapter(
+			Context context,
+			List<MediaItem> items,
+			int itemWidth,
+			ClickListener clickListener) {
+
+		super(context, items, context.getResources().getInteger(R.integer.gridview_num_columns));
+
+		this.context = context;
+		this.items = items;
+		this.itemWidth = itemWidth;
+		this.layoutInflater = LayoutInflater.from(context);
+		this.clickListener = clickListener;
+	}
+
+	public static class SendMediaHolder extends AbstractListItemHolder {
+		public ImageView imageView, deleteView, brokenView, settingsView;
+		public LinearLayout qualifierView;
+		public int itemType;
+	}
+
+	@Override
+	public int getItemViewType(int position) {
+		return position == items.size() ? VIEW_TYPE_ADD : VIEW_TYPE_NORMAL;
+	}
+
+	@Override
+	public int getCount() {
+		return Math.min(items.size() + 1, SendMediaActivity.MAX_SELECTABLE_IMAGES);
+	}
+
+	@Override
+	public View getView(final int position, View convertView, ViewGroup parent) {
+		View itemView;
+		int itemType = getItemViewType(position);
+		SendMediaHolder holder = new SendMediaHolder();
+
+		if (itemType == VIEW_TYPE_ADD) {
+			itemView = layoutInflater.inflate(R.layout.item_send_media_add, parent, false);
+		} else {
+			itemView = layoutInflater.inflate(R.layout.item_send_media, parent, false);
+		}
+
+		AbsListView.LayoutParams params = new AbsListView.LayoutParams(this.itemWidth, this.itemWidth);
+		itemView.setLayoutParams(params);
+
+		holder.imageView = itemView.findViewById(R.id.image_view);
+		holder.qualifierView = itemView.findViewById(R.id.qualifier_view);
+		holder.deleteView = itemView.findViewById(R.id.delete_view);
+		holder.brokenView = itemView.findViewById(R.id.broken_view);
+		holder.settingsView = itemView.findViewById(R.id.settings_view);
+		holder.position = position;
+		holder.itemType = itemType;
+
+		itemView.setTag(holder);
+
+		if (itemType == VIEW_TYPE_NORMAL) {
+			final MediaItem item = items.get(position);
+
+			holder.deleteView.setOnClickListener(v -> clickListener.onDeleteKeyClicked(item));
+			holder.settingsView.setOnClickListener(v -> clickListener.onSettingsKeyClicked(v, item));
+			holder.brokenView.setVisibility(View.GONE);
+
+			Glide.with(context).load(item.getUri())
+				.transition(withCrossFade())
+				.addListener(new RequestListener<Drawable>() {
+					@Override
+					public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Drawable> target, boolean isFirstResource) {
+						holder.brokenView.setVisibility(View.VISIBLE);
+						return false;
+					}
+
+					@Override
+					public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
+						if (item.getType() == MediaItem.TYPE_VIDEO_CAM || item.getType() == MediaItem.TYPE_VIDEO) {
+							holder.qualifierView.setVisibility(View.VISIBLE);
+							holder.settingsView.setVisibility(View.GONE);
+
+							AppCompatImageView imageView = holder.qualifierView.findViewById(R.id.video_icon);
+							imageView.setImageResource(R.drawable.ic_videocam_black_24dp);
+
+							TextView durationView = holder.qualifierView.findViewById(R.id.video_duration_text);
+							if (item.getDurationMs() > 0) {
+								durationView.setText(StringConversionUtil.getDurationString(item.getDurationMs()));
+								durationView.setVisibility(View.VISIBLE);
+							} else {
+								durationView.setVisibility(View.GONE);
+							}
+						} else if (item.getType() == MediaItem.TYPE_GIF) {
+							holder.qualifierView.setVisibility(View.VISIBLE);
+							holder.settingsView.setVisibility(View.GONE);
+
+							AppCompatImageView imageView = holder.qualifierView.findViewById(R.id.video_icon);
+							imageView.setImageResource(R.drawable.ic_gif_24dp);
+
+							holder.qualifierView.findViewById(R.id.video_duration_text).setVisibility(View.GONE);
+						} else {
+							holder.qualifierView.setVisibility(View.GONE);
+							holder.settingsView.setVisibility(item.getType() == MediaItem.TYPE_IMAGE ? View.VISIBLE: View.GONE);
+						}
+						return false;
+					}
+				})
+				.into(holder.imageView);
+
+			rotateAndFlipImageView(holder.imageView, item);
+		}
+		return itemView;
+	}
+
+	public boolean holdsAdjustableImage() {
+		for (MediaItem item : items) {
+			if (item.getType() == MediaItem.TYPE_IMAGE) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void rotateAndFlipImageView(ImageView imageView, MediaItem item) {
+		imageView.setRotation(item.getRotation());
+
+		if (item.getFlip() == BitmapUtil.FLIP_NONE) {
+			imageView.setScaleY(1);
+			imageView.setScaleX(1);
+		}
+
+		if ((item.getFlip() & BitmapUtil.FLIP_HORIZONTAL) == BitmapUtil.FLIP_HORIZONTAL) {
+			imageView.setScaleX(-1);
+		}
+		if ((item.getFlip() & BitmapUtil.FLIP_VERTICAL) == BitmapUtil.FLIP_VERTICAL) {
+			imageView.setScaleY(-1);
+		}
+	}
+
+	@Override
+	public void reorderItems(int originalPosition, int newPosition) {
+		if (newPosition < items.size()) {
+			super.reorderItems(originalPosition, newPosition);
+		}
+	}
+
+	public interface ClickListener {
+		void onDeleteKeyClicked(MediaItem item);
+		void onSettingsKeyClicked(View view, MediaItem item);
+	}
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+2
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.example.formfun;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.hardware.Camera;
+import android.os.Build;
+import android.os.Bundle;
+import android.support.v4.app.ActivityCompat;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.app.AppCompatActivity;
+import android.util.Log;
+import android.graphics.PixelFormat;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.Gravity;
+import android.view.View.OnClickListener;
+import android.widget.FrameLayout;
+import android.widget.FrameLayout.LayoutParams;
+import android.widget.Toast;
+import android.widget.Button;
+
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.Camera.Size;
+
+import org.opencv.android.BaseLoaderCallback;
+import org.opencv.android.CameraBridgeViewBase.CvCameraViewFrame;
+import org.opencv.android.CameraBridgeViewBase.CvCameraViewListener2;
+import org.opencv.android.LoaderCallbackInterface;
+import org.opencv.android.OpenCVLoader;
+import org.opencv.core.Core;
+import org.opencv.core.Mat;
+
+import java.util.List;
+
+import com.example.formfun.graphics.GraphicSurface;
+
+
+public class MainActivity extends AppCompatActivity implements OnClickListener, CvCameraViewListener2 {
+
+    private CameraView mOpenCvCameraView;
+    private static final String TAG = "APP::Activity";
+    private int mCameraIndex = 0;
+    private Mat mRgba;
+    private int CAMERA = 10;
+
+    private FindMazesAndBalls findmazesandballs;
+
+    private Button bt;
+    private GraphicSurface gs;
+    private boolean PressedOnce = true;
+
+    private int accelerometerSensor;
+    private int magneticSensor;
+    private SensorManager sensorManager;
+
+    private float[] InR = new float[16];
+    private float[] I = new float[16];
+    private float[] gravity = new float[3];
+    private float[] geomag = new float[3];
+    private float[] orientVals = new float[3];
+    private float azimuth = 0.0f;
+    private float pitch = 0.0f;
+    private float roll = 0.0f;
+
+    static {
+        if (!OpenCVLoader.initDebug()) {
+            // Handle initialization error
+        } else {
+            System.loadLibrary("process");
+
+        }
+    }
+
+
+    private BaseLoaderCallback mLoaderCallback=new BaseLoaderCallback(this) {
+        @Override
+        public void onManagerConnected(int status) {
+            super.onManagerConnected(status);
+            switch(status)
+            {
+                case LoaderCallbackInterface.SUCCESS: {
+                    Log.i(TAG, "OpenCV loaded successfully");
+
+                    mOpenCvCameraView.enableView();
+
+                }break;
+                default:
+                {
+                    super.onManagerConnected(status);
+                } break;
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        final FrameLayout layout = new FrameLayout(this);
+        layout.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(layout);
+
+        mOpenCvCameraView = new CameraView(this,mCameraIndex); //mCameraIndex = 0 indicates rear camera
+        mOpenCvCameraView.setCvCameraViewListener(this);
+        mOpenCvCameraView.setVisibility(SurfaceView.VISIBLE);
+        mOpenCvCameraView.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        layout.addView(mOpenCvCameraView);  //add CameraView to frame layout
+        gs = new GraphicSurface(this); // create graphic surface
+        gs.getHolder().setFormat( PixelFormat.TRANSPARENT); //set graphic surface to transparent
+        gs.setZOrderOnTop(true); //graphic surface as top layer
+        gs.setLayoutParams(new FrameLayout.LayoutParams( FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        layout.addView(gs); //add graphic surface  to frame layout
+        bt = new Button(this); // create button
+        bt.setText("Play");
+        bt.setId(12345);
+        bt.getBackground().setAlpha(64); //button to transparent
+        bt.setOnClickListener(this);
+        bt.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        layout.addView(bt); //add button to frame layout
+        sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        accelerometerSensor = Sensor.TYPE_ACCELEROMETER; //accelerometer
+        magneticSensor = Sensor.TYPE_MAGNETIC_FIELD; //magentic sensor
+        if(Build.VERSION.SDK_INT >= 23)
+            askForPermission(Manifest.permission.CAMERA,CAMERA); //ask for camera permission
+
+
+    }
+
+
+
+
+    final SensorEventListener sensorEventListener = new SensorEventListener() {
+
+        public void onAccuracyChanged (Sensor senor, int accuracy) {
+            //Not used
+        }
+
+        @Override
+        public void onSensorChanged(SensorEvent sensorEvent) {
+
+            if (sensorEvent.sensor.getType() == Sensor.TYPE_ACCELEROMETER)
+                gravity = sensorEvent.values;
+            if (sensorEvent.sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD)
+                geomag = sensorEvent.values;
+            if(gravity==null)
+                Log.v(TAG,"No accelerometer values");
+            if(geomag==null)
+                Log.v(TAG,"No magnetic field");
+
+
+            if (gravity != null && geomag != null) {
+                boolean success = SensorManager.getRotationMatrix(InR, I, gravity, geomag);
+                if (success) {
+                    SensorManager.getOrientation(InR, orientVals); //get orientation values
+                    azimuth = (float) Math.toDegrees(orientVals[0]);
+                    pitch = (float) Math.toDegrees(orientVals[1]);
+                    roll = (float) Math.toDegrees(orientVals[2]);
+                    gs.setAzimuth(azimuth);
+                    gs.setPitch(pitch);
+                    gs.setRoll(roll);
+                    Log.v(TAG,"azimuth: "+ String.valueOf(azimuth)+" pitch: "+String.valueOf(pitch)+" roll: "+String.valueOf(roll));
+
+                }
+            }
+        }
+    };
+
+
+    private void askForPermission(String permission, Integer requestCode) {
+        if (ContextCompat.checkSelfPermission(MainActivity.this, permission) != PackageManager.PERMISSION_GRANTED) {
+            if (ActivityCompat.shouldShowRequestPermissionRationale(MainActivity.this, permission)) {
+
+                ActivityCompat.requestPermissions(MainActivity.this, new String[]{permission}, requestCode);
+
+            } else {
+
+                ActivityCompat.requestPermissions(MainActivity.this, new String[]{permission}, requestCode);
+            }
+        } else {
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+            //Toast.makeText(this, "" + permission + " is already granted.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (ActivityCompat.checkSelfPermission(this, permissions[0]) == PackageManager.PERMISSION_GRANTED) {
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+            Toast.makeText(this, "Permission granted", Toast.LENGTH_SHORT).show();
+        } else{
+
+            Toast.makeText(this, "Permission denied", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+
+    @Override
+    public void onClick(View v) {
+        switch (v.getId())
+        {
+            case 12345:
+                if(PressedOnce)
+                { //when pressed
+                    if(findmazesandballs.foundbothlineandball()) //if both mazes and balls are found
+                    {
+                        mOpenCvCameraView.disableView(); //disable camera
+                        mOpenCvCameraView.stopCamera();
+                        bt.setText("Restart"); ///change button text to Restart
+                        PressedOnce = false;
+                        if(sensorManager != null)  //register acclerometer and  magnetometer sensors to find orientations
+                        {
+                            sensorManager.unregisterListener(sensorEventListener);
+                            sensorManager.registerListener(sensorEventListener, sensorManager.getDefaultSensor(magneticSensor), SensorManager.SENSOR_DELAY_NORMAL);
+                            sensorManager.registerListener(sensorEventListener, sensorManager.getDefaultSensor(accelerometerSensor), SensorManager.SENSOR_DELAY_NORMAL);
+                        }
+                        if(findmazesandballs != null && findmazesandballs.getselfAddr() != 0)
+                            gs.startGraphics(); //start graphics
+                    }
+
+                }
+                else
+                {
+                    recreate();  //recreate the activity
+                    PressedOnce=true;
+                }
+                break;
+        }
+    }
+
+    @Override
+    public void onResume()
+    {
+        super.onResume();
+        if(Build.VERSION.SDK_INT< 23)
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+        hideSystemUI(); //hide UI
+    }
+
+    @Override
+    public void onPause()
+    {
+        super.onPause();
+        sensorManager.unregisterListener(sensorEventListener);
+        if(gs!=null) {
+            gs.surfaceDestroyed(gs.holder);
+        }
+        if (mOpenCvCameraView != null)
+            mOpenCvCameraView.disableView();
+        if(findmazesandballs != null) {
+            findmazesandballs.delete();  //delete instance
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        // TODO Auto-generated method stub
+
+        super.onDestroy();
+        sensorManager.unregisterListener(sensorEventListener);
+        if(mOpenCvCameraView!=null)
+            mOpenCvCameraView.disableView();
+
+        if(gs!=null) {
+            gs.surfaceDestroyed(gs.holder);
+        }
+
+    }
+
+
+
+    @Override
+    public void onCameraViewStarted(int width, int height) {
+
+        String caption = Integer.valueOf(mOpenCvCameraView.getWidth()).toString() + "x" + Integer.valueOf(mOpenCvCameraView.getHeight()).toString();
+        Log.v("screen_size ",caption);
+        List<Camera.Size> mResolutionList = mOpenCvCameraView.getResolutionList();
+        Camera.Size mSize = null;
+        for (Camera.Size size : mResolutionList) {
+            Log.i(TAG, "Available resolution: "+size.width+" "+size.height);
+            if(size.width<=1280&&size.height<=960) { //change the resolution, 1280x960 and 1440x1080 are working fine in nexus 5x
+                mSize = size;
+                Log.i(TAG, "selected resolution: "+size.width+" "+size.height);
+                break;
+            }
+        }
+        mOpenCvCameraView.setResolution(mSize); //set resolution
+        Size resolution = mOpenCvCameraView.getResolution();
+        mRgba = new Mat();
+        //initialize findmazesandballs
+        findmazesandballs = new FindMazesAndBalls(mOpenCvCameraView.getWidth(), mOpenCvCameraView.getHeight(),resolution.width, resolution.height);
+        if(findmazesandballs.getselfAddr()!=0&&gs != null)
+            gs.setAddressandScreenSize(findmazesandballs.getselfAddr(),mOpenCvCameraView.getWidth(),mOpenCvCameraView.getHeight());
+    }
+
+
+    @Override
+    public void onCameraViewStopped() {
+
+    }
+
+    @Override
+    public Mat onCameraFrame(CvCameraViewFrame inputFrame) {
+        mRgba=inputFrame.rgba();
+        if (Build.MODEL.equalsIgnoreCase("Nexus 5X")) //flip the frame on nexus5x
+            Core.flip(mRgba, mRgba,-1);
+        findmazesandballs.apply(mRgba); //process frames
+        return mRgba;
+    }
+
+    private void hideSystemUI() {
+        int windowVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            windowVisibility |= View.SYSTEM_UI_FLAG_IMMERSIVE;
+        }
+
+        getWindow().getDecorView().setSystemUiVisibility(windowVisibility);
+    }
+
+}
+    
+    Sample 2:
+    
+    package com.formfun;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.hardware.Camera;
+import android.os.Build;
+import android.os.Bundle;
+import android.support.v4.app.ActivityCompat;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.app.AppCompatActivity;
+import android.util.Log;
+import android.graphics.PixelFormat;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.Gravity;
+import android.view.View.OnClickListener;
+import android.widget.FrameLayout;
+import android.widget.FrameLayout.LayoutParams;
+import android.widget.Toast;
+import android.widget.Button;
+
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.Camera.Size;
+
+import org.opencv.android.BaseLoaderCallback;
+import org.opencv.android.CameraBridgeViewBase.CvCameraViewFrame;
+import org.opencv.android.CameraBridgeViewBase.CvCameraViewListener2;
+import org.opencv.android.LoaderCallbackInterface;
+import org.opencv.android.OpenCVLoader;
+import org.opencv.core.Core;
+import org.opencv.core.Mat;
+
+import java.util.List;
+
+import com.formfun.graphics.GraphicSurface;
+
+
+public class MainActivity extends AppCompatActivity implements OnClickListener, CvCameraViewListener2 {
+
+    private CameraView mOpenCvCameraView;
+    private static final String TAG = "APP::Activity";
+    private int mCameraIndex = 0;
+    private Mat mRgba;
+    private int CAMERA = 10;
+
+    private FindMazesAndBalls findmazesandballs;
+
+    private Button bt;
+    private GraphicSurface gs;
+    private boolean PressedOnce = true;
+
+    private int accelerometerSensor;
+    private int magneticSensor;
+    private SensorManager sensorManager;
+
+    private float[] InR = new float[16];
+    private float[] I = new float[16];
+    private float[] gravity = new float[3];
+    private float[] geomag = new float[3];
+    private float[] orientVals = new float[3];
+    private float azimuth = 0.0f;
+    private float pitch = 0.0f;
+    private float roll = 0.0f;
+
+    static {
+        if (!OpenCVLoader.initDebug()) {
+            // Handle initialization error
+        } else {
+            System.loadLibrary("process");
+
+        }
+    }
+
+
+    private BaseLoaderCallback mLoaderCallback=new BaseLoaderCallback(this) {
+        @Override
+        public void onManagerConnected(int status) {
+            super.onManagerConnected(status);
+            switch(status)
+            {
+                case LoaderCallbackInterface.SUCCESS: {
+                    Log.i(TAG, "OpenCV loaded successfully");
+
+                    mOpenCvCameraView.enableView();
+
+                }break;
+                default:
+                {
+                    super.onManagerConnected(status);
+                } break;
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        final FrameLayout layout = new FrameLayout(this);
+        layout.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(layout);
+
+        mOpenCvCameraView = new CameraView(this,mCameraIndex); //mCameraIndex = 0 indicates rear camera
+        mOpenCvCameraView.setCvCameraViewListener(this);
+        mOpenCvCameraView.setVisibility(SurfaceView.VISIBLE);
+        mOpenCvCameraView.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        layout.addView(mOpenCvCameraView);  //add CameraView to frame layout
+        gs = new GraphicSurface(this); // create graphic surface
+        gs.getHolder().setFormat( PixelFormat.TRANSPARENT); //set graphic surface to transparent
+        gs.setZOrderOnTop(true); //graphic surface as top layer
+        gs.setLayoutParams(new FrameLayout.LayoutParams( FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        layout.addView(gs); //add graphic surface  to frame layout
+        bt = new Button(this); // create button
+        bt.setText("Play");
+        bt.setId(12345);
+        bt.getBackground().setAlpha(64); //button to transparent
+        bt.setOnClickListener(this);
+        bt.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        layout.addView(bt); //add button to frame layout
+        sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        accelerometerSensor = Sensor.TYPE_ACCELEROMETER; //accelerometer
+        magneticSensor = Sensor.TYPE_MAGNETIC_FIELD; //magentic sensor
+        if(Build.VERSION.SDK_INT >= 23)
+            askForPermission(Manifest.permission.CAMERA,CAMERA); //ask for camera permission
+
+
+    }
+
+
+
+
+    final SensorEventListener sensorEventListener = new SensorEventListener() {
+
+        public void onAccuracyChanged (Sensor senor, int accuracy) {
+            //Not used
+        }
+
+        @Override
+        public void onSensorChanged(SensorEvent sensorEvent) {
+
+            if (sensorEvent.sensor.getType() == Sensor.TYPE_ACCELEROMETER)
+                gravity = sensorEvent.values;
+            if (sensorEvent.sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD)
+                geomag = sensorEvent.values;
+            if(gravity==null)
+                Log.v(TAG,"No accelerometer values");
+            if(geomag==null)
+                Log.v(TAG,"No magnetic field");
+
+
+            if (gravity != null && geomag != null) {
+                boolean success = SensorManager.getRotationMatrix(InR, I, gravity, geomag);
+                if (success) {
+                    SensorManager.getOrientation(InR, orientVals); //get orientation values
+                    azimuth = (float) Math.toDegrees(orientVals[0]);
+                    pitch = (float) Math.toDegrees(orientVals[1]);
+                    roll = (float) Math.toDegrees(orientVals[2]);
+                    gs.setAzimuth(azimuth);
+                    gs.setPitch(pitch);
+                    gs.setRoll(roll);
+                    Log.v(TAG,"azimuth: "+ String.valueOf(azimuth)+" pitch: "+String.valueOf(pitch)+" roll: "+String.valueOf(roll));
+
+                }
+            }
+        }
+    };
+
+
+    private void askForPermission(String permission, Integer requestCode) {
+        if (ContextCompat.checkSelfPermission(MainActivity.this, permission) != PackageManager.PERMISSION_GRANTED) {
+            if (ActivityCompat.shouldShowRequestPermissionRationale(MainActivity.this, permission)) {
+
+                ActivityCompat.requestPermissions(MainActivity.this, new String[]{permission}, requestCode);
+
+            } else {
+
+                ActivityCompat.requestPermissions(MainActivity.this, new String[]{permission}, requestCode);
+            }
+        } else {
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+            //Toast.makeText(this, "" + permission + " is already granted.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (ActivityCompat.checkSelfPermission(this, permissions[0]) == PackageManager.PERMISSION_GRANTED) {
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+            Toast.makeText(this, "Permission granted", Toast.LENGTH_SHORT).show();
+        } else{
+
+            Toast.makeText(this, "Permission denied", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+
+    @Override
+    public void onClick(View v) {
+        switch (v.getId())
+        {
+            case 12345:
+                if(PressedOnce)
+                { //when pressed
+                    if(findmazesandballs.foundbothlineandball()) //if both mazes and balls are found
+                    {
+                        mOpenCvCameraView.disableView(); //disable camera
+                        mOpenCvCameraView.stopCamera();
+                        bt.setText("Restart"); ///change button text to Restart
+                        PressedOnce = false;
+                        if(sensorManager != null)  //register acclerometer and  magnetometer sensors to find orientations
+                        {
+                            sensorManager.unregisterListener(sensorEventListener);
+                            sensorManager.registerListener(sensorEventListener, sensorManager.getDefaultSensor(magneticSensor), SensorManager.SENSOR_DELAY_NORMAL);
+                            sensorManager.registerListener(sensorEventListener, sensorManager.getDefaultSensor(accelerometerSensor), SensorManager.SENSOR_DELAY_NORMAL);
+                        }
+                        if(findmazesandballs != null && findmazesandballs.getselfAddr() != 0)
+                            gs.startGraphics(); //start graphics
+                    }
+
+                }
+                else
+                {
+                    recreate();  //recreate the activity
+                    PressedOnce=true;
+                }
+                break;
+        }
+    }
+
+    @Override
+    public void onResume()
+    {
+        super.onResume();
+        if(Build.VERSION.SDK_INT< 23)
+            OpenCVLoader.initAsync(OpenCVLoader.OPENCV_VERSION_2_4_6, this, mLoaderCallback);
+        hideSystemUI(); //hide UI
+    }
+
+    @Override
+    public void onPause()
+    {
+        super.onPause();
+        sensorManager.unregisterListener(sensorEventListener);
+        if(gs!=null) {
+            gs.surfaceDestroyed(gs.holder);
+        }
+        if (mOpenCvCameraView != null)
+            mOpenCvCameraView.disableView();
+        if(findmazesandballs != null) {
+            findmazesandballs.delete();  //delete instance
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        // TODO Auto-generated method stub
+
+        super.onDestroy();
+        sensorManager.unregisterListener(sensorEventListener);
+        if(mOpenCvCameraView!=null)
+            mOpenCvCameraView.disableView();
+
+        if(gs!=null) {
+            gs.surfaceDestroyed(gs.holder);
+        }
+
+    }
+
+
+
+    @Override
+    public void onCameraViewStarted(int width, int height) {
+
+        String caption = Integer.valueOf(mOpenCvCameraView.getWidth()).toString() + "x" + Integer.valueOf(mOpenCvCameraView.getHeight()).toString();
+        Log.v("screen_size ",caption);
+        List<Camera.Size> mResolutionList = mOpenCvCameraView.getResolutionList();
+        Camera.Size mSize = null;
+        for (Camera.Size size : mResolutionList) {
+            Log.i(TAG, "Available resolution: "+size.width+" "+size.height);
+            if(size.width<=1280&&size.height<=960) { //change the resolution, 1280x960 and 1440x1080 are working fine in nexus 5x
+                mSize = size;
+                Log.i(TAG, "selected resolution: "+size.width+" "+size.height);
+                break;
+            }
+        }
+        mOpenCvCameraView.setResolution(mSize); //set resolution
+        Size resolution = mOpenCvCameraView.getResolution();
+        mRgba = new Mat();
+        //initialize findmazesandballs
+        findmazesandballs = new FindMazesAndBalls(mOpenCvCameraView.getWidth(), mOpenCvCameraView.getHeight(),resolution.width, resolution.height);
+        if(findmazesandballs.getselfAddr()!=0&&gs != null)
+            gs.setAddressandScreenSize(findmazesandballs.getselfAddr(),mOpenCvCameraView.getWidth(),mOpenCvCameraView.getHeight());
+    }
+
+
+    @Override
+    public void onCameraViewStopped() {
+
+    }
+
+    @Override
+    public Mat onCameraFrame(CvCameraViewFrame inputFrame) {
+        mRgba=inputFrame.rgba();
+        if (Build.MODEL.equalsIgnoreCase("Nexus 5X")) //flip the frame on nexus5x
+            Core.flip(mRgba, mRgba,-1);
+        findmazesandballs.apply(mRgba); //process frames
+        return mRgba;
+    }
+
+    private void hideSystemUI() {
+        int windowVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            windowVisibility |= View.SYSTEM_UI_FLAG_IMMERSIVE;
+        }
+
+        getWindow().getDecorView().setSystemUiVisibility(windowVisibility);
+    }
+
+}
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+2

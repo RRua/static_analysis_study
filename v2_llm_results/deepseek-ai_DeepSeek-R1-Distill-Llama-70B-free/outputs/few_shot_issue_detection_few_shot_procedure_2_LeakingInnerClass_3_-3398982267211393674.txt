@@ -1,0 +1,166 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    package com.jmartin.temaki.dialog;
+
+import android.app.DialogFragment;
+import android.app.Fragment;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.jmartin.temaki.MainListsFragment;
+import com.jmartin.temaki.R;
+
+/**
+ * Author: Jeff Martin, 2013
+ */
+public class GenericAlertDialog extends DialogFragment {
+
+    public interface GenericAlertDialogListener {
+        void onFinishAlertDialog();
+    }
+
+    private String dialogTitle;
+
+    public GenericAlertDialog() {
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        View rootView = inflater.inflate(R.layout.generic_alert_dialog_fragment, container);
+
+        Button cancelButton = (Button) rootView.findViewById(R.id.cancel_dialog_button);
+        Button okButton = (Button) rootView.findViewById(R.id.ok_dialog_button);
+
+        cancelButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Fragment frag = getTargetFragment();
+                if (frag != null) {
+                    frag.onActivityResult(getTargetRequestCode(),
+                            MainListsFragment.CANCEL_RESULT_CODE, null);
+                }
+                dismiss();
+            }
+        });
+
+        okButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Fragment frag = getTargetFragment();
+                if (frag == null) {
+                    finishDialogWithResult();
+                } else {
+                    frag.onActivityResult(getTargetRequestCode(),
+                                     ((MainListsFragment)frag).DELETE_ITEM_ID, null);
+                    dismiss();
+                }
+            }
+        });
+        getDialog().setTitle(dialogTitle);
+        return rootView;
+    }
+
+    private void finishDialogWithResult() {
+        GenericAlertDialogListener listener = (GenericAlertDialogListener) getActivity();
+        listener.onFinishAlertDialog();
+        this.dismiss();
+    }
+
+    public void setTitle(String dialogTitle) {
+        this.dialogTitle = dialogTitle;
+    }
+}
+
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code for `GenericAlertDialog` has a LeakingInnerClass issue. From what I understand, this issue occurs when non-static inner classes hold a reference to their outer class, which can cause memory leaks, especially in Android where activities and fragments are frequently replaced.  First, I'll look at the structure of the `GenericAlertDialog` class. It's a `DialogFragment`, which is a type of fragment in Android used to display dialogs. The class has an interface `GenericAlertDialogListener` and a method `setTitle` to set the dialog title.  Now, focusing on the `onCreateView` method, I see that it inflates a layout and sets up two buttons: a cancel button and an OK button. Each button has an `OnClickListener` defined as an anonymous inner class. These listeners handle the button clicks and interact with the fragment and activity.  The potential problem lies in these anonymous inner classes. Since they are non-static, they implicitly hold a reference to the enclosing `GenericAlertDialog` instance. In Android, if these listeners are not properly managed, they could prevent the garbage collector from freeing up memory, leading to memory leaks.  Looking at the cancel button's `OnClickListener`, it calls `getTargetFragment()` and uses `onActivityResult` to communicate with the target fragment. Similarly, the OK button's listener does something similar but also calls `finishDialogWithResult()`, which in turn calls `getActivity()` to get a reference to the activity and then invokes the `onFinishAlertDialog` method on it.  The use of `getActivity()` is a red flag because it can lead to the dialog fragment holding a strong reference to the activity. If the activity is destroyed or replaced (e.g., during a configuration change), this reference can prevent the activity from being garbage collected, causing a memory leak.  Moreover, the `finishDialogWithResult` method casts the activity to `GenericAlertDialogListener` and calls `onFinishAlertDialog`. This tight coupling means that the dialog fragment is closely tied to the activity's lifecycle, increasing the risk of leaks if not managed properly.  To confirm whether the issue exists, I'll consider whether these inner classes are holding onto the outer class (`GenericAlertDialog`) unnecessarily. Since the listeners are defined within the `onCreateView` method and are attached to views in the dialog, they should be valid only for the lifetime of the dialog. However, if the dialog is dismissed and these listeners are not properly cleaned up, they could still hold references, leading to leaks.  Additionally, the fact that `GenericAlertDialog` is a fragment and fragments can outlive their activities adds another layer of complexity. If the dialog fragment is retained beyond the activity's lifecycle, any references to the activity could become stale or cause leaks.  In summary, the use of non-static inner classes (the anonymous `OnClickListener`s) that hold implicit references to the enclosing `GenericAlertDialog` and potentially to the activity via `getActivity()` suggests that there is a risk of a LeakingInnerClass issue in this code.   Exists

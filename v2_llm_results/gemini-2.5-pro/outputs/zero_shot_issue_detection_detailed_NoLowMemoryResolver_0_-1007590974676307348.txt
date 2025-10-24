@@ -1,0 +1,210 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.github.ktsr42.rsyncserver;
+
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Message;
+import android.util.Log;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.lifecycle.ViewModelProvider;
+
+import com.github.ktsr42.yajsynclib.LibServer;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
+
+public class RsyncReceiver extends Service {
+
+    // Handler that receives messages from the thread
+    private final class ServiceHandler extends Handler {
+        private LibServer srv;
+
+        public ServiceHandler(Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void handleMessage(Message msg) {
+            Log.d("RsyncReceiver", "handling message" + msg.toString());
+            if(srv != null) return;
+
+            srv = new LibServer((String)msg.obj, msg.arg1);
+            try {
+                PortModuleSingleton pms = PortModuleSingleton.getInstance();
+                InetAddress wifiaddr = getWifiAddress();
+
+                wifiaddr = getAnyInetAddress();
+                if(wifiaddr == null) {
+                    pms.moduleName.postValue("No Wifi Address");
+                    return;
+                }
+
+                Object[] mnp = srv.initServer(wifiaddr);
+                Log.d("RsyncReceiverXX", "initServer() port " + mnp[0].toString() + ", modulename " + mnp[0].toString());
+                pms.moduleName.postValue((String)mnp[0]);
+                pms.portNum.postValue((int)mnp[1]);
+                pms.localAddress.postValue(wifiaddr.getHostAddress());
+
+                srv.run();
+            } catch (IOException e) {
+                e.printStackTrace();
+            } catch (InterruptedException e) {
+                e.printStackTrace();
+            }
+        }
+
+        private InetAddress getAnyInetAddress() { return new InetSocketAddress(0).getAddress(); }
+
+        private InetAddress getWifiAddress() {
+            WifiManager wifiMgr = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            WifiInfo wifiInfo = wifiMgr.getConnectionInfo();
+            int ip = wifiInfo.getIpAddress();
+
+            byte[] addrbytes = new byte[Integer.BYTES];
+            for(int i = 0; i < Integer.BYTES; i++ ) {
+                addrbytes[i] = (byte)(ip >>> i * 8);
+            }
+
+            try {
+                return InetAddress.getByAddress(addrbytes);
+            } catch (UnknownHostException e) {
+                e.printStackTrace();
+                return null;
+            }
+        }
+
+    }
+
+    private class WifiNetworkCallback extends ConnectivityManager.NetworkCallback {
+        private PortModuleSingleton pms = PortModuleSingleton.getInstance();
+
+        @Override
+        public void onAvailable(@NonNull Network network) {
+            super.onAvailable(network);
+            pms.onWifi.postValue(true);
+            InetAddress a = null;
+            try {
+                a = network.getByName(null);
+            } catch (UnknownHostException e) {
+            }
+
+        }
+
+        @Override
+        public void onLost(@NonNull Network network) {
+            super.onLost(network);
+            pms.onWifi.postValue(false);
+        }
+
+    }
+
+    public static final String TGT_MODULE_NAME = "targetModuleName";
+    public static final String TGT_PORT = "targetPort";
+
+    private Looper serviceLooper;
+    private ServiceHandler serviceHandler;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+
+        // either fork of new thread here or in onStartCommand()
+        // need to send the port number back and forth
+        // Start up the thread running the service. Note that we create a
+        // separate thread because the service normally runs in the process's
+        // main thread, which we don't want to block. We also make it
+        // background priority so CPU-intensive work doesn't disrupt our UI.
+        HandlerThread thread = new HandlerThread("ServiceStartArguments", android.os.Process.THREAD_PRIORITY_BACKGROUND);
+        thread.start();
+
+        // Get the HandlerThread's Looper and use it for our Handler
+        serviceLooper = thread.getLooper();
+        serviceHandler = new ServiceHandler(serviceLooper);
+
+        NetworkRequest.Builder nwrb = new NetworkRequest.Builder();
+        nwrb.addTransportType(NetworkCapabilities.TRANSPORT_WIFI);
+        nwrb.addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET);
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        cm.registerNetworkCallback(nwrb.build(), new WifiNetworkCallback());
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        Toast.makeText(this, "RsyncReceiver service starting", Toast.LENGTH_SHORT).show();
+
+        // For each start request, send a message to start a job and deliver the
+        // start ID so we know which request we're stopping when we finish the job
+        Message msg = serviceHandler.obtainMessage();
+        msg.obj = intent.getStringExtra(TGT_MODULE_NAME);
+        msg.arg1 = intent.getIntExtra(TGT_PORT, 0);
+        serviceHandler.sendMessage(msg);
+
+        // Do not restart this if we get killed after returning from here
+        return START_NOT_STICKY;
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(Intent intent) { return null; }
+
+    @Override
+    public void onDestroy() {
+        Toast.makeText(this, "RsyncReceiver service stopping.", Toast.LENGTH_SHORT).show();
+
+        PortModuleSingleton pms = PortModuleSingleton.getInstance();
+        pms.localAddress.setValue("");
+        pms.moduleName.setValue("");
+        pms.portNum.setValue(null);
+    }
+}
+
+
+
+    Identify any of these issues:
+    MemberIgnoringMethod: On Android, when a method does not access an object attribute, it is recommended to use a static method. The static method invocations are about 15%–20% faster than a dynamic invocation.
+NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+MemberIgnoringMethod, NoLowMemoryResolver, LeakingInnerClass, LeakingThread, LifecycleContainment

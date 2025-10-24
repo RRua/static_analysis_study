@@ -1,0 +1,244 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*******************************************************************************
+ * Copyright 2013-2015 Christopher Brochtrup
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ ******************************************************************************/
+
+package com.cb4960.dic;
+
+import java.io.BufferedReader;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Used to find all possible inflections for a word.
+ * 
+ *  The algorithms found in this class are based on code from Rikaichan.
+ *  http://www.polarcloud.com/rikaichan/ 
+ *  
+ *  Ported from JGlossator.
+ *  */
+public class Deinflector
+{
+  /** Textual list of inflection types (passive, position, past, etc.) */
+  private List<String> reasons = null;
+  
+  /** List of inflection endings grouped by length */
+  private List<InfoRuleGroup> ruleGroupList = null;
+  
+  
+  /** Constructor. */
+  public Deinflector()
+  {
+
+  }
+ 
+  
+  /** Read the file that contains the deinflection rules and store its contents. */
+  public boolean loadRulesFile(String deinflectionRulesFile)
+  {    
+    try
+    {
+      BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(deinflectionRulesFile), "UTF8"));
+  
+      InfoRuleGroup ruleGroup = new InfoRuleGroup();
+      ruleGroup.FromLen = -1;
+  
+      reasons = new ArrayList<String>();
+      ruleGroupList = new ArrayList<InfoRuleGroup>();
+  
+      // Skip header line
+      reader.readLine();
+  
+      String line = "";
+  
+      while ((line = reader.readLine()) != null)
+      {
+        String[] fields = line.split("\t");
+  
+        // Reason or Rule?
+        if (fields.length == 1)
+        {
+          reasons.add(fields[0].trim());
+        }
+        else if (fields.length == 4)
+        {
+          InfoRule rule = new InfoRule(
+            fields[0].trim(),
+            fields[1].trim(),
+            Integer.parseInt(fields[2].trim()),
+            reasons.get(Integer.parseInt(fields[3].trim())));
+            
+          // Store rules of common character length in separate groups
+          if (ruleGroup.FromLen != rule.From.length())
+          {
+            ruleGroup = new InfoRuleGroup();
+            ruleGroup.FromLen = rule.From.length();
+            ruleGroupList.add(ruleGroup);
+          }
+  
+          ruleGroup.Rules.add(rule);
+        }
+      }
+  
+      reader.close();
+    }
+    catch(Exception e)
+    {
+      return false;
+    }
+    
+    return true;
+  }
+  
+  
+  
+  /** Give list of possible deinflections for the provided word.
+   *  It does NOT guarantee that each deinflection is an actual word though.
+   *  In fact, most will probably NOT be actual words.
+   * 
+   *  For example, searching for 盛り上�?��?��?� would result in:
+   *    1) 盛り上�?��?��?�                                                Original word
+   *    2) 盛り上�?��?�      -te          Not an actual word in the dictionary
+   *    3) 盛り上�?��??      -te          Not an actual word in the dictionary    
+   *    4) 盛り上�?��?�      -te          Not an actual word in the dictionary
+   *    5) 盛り上�?�る      -te          Actual word (this is the one that the caller should use)
+   *    6) 盛り上�?��?��?�    imperative   Not an actual word in the dictionary
+   *    7) 盛り上�?��?��?�る  masu stem    Not an actual word in the dictionary
+   *    8 )盛り上�?��?�る    -te          Not an actual word in the dictionary */
+  public List<InfoDeinflection> getPossibleDeinflections(String inWord)
+  {
+    // Convert the word to hiragana to facilitate lookups
+    inWord = UtilsLang.convertKatakanaToHiragana(inWord);
+
+    // List of possible deinflections so far
+    Map<String, Integer> possibleWords = new HashMap<String, Integer>();
+    possibleWords.put(inWord, 0);
+
+    // List of each inflection encountered
+    List<InfoDeinflection> deList = new ArrayList<InfoDeinflection>();
+    deList.add(new InfoDeinflection(inWord, 0xFF, ""));
+
+    int i = 0;
+    
+    // If loadRulesFile() was not called
+    if((reasons == null) || (ruleGroupList == null))
+    {
+      return deList;
+    }
+
+    // Loop through deinflections
+    do
+    {
+      String word = deList.get(i).Word;
+      
+      for (InfoRuleGroup ruleGroup : ruleGroupList)
+      {
+        // Make sure that the rule group isn't bigger than the word itself.
+        if (ruleGroup.FromLen <= word.length())
+        {
+          // Store the end of word so it can be compared to deinflection rules
+          String endWord = word.substring(word.length() - ruleGroup.FromLen);
+    
+          for (InfoRule rule : ruleGroup.Rules)
+          {
+            // Does the inflection match the end of the word?
+            if (((deList.get(i).Type & rule.Type) != 0) && (endWord.equals(rule.From)))
+            {
+              // Apply the rule to the word
+              String newWord = word.substring(0, word.length() - rule.From.length()) + rule.To;
+
+              // Inflected words must be 2 or more characters in length
+              if (newWord.length() <= 1)
+              {
+                continue;
+              }
+
+              if (possibleWords.containsKey(newWord))
+              {
+                deList.get(possibleWords.get(newWord)).Type |= (rule.Type >> 8);
+                continue;
+              }
+
+              // Add word to list of possible deinflections
+              possibleWords.put(newWord, deList.size());
+                
+              
+              InfoDeinflection infoDein = new InfoDeinflection("", -1, "");
+
+              if (deList.get(i).Reason.length() != 0)
+              {
+                infoDein.Reason = rule.Reason + " < " + deList.get(i).Reason;
+              }
+              else
+              {
+                infoDein.Reason = rule.Reason;
+              }
+
+              infoDein.Type = (rule.Type >> 8);
+              infoDein.Word = newWord;
+
+              deList.add(infoDein);
+            }
+          }
+        }
+      }
+    }
+    while (++i < deList.size());
+
+    return deList;
+  }
+  
+  
+  
+  
+  
+}
+
+
+    Identify any of these issues:
+    AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+AvoidFileStream, AvoidInstantiatingObjectsInLoops, StringInstantiation

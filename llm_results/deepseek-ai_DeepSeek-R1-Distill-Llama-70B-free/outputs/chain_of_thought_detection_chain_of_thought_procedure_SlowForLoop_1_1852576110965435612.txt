@@ -1,0 +1,213 @@
+
+    Given the following performance issue:
+    The standard version of the for loop is slower than the for-each loop. Therefore, Android developers should always use an enhanced version of the loop to improve the efﬁciency of the app.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Uses index-based loop
+int[] numbers = getLargeList();
+for (int i = 0; i < numbers.length; i++) {
+    process(numbers[i]);
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Uses enhanced for loop
+int[] numbers = getLargeList();
+for (int number : numbers) {
+    process(number);
+}
+
+
+Example 2:
+// Inefficient: Uses index-based loop and repeated size() calls
+ArrayList<String> list = getVeryLongList();
+for (int i = 0; i < list.size(); i++) {
+    String item = list.get(i);
+    process(item);
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Uses enhanced for loop
+ArrayList<String> list = getVeryLongList();
+for (String item : list) {
+    process(item);
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.bytesforge.linkasanote.laano.favorites;
+
+import android.support.annotation.NonNull;
+import android.util.SparseBooleanArray;
+
+import com.bytesforge.linkasanote.data.Favorite;
+import com.bytesforge.linkasanote.data.source.Repository;
+import com.bytesforge.linkasanote.utils.EspressoIdlingResource;
+import com.bytesforge.linkasanote.utils.schedulers.BaseSchedulerProvider;
+
+import java.util.List;
+
+import javax.inject.Inject;
+
+import rx.Observer;
+import rx.Subscription;
+import rx.subscriptions.CompositeSubscription;
+
+public final class FavoritesPresenter implements FavoritesContract.Presenter {
+
+    private static final String TAG = FavoritesPresenter.class.getSimpleName();
+
+    private final Repository repository;
+    private final FavoritesContract.View view;
+    private final FavoritesContract.ViewModel viewModel;
+    private final BaseSchedulerProvider schedulerProvider;
+
+    @NonNull
+    private final CompositeSubscription subscription;
+
+    private boolean firstLoad = true;
+
+    @Inject
+    FavoritesPresenter(
+            Repository repository, FavoritesContract.View view,
+            FavoritesContract.ViewModel viewModel,
+            BaseSchedulerProvider schedulerProvider) {
+        this.repository = repository;
+        this.view = view;
+        this.viewModel = viewModel;
+        this.schedulerProvider = schedulerProvider;
+
+        subscription = new CompositeSubscription();
+    }
+
+    @Inject
+    void setupView() {
+        view.setPresenter(this);
+        view.setViewModel(viewModel);
+        viewModel.setPresenter(this);
+    }
+
+    @Override
+    public void subscribe() {
+        loadFavorites(false);
+    }
+
+    @Override
+    public void unsubscribe() {
+        subscription.clear();
+    }
+
+    @Override
+    public void onTabSelected() {
+
+    }
+
+    @Override
+    public void onTabDeselected() {
+        view.disableActionMode();
+    }
+
+    @Override
+    public void addFavorite() {
+        view.showAddFavorite();
+    }
+
+    @Override
+    public void loadFavorites(final boolean forceUpdate) {
+        loadFavorites(forceUpdate || firstLoad, true);
+        firstLoad = false;
+    }
+
+    private void loadFavorites(boolean forceUpdate, final boolean showLoading) {
+        // TODO: implement SwipeRefreshLayout and cache invalidation
+        EspressoIdlingResource.increment();
+        subscription.clear();
+
+        Subscription subscription = repository.getFavorites()
+                // TODO: implement filter
+                //.flatMap(Observable::from)
+                //.filter(favorite -> {...})
+                //.toList()
+                .subscribeOn(schedulerProvider.computation())
+                .observeOn(schedulerProvider.ui())
+                .doOnTerminate(() -> {
+                    if (!EspressoIdlingResource.getIdlingResource().isIdleNow()) {
+                        EspressoIdlingResource.decrement();
+                    }
+                })
+                .subscribe(new Observer<List<Favorite>>() {
+
+                    @Override
+                    public void onCompleted() {
+                    }
+
+                    @Override
+                    public void onError(Throwable e) {
+                    }
+
+                    @Override
+                    public void onNext(List<Favorite> favorites) {
+                        view.showFavorites(favorites);
+                    }
+                });
+        this.subscription.add(subscription);
+    }
+
+    @Override
+    public void onFavoriteClick(int position) {
+        if (viewModel.isActionMode()) {
+            onFavoriteSelected(position);
+        }
+    }
+
+    @Override
+    public boolean onFavoriteLongClick(int position) {
+        view.enableActionMode();
+        onFavoriteSelected(position);
+        return true;
+    }
+
+    @Override
+    public void onCheckboxClick(int position) {
+        onFavoriteSelected(position);
+    }
+
+    private void onFavoriteSelected(int position) {
+        viewModel.toggleSelection(position);
+        view.selectionChanged(position);
+    }
+
+    @Override
+    public void onEditClick(@NonNull String favoriteId) {
+        view.showEditFavorite(favoriteId);
+    }
+
+    @Override
+    public void onToLinksClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onToNotesClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onDeleteClick() {
+        SparseBooleanArray selectedIds = viewModel.getSelectedIds();
+        int size = selectedIds.size();
+        for (int i = size - 1; i >= 0; i--) {
+            int key = selectedIds.keyAt(i);
+            viewModel.removeSelection(key);
+            String favoriteId = view.removeFavorite(key).getId();
+            repository.deleteFavorite(favoriteId);
+        }
+    } // onDeleteClick
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to using standard for loops instead of enhanced for-each loops. From the examples provided, it seems that using index-based loops can be less efficient because they might involve repeated method calls or unnecessary operations, especially when dealing with large datasets.  Looking at the code, I see a method called `onDeleteClick()`. Inside this method, there's a loop that iterates over a `SparseBooleanArray` called `selectedIds`. The loop is written using an index-based approach: it starts from the last index and goes down to zero, using `keyAt(i)` to get each key.   In the examples, the inefficient code used index-based loops, which can be slower because each iteration requires a method call to get the size or the element, which might not be as efficient as the enhanced loop that directly iterates over the elements without such overhead.  In this case, the loop is iterating over the keys in the `SparseBooleanArray`. The enhanced for loop in Java can be used with arrays, but I'm not sure if it works directly with `SparseBooleanArray` since it's not a standard array but a class from the Android SDK. However, `SparseBooleanArray` implements the `Iterable` interface, so it should support the enhanced for-each loop.  If the code were to be refactored, replacing the index-based loop with an enhanced loop would look something like this:  ```java for (int key : selectedIds.keySet()) {     viewModel.removeSelection(key);     String favoriteId = view.removeFavorite(key).getId();     repository.deleteFavorite(favoriteId); } ```  But wait, I need to check if `SparseBooleanArray` actually supports this. Looking up the Android documentation, `SparseBooleanArray` does have a `keySet()` method that returns a set of the keys. So using an enhanced loop over `selectedIds.keySet()` would be possible and more efficient.  However, in the current code, the loop is iterating backwards, from the last index to the first. Enhanced loops iterate in the natural order, which for a set is not guaranteed to be any specific order. So if the order of processing is important (like deleting from the end to the beginning to avoid shifting issues), switching to an enhanced loop might change the behavior. But in this case, since each key is processed independently and the order doesn't affect the outcome, using the enhanced loop should be safe and more efficient.  Therefore, the performance issue exists in the `onDeleteClick()` method where an index-based loop is used instead of an enhanced for-each loop.   The performance issue exists in the `onDeleteClick()` method where an index-based loop is used instead of an enhanced for-each loop.  Exists

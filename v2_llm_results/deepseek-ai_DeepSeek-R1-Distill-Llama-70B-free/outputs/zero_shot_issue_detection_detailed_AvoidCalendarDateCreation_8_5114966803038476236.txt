@@ -1,0 +1,146 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package allen.town.focus.twitter.services;
+/*
+ *
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import android.content.Context;
+import android.database.Cursor;
+import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
+import androidx.work.Worker;
+import androidx.work.WorkerParameters;
+
+import com.bumptech.glide.Glide;
+import allen.town.focus.twitter.data.sq_lite.HomeDataSource;
+import allen.town.focus.twitter.data.sq_lite.HomeSQLiteHelper;
+import allen.town.focus.twitter.settings.AppSettings;
+
+import java.util.Calendar;
+import java.util.concurrent.TimeUnit;
+
+public class PreCacheService extends Worker {
+
+    private final Context context;
+    public PreCacheService(
+            @NonNull Context context,
+            @NonNull WorkerParameters params) {
+        super(context, params);
+        this.context = context;
+    }
+
+    public static final String JOB_TAG = "pre-cache-service";
+    public static boolean isRunning = false;
+
+    @NonNull
+    @Override
+    public Result doWork() {
+        cache(context);
+        return Result.success();
+    }
+
+    public static void scheduleRefresh(Context context) {
+        AppSettings settings = AppSettings.getInstance(context);
+        int refreshInterval = 60 * 60 * 2; // 2 hours, as seconds
+
+        PeriodicWorkRequest request =
+                new PeriodicWorkRequest.Builder(PreCacheService.class, refreshInterval, TimeUnit.SECONDS)
+                        .setConstraints(new Constraints.Builder()
+                                .setRequiredNetworkType(settings.syncMobile ? NetworkType.UNMETERED : NetworkType.CONNECTED)
+                                .build())
+                        .build();
+        WorkManager.getInstance(context)
+                .enqueueUniquePeriodicWork(JOB_TAG, ExistingPeriodicWorkPolicy.KEEP, request);
+    }
+    private static final boolean DEBUG = false;
+
+    public static void cache(Context context) {
+        if (!AppSettings.getInstance(context).preCacheImages) {
+            return;
+        }
+
+        if (DEBUG) {
+            Log.v("Focus_for_Mastodon_pre_cache", "starting the service, current time: " + Calendar.getInstance().getTime().toString());
+        }
+
+        AppSettings settings = AppSettings.getInstance(context);
+        Cursor cursor = HomeDataSource.getInstance(context).getUnreadCursor(settings.currentAccount);
+
+        try {
+            if (cursor.moveToFirst()) {
+                if (DEBUG) {
+                    Log.v("Focus_for_Mastodon_pre_cache", "found database and moved to first picture. cursor size: " + cursor.getCount());
+                }
+                boolean cont = true;
+                do {
+                    String profilePic = cursor.getString(cursor.getColumnIndex(HomeSQLiteHelper.COLUMN_PRO_PIC));
+                    String imageUrl = cursor.getString(cursor.getColumnIndex(HomeSQLiteHelper.COLUMN_PIC_URL));
+                    // image url can contain spaces, which means there are multiple pictures
+
+                    Glide.with(context).load(profilePic).downloadOnly(1000, 1000);
+                    Glide.with(context).load(imageUrl).downloadOnly(1000, 1000);
+
+                } while (cursor.moveToNext() && cont);
+
+                if (DEBUG) {
+                    Log.v("Focus_for_Mastodon_pre_cache", "done with service. time: " + Calendar.getInstance().getTime().toString());
+                }
+            }
+        } catch (Exception e) {
+
+        }
+    }
+
+}
+
+
+    Identify any of these issues:
+    AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+propriately.  16. **UseArrayListInsteadOfVector**: The code doesn't use `Vector`, so this isn't an issue.  17. **UseArraysAsList**: No manual copying of arrays into lists is done.  18. **UseIndexOfChar**: The code doesn't search for characters in strings, so this isn't applicable.  19. **UseIOStreamsWithApacheCommonsFileItem**: No file streams or `FileItem` usage is present.  20. **UseStringBufferForStringAppends**: The code doesn't use the `+=` operator for string concatenation in a loop.  21. **UseStringBufferLength**: No `StringBuffer` is used in a way that would require checking its length via `toString()`.  22. **AddEmptyString**: No unnecessary concatenation with empty strings is done.  23. **UselessParent** and **UselessLeaf**: These are layout-related issues and not applicable to this code.  24. **AnimatorKeep**: No animators or reflection-related code is present.  So, summarizing the potential issues found:  - **AvoidCalendarDateCreation**: The use of `Calendar.getInstance().getTime().toString()` for

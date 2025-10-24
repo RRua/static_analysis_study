@@ -1,0 +1,132 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.lubenard.oring_reminder;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.util.Log;
+import android.widget.RemoteViews;
+
+import androidx.preference.PreferenceManager;
+
+import com.lubenard.oring_reminder.custom_components.RingModel;
+import com.lubenard.oring_reminder.ui.MainFragment;
+import com.lubenard.oring_reminder.utils.Utils;
+
+import java.util.Calendar;
+import java.util.Date;
+import java.util.concurrent.TimeUnit;
+
+public class CurrentSessionWidgetProvider extends AppWidgetProvider {
+
+    private static SharedPreferences sharedPreferences;
+    private static DbManager dbManager;
+    private static RemoteViews remoteViews;
+    private static Context context;
+    private AppWidgetManager appWidgetManager;
+
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        final int N = appWidgetIds.length;
+
+        this.context = context;
+        this.appWidgetManager = appWidgetManager;
+        dbManager = new DbManager(context);
+
+        // Perform this loop procedure for each App Widget that belongs to this provider
+        for (int i = 0; i < N; i++) {
+            int appWidgetId = appWidgetIds[i];
+
+            // Create an Intent to launch ExampleActivity
+            //Intent intent = new Intent(context, MainFragment.class);
+            //PendingIntent pendingIntent = PendingIntent.getActivity(context, 0, intent, 0);
+
+            // Get the layout for the App Widget and attach an on-click listener
+            // to the button
+            remoteViews = new RemoteViews(context.getPackageName(), R.layout.widget_layout);
+
+            sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
+
+            RingModel lastEntry = dbManager.getLastRunningEntry();
+
+            if (lastEntry != null) {
+                long wornFor = Utils.getDateDiff(lastEntry.getDatePut(), Utils.getdateFormatted(new Date()), TimeUnit.MINUTES);
+
+                Calendar calendar = Calendar.getInstance();
+                calendar.setTime(Utils.getdateParsed(lastEntry.getDatePut()));
+                calendar.add(Calendar.HOUR_OF_DAY, Integer.parseInt(sharedPreferences.getString("myring_wearing_time", "15")));
+
+                int texteRessourceWhenGetItOff;
+
+                long timeBeforeRemove = Utils.getDateDiff(Utils.getdateFormatted(new Date()), Utils.getdateFormatted(calendar.getTime()), TimeUnit.MINUTES);
+
+                if (timeBeforeRemove >= 0)
+                    texteRessourceWhenGetItOff = R.string.in_about_entry_details;
+                else {
+                    texteRessourceWhenGetItOff = R.string.when_get_it_off_negative;
+                    timeBeforeRemove *= -1;
+                }
+
+                remoteViews.setTextViewText(R.id.widget_date_from, lastEntry.getDatePut());
+                remoteViews.setTextViewText(R.id.widget_worn_for, String.format("%dh%02dm", wornFor / 60, wornFor % 60));
+                remoteViews.setTextViewText(R.id.widget_time_remaining, String.format(context.getString(texteRessourceWhenGetItOff), timeBeforeRemove / 60, timeBeforeRemove % 60));
+            } else {
+                remoteViews.setTextViewText(R.id.widget_date_from, context.getString(R.string.no_running_session));
+                remoteViews.setTextViewText(R.id.widget_worn_for, context.getString(R.string.no_running_session));
+                remoteViews.setTextViewText(R.id.widget_time_remaining, context.getString(R.string.no_running_session));
+            }
+            // Update the widget view.
+            appWidgetManager.updateAppWidget(appWidgetId, remoteViews);
+        }
+    }
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        super.onReceive(context, intent);
+        Log.d("Widget", "Widget receives OnRecieve command to update");
+
+        AppWidgetManager appWidgetManager = AppWidgetManager.getInstance(context);
+        ComponentName thisAppWidget = new ComponentName(context.getPackageName(), CurrentSessionWidgetProvider.class.getName());
+        int[] appWidgetIds = appWidgetManager.getAppWidgetIds(thisAppWidget);
+
+        onUpdate(context, appWidgetManager, appWidgetIds);
+    }
+}
+
+
+    Identify any of these issues:
+    StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string; just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+BigIntegerInstantiation: 
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+eclaration**: Not applicable.  17. **OptimizableToArrayCall**: No `toArray` calls are present.  18. **RedundantFieldInitializer**: No redundant initializations are seen.  19. **StringInstantiation**: No unnecessary string instantiations.  20. **StringToString**: No unnecessary `toString()` calls on string objects.  21. **TooFewBranchesForSwitch**: No switches with too few branches.  22. **UseArrayListInsteadOfVector**: Not applicable.  23. **UseArraysAsList**: Not applicable.  24. **UseIndexOfChar**: Not applicable.  25. **UseIOStreamsWithApacheCommonsFileItem**: Not applicable.  26. **UseStringBufferForStringAppends**: No issues with string appends.  After reviewing all the points, the main issues are related to static fields holding contexts and views, which can lead to memory leaks. Specifically, `StaticContext`, `StaticView`, and `StaticFieldLeak` are the problems here.   The identified performance issues in the provided Android code are:  - **StaticContext** - **StaticView** - **StaticFieldLeak**

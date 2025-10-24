@@ -1,0 +1,133 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.jmartin.temaki.dialog;
+
+import android.app.DialogFragment;
+import android.app.Fragment;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.jmartin.temaki.MainListsFragment;
+import com.jmartin.temaki.R;
+
+/**
+ * Author: Jeff Martin, 2013
+ */
+public class GenericAlertDialog extends DialogFragment {
+
+    public interface GenericAlertDialogListener {
+        void onFinishAlertDialog();
+    }
+
+    private String dialogTitle;
+
+    public GenericAlertDialog() {
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        View rootView = inflater.inflate(R.layout.generic_alert_dialog_fragment, container);
+
+        Button cancelButton = (Button) rootView.findViewById(R.id.cancel_dialog_button);
+        Button okButton = (Button) rootView.findViewById(R.id.ok_dialog_button);
+
+        cancelButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Fragment frag = getTargetFragment();
+                if (frag != null) {
+                    frag.onActivityResult(getTargetRequestCode(),
+                            MainListsFragment.CANCEL_RESULT_CODE, null);
+                }
+                dismiss();
+            }
+        });
+
+        okButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Fragment frag = getTargetFragment();
+                if (frag == null) {
+                    finishDialogWithResult();
+                } else {
+                    frag.onActivityResult(getTargetRequestCode(),
+                                     ((MainListsFragment)frag).DELETE_ITEM_ID, null);
+                    dismiss();
+                }
+            }
+        });
+        getDialog().setTitle(dialogTitle);
+        return rootView;
+    }
+
+    private void finishDialogWithResult() {
+        GenericAlertDialogListener listener = (GenericAlertDialogListener) getActivity();
+        listener.onFinishAlertDialog();
+        this.dismiss();
+    }
+
+    public void setTitle(String dialogTitle) {
+        this.dialogTitle = dialogTitle;
+    }
+}
+
+Okay, so I'm trying to figure out if the provided Java code has a performance issue related to a leaking inner class. From what I remember, in Java, non-static inner classes hold a reference to their outer class. This can be a problem in Android because it can cause memory leaks, especially when dealing with components like Activities and Fragments which have lifecycles that the system manages.  Looking at the code, I see that `GenericAlertDialog` is a `DialogFragment`. Inside this fragment, there are some anonymous inner classes for `View.OnClickListener` on the cancel and ok buttons. These listeners are created without explicitly specifying they are static, so by default, they are non-static inner classes.   Since these listeners are non-static, each instance of them will hold a reference to the enclosing `GenericAlertDialog` instance. Now, if these listeners are attached to views and not properly removed, they could prevent the fragment from being garbage collected, leading to a memory leak.  Additionally, the `finishDialogWithResult` method gets the activity and casts it to `GenericAlertDialogListener`. If the activity is not properly handling its lifecycle, this could also contribute to a leak, but the main issue seems to be with the anonymous inner classes holding references.  In the example provided earlier, the fix involved making the inner class static and using a `WeakReference` to the outer class. Applying that logic here, the anonymous listeners should be made static or the fragment should be referenced weakly to avoid the leak.  So, in this case, the performance issue of a leaking inner class does exist because the non-static anonymous inner classes are holding references to the fragment, which could prevent it from being garbage collected.   The code contains non-static anonymous inner classes that hold references to the outer `DialogFragment`, potentially causing memory leaks. To fix this, these inner classes should be made static or use weak references to the fragment.  Exists

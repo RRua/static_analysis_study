@@ -1,0 +1,306 @@
+
+    Given the following performance issue:
+    StaticView
+    Holding static reference of any view type object is a resource (memory) intensive process
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public static TextView headerView = findViewById(R.id.header);
+
+
+
+Expected fix:
+
+
+
+private TextView headerView = findViewById(R.id.header);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+
+   Copyright (c) 2010 Dmitry Rodin
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License along
+   with this program; if not, write to the Free Software Foundation, Inc.,
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+   Author contact information:
+
+   E-mail: rodin.dmitry@gmail.com
+
+ */
+
+package com.drodin.tuxrider;
+
+
+import java.util.List;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.view.Gravity;
+import android.graphics.Color;
+import android.view.View;
+import android.view.ViewGroup.LayoutParams;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+
+import com.google.android.gms.ads.AdRequest;
+import com.google.android.gms.ads.AdSize;
+import com.google.android.gms.ads.AdView;
+
+public class MainActivity extends Activity {
+
+	public static MainActivity currentInstance = null;
+
+	public static NativeLib mNativeLib;
+
+	private static SharedPreferences settings = null;
+
+	private int dWidth, dHeight;
+
+	private boolean dRotate = false;
+
+	private static FrameLayout mFrameLayout = null;
+
+	private static MainView mMainView = null;
+	private static AdView mAdView = null;
+
+	public SensorManager mSensorManager = null; 
+	public List<Sensor> mSensors = null; 
+	public Sensor mSensor = null;
+
+	private int accSamples = 4;
+	private int accCounter = accSamples;
+	private float accValueX = 0;
+	private float accValueY = 0; 
+	private final float kXMax = 4.5f;
+	private final float kXSensibility = 1f;
+	private final float kYDown = 8f;
+	private final float kYUp = 7f;
+	private boolean trackingLeft = false;
+	private boolean trackingRight = false;
+	private boolean trackingUp = false;
+	private boolean trackingDown = false;
+
+	@Override
+	protected void onCreate(Bundle icicle) {
+		super.onCreate(icicle);
+
+		currentInstance = this;
+
+		getWindow().setFlags(
+				WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+				WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+		dWidth = getWindowManager().getDefaultDisplay().getWidth();
+		dHeight = getWindowManager().getDefaultDisplay().getHeight();
+		if (dHeight>dWidth) {
+			dRotate = true;
+			setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+		}
+
+		mNativeLib = new NativeLib(getApplicationContext());
+
+		settings = PreferenceManager.getDefaultSharedPreferences(this);
+		NativeLib.soundEnabled = settings.getInt("soundEnabled", 1);
+		NativeLib.videoQuality = settings.getInt("videoQuality", 1);
+		NativeLib.viewMode = settings.getInt("viewMode", 3);
+
+		mSensorManager = (SensorManager)getSystemService(Context.SENSOR_SERVICE); 
+		mSensors = mSensorManager.getSensorList(Sensor.TYPE_ACCELEROMETER); 
+		if(mSensors !=null && mSensors.size() > 0) { 
+			mSensor = mSensors.get(0); 
+		}
+
+		mFrameLayout = new FrameLayout(getApplicationContext());
+
+		mMainView = new MainView(getApplicationContext());
+
+		mAdView = new AdView(this);
+		mAdView.setAdUnitId("a14d3678cfc9fb7");
+		mAdView.setAdSize(AdSize.BANNER);
+		mAdView.setBackgroundColor(Color.TRANSPARENT);
+		mAdView.loadAd(new AdRequest.Builder().addTestDevice(AdRequest.DEVICE_ID_EMULATOR).build());
+
+		mFrameLayout.addView(mMainView,
+				new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+		mFrameLayout.addView(mAdView,
+				new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM));
+
+		setContentView(mFrameLayout,
+				new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+		mMainView.requestFocus();
+	}
+
+	@Override
+	protected void onResume() {
+		super.onResume();
+
+		mSensorManager.registerListener(mSensorListener, mSensor, SensorManager.SENSOR_DELAY_FASTEST);
+
+		if (mMainView != null)
+			mMainView.onResume();
+	}
+
+	@Override
+	protected void onPause() {
+		super.onPause();
+
+		NativeLib.OnStopMusic();
+		mSensorManager.unregisterListener(mSensorListener); 
+
+		if (mMainView != null)
+			mMainView.onPause();
+
+		SharedPreferences.Editor editor = settings.edit();
+		editor.putInt("soundEnabled", NativeLib.soundEnabled);
+		editor.putInt("videoQuality", NativeLib.videoQuality);
+		editor.putInt("viewMode", NativeLib.viewMode);
+		editor.commit();
+	}
+
+	@Override
+	protected void onDestroy() {
+		super.onDestroy();
+
+		NativeLib.UnloadSounds();
+
+		System.exit(0);
+	}
+
+	public void requestExit() {
+		this.onDestroy();
+	}
+
+	private void updateTV(float x, float y) {
+
+		if (mMainView != null && mMainView.gameMode == NativeLib.RACING) {
+
+			if (x>kXSensibility) {
+				if (x>kXMax) mMainView.turnFact = -1.0;
+				else mMainView.turnFact = -x/kXMax;
+				if (trackingRight) {
+					mMainView.keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingRight = false;
+				}
+				if (!trackingLeft) {
+					mMainView.keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingLeft = true;
+				}
+			} else if (x<-kXSensibility) {
+				if (x<-kXMax) mMainView.turnFact = +1.0;
+				else mMainView.turnFact = -x/kXMax;
+				if (trackingLeft) {
+					mMainView.keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingLeft = false;
+				}
+				if(!trackingRight) {
+					mMainView.keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingRight = true;
+				}
+			} else {
+				mMainView.turnFact = 0.0;
+				if (trackingLeft) {
+					mMainView.keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingLeft = false;
+				}
+				if (trackingRight) {
+					mMainView.keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingRight = false;
+				}
+			}
+
+			if (Math.abs(y)>kYDown) {
+				if (trackingUp) {
+					mMainView.keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingUp = false;
+				}
+				if (!trackingDown) {
+					mMainView.keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingDown = true;
+				}
+			} else if (Math.abs(y)<kYUp) {
+				if (trackingDown) {
+					mMainView.keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingDown = false;
+				}
+				if(!trackingUp) {
+					mMainView.keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingUp = true;
+				}
+			} else {
+				if (trackingDown) {
+					mMainView.keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingDown = false;
+				}
+				if (trackingUp) {
+					mMainView.keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingUp = false;
+				}
+			}
+
+		}
+
+	} 
+
+	private final SensorEventListener mSensorListener = new SensorEventListener() { 
+		public void onSensorChanged(SensorEvent event) { 
+			accCounter--;
+			accValueX += event.values[0];
+			accValueY += event.values[1];
+
+			if (accCounter==0) {
+				if (dRotate)
+					updateTV(accValueX/accSamples, accValueY/accSamples);
+				else
+					updateTV(-accValueY/accSamples, accValueX/accSamples);
+				accValueX = accValueY = 0;
+				accCounter = accSamples;
+			}
+		} 
+
+		public void onAccuracyChanged(Sensor sensor, int accuracy) {} 
+	}; 
+
+	public void setOverlayView(int gameMode) {
+		switch (gameMode) {
+		case NativeLib.SPLASH:
+		case NativeLib.GAME_TYPE_SELECT:
+		case NativeLib.EVENT_SELECT:
+		case NativeLib.RACE_SELECT:
+		case NativeLib.PREFERENCE:
+		case NativeLib.LOADING:
+			if (mAdView != null) {
+				mAdView.setVisibility(View.VISIBLE);
+			}
+			break;
+		default:
+			if (mAdView != null) {
+				mAdView.setVisibility(View.INVISIBLE);
+			}
+			break;
+		}
+	}
+
+}
+
+Alright, let's tackle this problem. So, the user provided a code snippet and asked whether a specific performance issue exists in it. The issue in question is about holding static references to view objects, which can be memory-intensive.   First, I need to understand what the problem is. From the example given, declaring a `TextView` as `public static` is considered bad practice because it holds a reference to a view, which can prevent the garbage collector from freeing up memory, leading to memory leaks and performance issues.  Now, looking at the provided code, I see several static variables:  1. `public static MainActivity currentInstance = null;` 2. `public static NativeLib mNativeLib;` 3. `private static SharedPreferences settings = null;` 4. `private static FrameLayout mFrameLayout = null;` 5. `private static MainView mMainView = null;` 6. `private static AdView mAdView = null;`  I need to evaluate each of these to see if they hold references to view objects or other resources that could cause memory issues.  - `currentInstance` holds a reference to the `MainActivity`. While it's not a view, holding a static reference to an `Activity` can prevent it from being garbage collected, leading to memory leaks.    - `mNativeLib` seems to be a library reference. Without knowing its implementation, it's hard to say, but if it's not holding onto view references, it might be okay.    - `settings` is a `SharedPreferences` object. `SharedPreferences` is lightweight and doesn't hold large resources, so this is less likely to be a problem.    - `mFrameLayout`, `mMainView`, and `mAdView` are all view objects. Holding static references to these means they won't be garbage collected even when the activity is destroyed, which is a clear performance issue.  Next, I should consider the lifecycle of an Android `Activity`. When an `Activity` is destroyed, any static references to its views can prevent the `Activity` from being garbage collected, leading to memory leaks. This is especially problematic in Android because activities are frequently created and destroyed.  Looking at the code, these static view references are initialized in `onCreate` and used throughout the activity's lifecycle. However, in `onDestroy`, there's no code to set these static references to `null`, which means they'll persist even after the activity is destroyed.  Moreover, the `onPause` method does some cleanup like unregistering sensor listeners and saving preferences, but it doesn't handle these static view references. The `onDestroy` method calls `NativeLib.UnloadSounds()` and exits the app, but again, it doesn't nullify the static views.  In the example provided by the user, the fix was to remove the `static` keyword from the `headerView` declaration, making it an instance variable instead. Applying the same logic here, the static view references should be made non-static to ensure they're tied to the activity's lifecycle and can be properly garbage collected.  Additionally, the `currentInstance` static reference to `MainActivity` should be carefully managed. While it's useful for certain operations, it can lead to memory leaks if not properly set to `null` when the activity is destroyed.  In conclusion, the code does contain static references to view objects (`mFrameLayout`, `mMainView`, `mAdView`), which can lead to memory leaks and performance issues. These should be made non-static to adhere to best practices and prevent memory-related problems.   Exists

@@ -1,0 +1,178 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.sanad.gemini_2_dot_5_pro_preview.galleryapp;
+
+import android.content.Context;
+import android.net.Uri;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.request.RequestOptions;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class PhotoAdapter extends RecyclerView.Adapter<PhotoAdapter.PhotoViewHolder> {
+
+    private List<Uri> photoUris;
+    private Context context;
+
+    // Optional: Add listener for item clicks
+    public interface OnItemClickListener {
+        void onItemClick(Uri photoUri);
+    }
+    private OnItemClickListener listener;
+
+    public PhotoAdapter(Context context, OnItemClickListener listener) {
+        this.context = context;
+        this.photoUris = new ArrayList<>();
+        this.listener = listener; // Assign listener
+    }
+
+    public void setPhotos(List<Uri> photoUris) {
+        this.photoUris.clear();
+        if (photoUris != null) {
+            this.photoUris.addAll(photoUris);
+        }
+        notifyDataSetChanged(); // Consider using DiffUtil for better performance
+    }
+
+    @NonNull
+    @Override
+    public PhotoViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        View view = LayoutInflater.from(parent.getContext())
+                .inflate(R.layout.list_item_photo_grid, parent, false); // Use your item layout
+        return new PhotoViewHolder(view);
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull PhotoViewHolder holder, int position) {
+        Uri photoUri = photoUris.get(position);
+        holder.bind(photoUri, listener); // Pass listener to ViewHolder
+    }
+
+    @Override
+    public int getItemCount() {
+        return photoUris.size();
+    }
+
+    // --- ViewHolder ---
+    static class PhotoViewHolder extends RecyclerView.ViewHolder {
+        ImageView imageViewPhoto;
+
+        public PhotoViewHolder(@NonNull View itemView) {
+            super(itemView);
+            imageViewPhoto = itemView.findViewById(R.id.imageViewPhoto);
+        }
+
+        public void bind(final Uri photoUri, final OnItemClickListener listener) {
+            // Use Glide to load the image efficiently
+            RequestOptions options = new RequestOptions()
+                    .placeholder(R.drawable.placeholder_image) // Use your placeholder
+                    .error(R.drawable.error_image)           // Use your error placeholder
+                    .diskCacheStrategy(DiskCacheStrategy.ALL) // Cache original & resized
+                    .centerCrop(); // Scale type
+
+            Glide.with(itemView.getContext())
+                    .load(photoUri)
+                    .apply(options)
+                    .into(imageViewPhoto);
+
+            // Set click listener on the item view
+            itemView.setOnClickListener(v -> {
+                if (listener != null) {
+                    listener.onItemClick(photoUri);
+                }
+            });
+        }
+    }
+}
+Okay, so I'm trying to figure out if the given Java code has a performance issue related to leaking inner classes. From what I remember, in Java, non-static inner classes hold a reference to their outer class. This can be a problem in Android because it can cause memory leaks. The examples provided showed how non-static inner classes like AsyncTask and Handler were causing leaks and how making them static and using WeakReferences fixed the issue.  Looking at the code in question, it's a PhotoAdapter for a RecyclerView. The PhotoAdapter has a static nested class called PhotoViewHolder. Since it's declared as static, it shouldn't hold a reference to the outer PhotoAdapter class. That's good because it prevents the outer class from being leaked through the ViewHolder.  I also notice that the PhotoAdapter uses a Context and an OnItemClickListener. The context is passed in through the constructor, which is fine. The listener is also passed in and stored, but since the ViewHolder is static, it shouldn't cause a leak of the Activity or Fragment that's using this adapter.  In the bind method of PhotoViewHolder, Glide is used with itemView.getContext(), which gets the context from the view. Since the ViewHolder is static, it doesn't have an implicit reference to the outer class, so using the context from the view should be safe.  I don't see any non-static inner classes in this code that could hold onto the outer class and cause a memory leak. The PhotoViewHolder is static, and the rest of the logic seems to handle contexts and listeners appropriately without creating any inner class instances that might retain the outer class unnecessarily.  So, putting it all together, I don't think this code has the leaking inner class issue because the inner class is static and doesn't hold a reference to the outer class. The use of context and listeners is handled in a way that shouldn't cause memory leaks.   Does not exist

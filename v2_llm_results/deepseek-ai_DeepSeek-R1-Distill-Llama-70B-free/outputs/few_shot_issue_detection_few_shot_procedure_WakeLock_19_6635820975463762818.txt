@@ -1,0 +1,306 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * (C) Copyright 2015 by fr3ts0n <erwin.scheuch-heilig@gmx.at>
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of
+ * the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston,
+ * MA 02111-1307 USA
+ */
+
+package com.fr3ts0n.ecu.gui.androbd;
+
+import android.app.ActionBar;
+import android.app.Activity;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Message;
+import android.os.PowerManager;
+import android.util.DisplayMetrics;
+import android.view.WindowManager;
+import android.widget.GridView;
+import android.widget.ListAdapter;
+
+import com.fr3ts0n.ecu.EcuDataPv;
+import com.fr3ts0n.ecu.prot.obd.ObdProt;
+
+import java.util.HashSet;
+import java.util.Timer;
+import java.util.TimerTask;
+
+
+/**
+ * Display selected data items as dashboard
+ */
+public class DashBoardActivity extends Activity
+{
+	/**
+	 * For passing the index number of the <code>Sensor</code> in its
+	 * <code>SensorManager</code>
+	 */
+	public static final String POSITIONS = "POSITIONS";
+	/**
+	 * For passing the resource id of the <code>dashboard display</code>
+	 */
+	public static final String RES_ID = "RES_ID";
+
+	/**
+	 * Minimum size for gauges to be displayed
+	 */
+	public static int MIN_GAUGE_SIZE = 300; /* dp */
+
+	/**
+	 * the wake lock to keep app communication alive
+	 */
+	private static PowerManager.WakeLock wakeLock;
+	private transient ObdGaugeAdapter adapter;
+	private transient GridView grid;
+
+	/** Map to uniquely collect PID numbers */
+	private HashSet<Integer> pidNumbers = new HashSet<Integer>();
+
+	public static final int MESSAGE_UPDATE_VIEW = 7;
+
+	private static ListAdapter mAdapter = null;
+	/** display metrics */
+	private static DisplayMetrics metrics = new DisplayMetrics();
+
+	/** record positions to be charted */
+	private transient int[] positions;
+
+	/** data adapter as source of display data */
+	public static ListAdapter getAdapter()
+	{
+		return mAdapter;
+	}
+
+	// screen distribution matrix
+	private static final int[][] rowCols=
+	{
+		{1,1},{1,1},{2,1},{2,2},{2,2},{3,2},{3,2},{4,2},{4,2},{3,3},
+		{4,3},{4,3},{4,3},{4,4},{4,4},{4,4},{4,4},{5,4},{5,4},{5,4},{5,4}
+	};
+
+
+	/**
+	 * Set list adapter as data source of display
+	 * @param Adapter
+	 */
+	public static void setAdapter(ListAdapter Adapter)
+	{
+		mAdapter = Adapter;
+	}
+
+	/**
+	 * Handle message requests
+	 */
+	private transient final Handler mHandler = new Handler()
+	{
+		@Override
+		public void handleMessage(Message msg)
+		{
+
+			switch (msg.what)
+			{
+				case MESSAGE_UPDATE_VIEW:
+					grid.invalidateViews();
+					break;
+			}
+		}
+	};
+
+	Timer refreshTimer = new Timer();
+
+	/**
+	 * Timer Task to cyclically update data screen
+	 */
+	private TimerTask updateTask = new TimerTask()
+	{
+		@Override
+		public void run()
+		{
+			/* forward message to update the view */
+			Message msg = mHandler.obtainMessage(MainActivity.MESSAGE_UPDATE_VIEW);
+			mHandler.sendMessage(msg);
+		}
+	};
+
+	@Override
+	public void onCreate(Bundle savedInstanceState)
+	{
+		super.onCreate(savedInstanceState);
+		// set to full screen
+		getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+
+		// keep main display on?
+		if(MainActivity.prefs.getBoolean("keep_screen_on", false))
+		{
+			getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+		}
+		// hide the action bar
+		ActionBar actionBar = getActionBar();
+		if (actionBar != null) actionBar.hide();
+
+		// prevent activity from falling asleep
+		PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+		wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
+			getString(R.string.app_name));
+		wakeLock.acquire();
+
+		/* get PIDs to be shown */
+		positions = getIntent().getIntArrayExtra(POSITIONS);
+	}
+
+	/**
+	 * Handle destroy of the Activity
+	 */
+	@Override
+	protected void onDestroy()
+	{
+		// reset PID limiting
+		ObdProt.resetFixedPid();
+		adapter.clear();
+		// allow sleeping again
+		wakeLock.release();
+		super.onDestroy();
+	}
+
+	/* (non-Javadoc)
+	 * @see android.app.Activity#onResume()
+	 */
+	@Override
+	protected void onResume()
+	{
+		EcuDataPv currPv;
+
+		super.onResume();
+		// set the desired content screen
+		int resId = getIntent().getIntExtra(RES_ID, R.layout.dashboard);
+		setContentView(resId);
+
+		// calculate minimum gauge size (1.6 inch) based on screen density
+		getWindowManager().getDefaultDisplay().getMetrics(metrics);
+		MIN_GAUGE_SIZE = Math.min( metrics.densityDpi * 16 / 10,
+		                           Math.min(metrics.widthPixels, metrics.heightPixels));
+
+		int height = metrics.heightPixels;
+		int width = metrics.widthPixels;
+		int numColumns = Math.max(1, Math.min(positions.length, width / MIN_GAUGE_SIZE));
+		int numRows = Math.max(1, Math.min(positions.length, height / MIN_GAUGE_SIZE));
+
+		// distribute gauges on screen
+		if(positions.length < numColumns*numRows)
+		{
+			// read for corresponding number of gauges & orientation
+			numColumns = rowCols[positions.length][(width>height)?0:1];
+			numRows    = rowCols[positions.length][(width>height)?1:0];
+		}
+		// calc max gauge size
+		int minWidth = width / numColumns;
+		int minHeight = height / numRows;
+
+		/* get grid object */
+		grid = (GridView) findViewById(android.R.id.list);
+		grid.setNumColumns(numColumns);
+
+		// set data adapter
+		adapter = new ObdGaugeAdapter( this,
+		                               R.layout.obd_gauge,
+		                               minWidth,
+		                               minHeight,
+		                               metrics);
+
+		pidNumbers.clear();
+		for (int position : positions)
+		{
+			// get corresponding Process variable
+			currPv = (EcuDataPv) mAdapter.getItem(position);
+			if (currPv != null)
+			{
+				currPv.setRenderingComponent(null);
+				pidNumbers.add(currPv.getAsInt(EcuDataPv.FID_PID));
+				adapter.add(currPv);
+			}
+		}
+		grid.setAdapter(adapter);
+		// limit selected PIDs to selection
+		MainActivity.setFixedPids(pidNumbers);
+
+		// start display update task
+		try
+		{
+			refreshTimer.schedule(updateTask, 0, 100);
+		} catch (Exception e)
+		{
+			// exception ignored here ...
+		}
+	}
+
+	/* (non-Javadoc)
+	 * @see android.app.Activity#onPause()
+	 */
+	@Override
+	protected void onPause()
+	{
+		refreshTimer.purge();
+		adapter.clear();
+		super.onPause();
+	}
+
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to WakeLock not being released properly. From the initial problem description, I know that failing to release a WakeLock can drain the battery because it keeps the device in a high power mode. The main issues mentioned are releasing the WakeLock in onDestroy() instead of onPause(), not releasing it in all possible code paths, and suggesting to use FLAG_KEEP_SCREEN_ON instead if the lock is just to keep the screen on.  Looking at the provided code, I see that the DashBoardActivity class uses a WakeLock. Let me go through the code step by step.  First, in the onCreate() method, the WakeLock is acquired:  PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE); wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getString(R.string.app_name)); wakeLock.acquire();  So, the WakeLock is being acquired when the activity is created. Now, I need to check where it's released.  In the onDestroy() method, there's a call to wakeLock.release(). That seems correct at first glance because onDestroy() is where you typically clean up resources. However, the problem arises if the activity is paused but not destroyed. In such cases, the WakeLock might still be held, preventing the device from sleeping.  Looking further, the code also overrides onPause(). In this method, it purges the refreshTimer and clears the adapter, but I don't see any call to release the WakeLock here. This is a red flag because if the activity is paused (e.g., when the user switches to another app), the WakeLock remains acquired, keeping the device awake unnecessarily.  Another thing to consider is whether the WakeLock is released in all possible code paths. For example, if an exception occurs after acquiring the WakeLock, is it still released? In the current code, I don't see any try-catch blocks around the acquire() call that would ensure release() is called if something goes wrong.  Additionally, the note suggests using FLAG_KEEP_SCREEN_ON if the only purpose is to keep the screen on. In this code, the activity already uses getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) based on a preference. So, using a WakeLock might be redundant here, and perhaps the WakeLock is unnecessary if the screen is already being kept on.  Moreover, the WakeLock is declared as a static variable, which might lead to issues if the activity is destroyed and recreated, as the static variable could retain the old WakeLock instance, causing leaks or multiple acquisitions without proper releases.  So, putting it all together, the main issues are:  1. The WakeLock is released only in onDestroy(), not in onPause(), which means it might not be released when the activity is paused but not destroyed.  2. There's no guarantee that the WakeLock is released in all possible code paths, especially if exceptions occur after acquisition.  3. The use of WakeLock might be unnecessary since the activity is already handling the screen state with FLAG_KEEP_SCREEN_ON.  Therefore, the performance issue related to improper WakeLock handling does exist in this code.   The code has a performance issue related to improper WakeLock handling. The WakeLock is only released in the onDestroy() method and not in onPause(), which can cause the device to stay awake unnecessarily when the activity is paused. Additionally, the WakeLock might be redundant since the activity already uses FLAG_KEEP_SCREEN_ON.   Answer: Exists

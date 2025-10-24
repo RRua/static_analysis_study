@@ -1,0 +1,291 @@
+
+    Given the following performance issue:
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses HandlerThread with proper lifecycle management
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses a coroutine with proper lifecycle management
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.internalpositioning.find3.find3app;
+
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.net.wifi.ScanResult;
+import android.net.wifi.WifiManager;
+import android.support.v4.app.ActivityCompat;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.app.AppCompatActivity;
+import android.os.Bundle;
+import android.util.Log;
+import android.widget.CompoundButton;
+import android.widget.SimpleAdapter;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.ToggleButton;
+
+import com.android.volley.AuthFailureError;
+import com.android.volley.NetworkResponse;
+import com.android.volley.Request;
+import com.android.volley.RequestQueue;
+import com.android.volley.Response;
+import com.android.volley.VolleyError;
+import com.android.volley.VolleyLog;
+import com.android.volley.toolbox.HttpHeaderParser;
+import com.android.volley.toolbox.StringRequest;
+import com.android.volley.toolbox.Volley;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.UnsupportedEncodingException;
+import java.util.List;
+
+public class MainActivity extends AppCompatActivity {
+
+    // wifi scanning
+    private WifiManager wifi;
+    private WifiScanReceiver wifiReceiver;
+
+    // bluetooth scanning
+    private BluetoothAdapter BTAdapter = BluetoothAdapter.getDefaultAdapter();
+
+    // logging
+    private final String TAG = "MainActivity";
+
+    // post data request queue
+    RequestQueue queue;
+    private JSONObject jsonBody = new JSONObject();
+    private JSONObject bluetoothResults = new JSONObject();
+    private JSONObject wifiResults = new JSONObject();
+
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        // check permissions
+        int permissionCheck = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION);
+        if (permissionCheck != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.INTERNET, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.BLUETOOTH, Manifest.permission.BLUETOOTH_ADMIN, Manifest.permission.CHANGE_WIFI_STATE, Manifest.permission.ACCESS_WIFI_STATE}, 1);
+        } else {
+            Toast.makeText(this, "Location permissions already granted", Toast.LENGTH_SHORT).show();
+        }
+
+        queue = Volley.newRequestQueue(this);
+        registerReceiver(receiver, new IntentFilter(BluetoothDevice.ACTION_FOUND));
+
+        ToggleButton toggleButton = (ToggleButton) findViewById(R.id.toggleButton);
+        toggleButton.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (isChecked) {
+                    TextView rssi_msg = (TextView) findViewById(R.id.textOutput);
+                    rssi_msg.setText("");
+                    bluetoothResults = new JSONObject();
+                    wifiResults = new JSONObject();
+                    BTAdapter.startDiscovery();
+                    if (wifi.startScan()) {
+                        Log.d(TAG, "started wifi scan");
+                    } else {
+                        Log.w(TAG, "started wifi scan false?");
+                    }
+                    Log.d(TAG, "started discovery");
+                    new java.util.Timer().schedule(
+                            new java.util.TimerTask() {
+                                @Override
+                                public void run() {
+                                    // your code here
+                                    Log.d(TAG,"timer off, trying to send data");
+                                    sendData();
+                                }
+                            },
+                            10000
+                    );
+                } else {
+                    Log.d("alarmCheck", "ALARM SET TO FALSE");
+                }
+            }
+        });
+
+
+        // setup wifi
+        wifi = wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wifi.isWifiEnabled() == false) {
+            wifi.setWifiEnabled(true);
+        }
+        wifiReceiver = new WifiScanReceiver();
+
+    }
+
+    protected void onPause() {
+        unregisterReceiver(wifiReceiver);
+        super.onPause();
+    }
+
+    protected void onResume() {
+        registerReceiver(
+                wifiReceiver,
+                new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
+        );
+        super.onResume();
+    }
+
+    // bluetooth reciever
+    private final BroadcastReceiver receiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+
+            String action = intent.getAction();
+            if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+                int rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE);
+                BluetoothDevice device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                String name = device.getAddress();
+                TextView rssi_msg = (TextView) findViewById(R.id.textOutput);
+                rssi_msg.setText(rssi_msg.getText() + "bluetooth: " + name + " => " + rssi + "dBm\n");
+                try {
+                    bluetoothResults.put(name,rssi);
+                } catch (Exception e) {
+                    Log.e(TAG,e.toString());
+                }
+            }
+        }
+    };
+
+    // wifi reciever
+    private class WifiScanReceiver extends BroadcastReceiver {
+        public void onReceive(Context context, Intent intent) {
+            List<ScanResult> wifiScanList = wifi.getScanResults();
+            for (int i = 0; i < wifiScanList.size(); i++) {
+                String name = wifiScanList.get(i).BSSID;
+                int rssi = wifiScanList.get(i).level;
+                TextView rssi_msg = (TextView) findViewById(R.id.textOutput);
+                rssi_msg.setText(rssi_msg.getText() + "wifi: " + name + " => " + rssi + "dBm\n");
+                Log.d(TAG,"wifi: " + name + " => " + rssi + "dBm");
+                try {
+                    wifiResults.put(name,rssi);
+                } catch (Exception e) {
+                    Log.e(TAG,e.toString());
+                }
+            }
+        }
+    }
+
+
+    public void sendData() {
+        try {
+            String URL = "http://192.168.0.23:8003/data";
+            jsonBody.put("f", "testfamily");
+            jsonBody.put("d", "testdevice");
+            jsonBody.put("l", "");
+            jsonBody.put("t", System.currentTimeMillis());
+            JSONObject sensors = new JSONObject();
+            sensors.put("wifi",wifiResults);
+            sensors.put("bluetooth",bluetoothResults);
+            jsonBody.put("s",sensors);
+            final String mRequestBody = jsonBody.toString();
+            Log.d(TAG,mRequestBody);
+
+            StringRequest stringRequest = new StringRequest(Request.Method.POST, URL, new Response.Listener<String>() {
+                @Override
+                public void onResponse(String response) {
+                    Log.i("LOG_VOLLEY", response);
+                }
+            }, new Response.ErrorListener() {
+                @Override
+                public void onErrorResponse(VolleyError error) {
+                    Log.e("LOG_VOLLEY", error.toString());
+                }
+            }) {
+                @Override
+                public String getBodyContentType() {
+                    return "application/json; charset=utf-8";
+                }
+
+                @Override
+                public byte[] getBody() throws AuthFailureError {
+                    try {
+                        return mRequestBody == null ? null : mRequestBody.getBytes("utf-8");
+                    } catch (UnsupportedEncodingException uee) {
+                        VolleyLog.wtf("Unsupported Encoding while trying to get the bytes of %s using %s", mRequestBody, "utf-8");
+                        return null;
+                    }
+                }
+
+                @Override
+                protected Response<String> parseNetworkResponse(NetworkResponse response) {
+                    String responseString = "";
+                    if (response != null) {
+
+                        responseString = String.valueOf(response.statusCode);
+
+                    }
+                    return Response.success(responseString, HttpHeaderParser.parseCacheHeaders(response));
+                }
+            };
+
+            queue.add(stringRequest);
+        } catch (JSONException e) {
+            e.printStackTrace();
+        }
+    }
+
+}
+
+Alright, let's tackle this problem step by step. The issue at hand is about identifying a specific performance problem in Android programming related to threads not being properly stopped, which can lead to memory leaks. The user has provided code samples that demonstrate the problem and their respective fixes. Now, I need to analyze the given Android code to determine if this particular performance issue exists.  First, I'll start by understanding the problem in detail. The issue is that if an Activity starts a thread and doesn't stop it properly, the thread remains in memory for the entire execution of the application. This is bad because it can cause memory abuse, leading to performance degradation or even crashes. The problem is considered a design flaw, and there's a tool called ADOCTOR that detects this smell in the code.  Looking at the examples provided:  **Example 1: Inefficient Code** ```java void onCreate() {     new Thread(() -> {         while (true) processData();      }).start(); } ``` Here, a thread is started in the `onCreate` method of an Activity. The thread runs an infinite loop, processing data continuously. There's no mechanism to stop this thread when the Activity is destroyed, which means the thread will keep running even after the Activity is no longer in use. This is a clear case of the performance issue described.  **Expected Fix for Example 1** ```java // Efficient: Uses HandlerThread with proper lifecycle management HandlerThread handlerThread = new HandlerThread("Processor"); handlerThread.start(); handler = new Handler(handlerThread.getLooper()); handler.post(() -> processData());  void onDestroy() {     handlerThread.quitSafely(); } ``` In the fix, a `HandlerThread` is used instead of a raw thread. The `HandlerThread` is started in `onCreate`, and a `Handler` is used to post the processing task. Importantly, in the `onDestroy` method, `handlerThread.quitSafely()` is called to ensure the thread is properly stopped when the Activity is destroyed. This prevents the thread from lingering in memory.  **Example 2: Inefficient Code** ```kotlin void onCreate() {     new Thread(() -> {         while (true) processData();     }).start(); } ``` This is similar to Example 1 but in Kotlin. Again, a thread is started with an infinite loop, and there's no mechanism to stop it when the Activity is destroyed.  **Expected Fix for Example 2** ```kotlin // Efficient: Uses a coroutine with proper lifecycle management val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())  fun startProcessing() {     scope.launch {         processData()     } }  override fun onCleared() {     scope.cancel() } ``` In this fix, coroutines are used instead of threads. A `CoroutineScope` is defined, and the processing task is launched within this scope. The `onCleared` method, which is called when the Activity is destroyed, cancels the coroutine scope, ensuring that the processing stops and resources are released properly.  Now, I need to analyze the provided Android code to see if it contains this performance issue. Let's go through the code step by step.  **Code Analysis**  The provided code is for a `MainActivity` that extends `AppCompatActivity`. Here's a breakdown of the relevant parts:  1. **Thread Creation:**    - In the `onCreate` method, there's a `ToggleButton` with an `OnCheckedChangeListener`.    - When the toggle button is checked, several actions are performed, including starting Bluetooth discovery and a Wi-Fi scan.    - A `java.util.Timer` is scheduled to run a task after 10 seconds.    - The task calls `sendData()`, which sends data using Volley.  2. **Timer Task:**    - The timer is set up using `new java.util.Timer().schedule(...)`.    - Inside the `TimerTask`, `sendData()` is called after a delay of 10 seconds.  3. **sendData Method:**    - This method prepares a JSON object with data and sends it to a server using a `StringRequest` via Volley.    - The request is added to the request queue.  4. **Lifecycle Methods:**    - `onPause` unregisters the Wi-Fi receiver.    - `onResume` registers the Wi-Fi receiver again.    - There's no `onDestroy` method to clean up resources like the timer or any threads.  **Potential Issues:**  - **Timer Usage:**   - The `java.util.Timer` is used to schedule a task that runs `sendData()` after 10 seconds.   - The timer creates a background thread to execute the task.   - There's no mechanism to cancel the timer when the Activity is destroyed.   - If the Activity is destroyed before the timer executes, the task will still run in the background, potentially leading to memory leaks or unnecessary resource usage.  - **Lack of Cleanup in onDestroy:**   - The Activity does not override the `onDestroy` method.   - Without an `onDestroy` method, there's no place to clean up resources like the timer or any ongoing processes.   - If the timer is not canceled, it will continue to run even after the Activity is destroyed.  - **Volley Request Queue:**   - The request queue is initialized in `onCreate`, but there's no cleanup when the Activity is destroyed.   - While Volley's request queue is managed by the framework, it's good practice to cancel ongoing requests when the Activity is destroyed to prevent memory leaks.  **Conclusion:**  Based on the analysis, the provided code does create a thread (via the `Timer`) that could potentially run indefinitely without being properly stopped when the Activity is destroyed. There's no `onDestroy` method to cancel the timer or clean up resources, which aligns with the performance issue described. Therefore, the performance issue exists in the provided code.   Exists

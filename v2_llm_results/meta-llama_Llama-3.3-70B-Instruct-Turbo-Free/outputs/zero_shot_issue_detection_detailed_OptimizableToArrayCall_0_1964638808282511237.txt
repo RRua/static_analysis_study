@@ -1,0 +1,359 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.ileauxfraises.dokuwiki;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.preference.PreferenceManager;
+import android.util.Base64;
+import android.util.Log;
+import android.webkit.WebView;
+import android.widget.EditText;
+
+import com.ileauxfraises.dokuwiki.cache.WikiPage;
+import com.ileauxfraises.dokuwiki.cache.WikiPageList;
+import com.ileauxfraises.dokuwiki.db.AppDatabase;
+import com.ileauxfraises.dokuwiki.db.DbUsecaseHandler;
+import com.ileauxfraises.dokuwiki.db.Page;
+import com.ileauxfraises.dokuwiki.db.PageAddIfMissing;
+import com.ileauxfraises.dokuwiki.sync.SyncUsecaseHandler;
+
+import java.util.ArrayList;
+
+import androidx.room.Room;
+
+public class WikiCacheUiOrchestrator {
+    // only one instance of this class
+    static WikiCacheUiOrchestrator _instance = null;
+    // used for logs
+    static String TAG = "WikiCacheUiOrchestrator";
+    // handy common object
+    protected Context context;
+    // Cache and db accessor
+    public WikiPageList _wikiPageList;
+    protected AppDatabase _db;
+    protected DbUsecaseHandler _dbUsecaseHandler = null;
+    // Wiki accessor
+    protected SyncUsecaseHandler _syncUsecaseHandler = null;
+    // ongoing status
+    public String _currentPageName = "";
+    public Boolean _initDone = false;
+    protected ArrayList<String> _logs = new ArrayList<>();
+    // UI access
+    protected WebView _webView = null;
+
+
+    // initialisation
+
+    public static WikiCacheUiOrchestrator instance(Context ictx, DbUsecaseHandler iDbUsecaseHandler, SyncUsecaseHandler iSyncUsecaseHandler){
+        if(_instance == null){
+            _instance = new WikiCacheUiOrchestrator(ictx);
+        }
+        // always keep current context up to date
+        _instance.context = ictx;
+        _instance._dbUsecaseHandler = iDbUsecaseHandler;
+        _instance._dbUsecaseHandler.setWikiManagerCallback(_instance);
+        _instance._syncUsecaseHandler = iSyncUsecaseHandler;
+        _instance._syncUsecaseHandler.setWikiManagerCallback(_instance);
+        if(!_instance._initDone) _instance.initFromDb();
+        return _instance;
+    }
+
+    public static WikiCacheUiOrchestrator instance(Context ictx){
+        if(_instance == null){
+            _instance = new WikiCacheUiOrchestrator(ictx);
+            Log.d(TAG, "instantiated without Async Handler, we will use default ones!");
+        }
+        // always keep current context up to date
+        _instance.context = ictx;
+        if(_instance._dbUsecaseHandler == null) {
+            _instance._dbUsecaseHandler = new DbUsecaseHandler();
+            _instance._dbUsecaseHandler.setWikiManagerCallback(_instance);
+        }
+        if(_instance._syncUsecaseHandler == null) {
+            _instance._syncUsecaseHandler = new SyncUsecaseHandler();
+            _instance._syncUsecaseHandler.setWikiManagerCallback(_instance);
+        }
+        if(!_instance._initDone) _instance.initFromDb();
+        return _instance;
+    }
+    public static WikiCacheUiOrchestrator instance(){
+        if(_instance == null){
+            Log.e(TAG, "instantiated without context, this might fail !!!");
+        }
+        return _instance;
+    }
+
+    private WikiCacheUiOrchestrator(Context ictx) {
+        context = ictx;
+        _wikiPageList = new WikiPageList();
+        _db = Room.databaseBuilder(ictx.getApplicationContext(),
+                AppDatabase.class, "localcache").build();
+    }
+
+    void initFromDb(){
+        _logs.add("Init applicative memory from local db");
+        _dbUsecaseHandler.callPageReadAllUsecase(_db);
+    }
+
+    void updatePageListFromServer(){
+        _logs.add("Retrieve the list of pages from server");
+        _syncUsecaseHandler.callPageListRetrieveUsecase("", context);
+    }
+
+    public void retrievePageHTMLforDisplay(String pagename, WebView webview){
+        this._webView = webview;
+        _currentPageName = pagename;
+        String unencodedHtml = "<html><body>Please wait ...</body></html>";
+        if(_wikiPageList._pages.containsKey(pagename) && _wikiPageList._pages.get(pagename)._html.compareTo("")!=0){
+            _logs.add("using page "+pagename+" from local db" );
+            Log.d(TAG, "Page is there, no need to download it !");
+            unencodedHtml = _wikiPageList._pages.get(pagename)._html;
+            Log.d(TAG, "html content:"+_wikiPageList._pages.get(pagename)._html);
+            this.loadPage(unencodedHtml);
+        }
+        else {
+            _logs.add("page "+pagename+" not in local db, get it from server" );
+            Log.d(TAG, "Page not found here, need to download it !");
+            unencodedHtml = "<html><body>Please wait ...</body></html>";
+
+            //meantime, try to retrieve it
+            _syncUsecaseHandler.callPageHtmlDownloadUsecase(pagename, context, true);
+
+            this.loadPage(unencodedHtml);
+        }
+    }
+
+    public void updatePageInCache(String pagename, String html) {
+        html = html.replaceAll("href=\"/", "href=\"http://dokuwiki/");
+        // save the page in db for caching
+        _dbUsecaseHandler.callPageUpdateHtmlUsecase(_db, pagename, html);
+        WikiPage newpage;
+        if(_wikiPageList._pages.containsKey(pagename)){
+            newpage = _wikiPageList._pages.get(pagename);
+        }
+        else{
+            newpage = new WikiPage();
+        }
+        newpage._html = html;
+        _wikiPageList._pages.put(pagename, newpage);
+        _logs.add("page "+pagename+" stored in local db" );
+    }
+
+    public String retrievePageEdit(String pagename, Boolean directDisplay){
+        if(directDisplay) _currentPageName = pagename;
+        String edit_text = "...";
+        if(_wikiPageList._pages.containsKey(pagename) && _wikiPageList._pages.get(pagename)._text.compareTo("")!=0){
+            _logs.add("using text page "+pagename+" from local db" );
+            Log.d(TAG, "Page is there, no need to download it !");
+            edit_text = _wikiPageList._pages.get(pagename)._text;
+            Log.d(TAG, "edit_text content:"+edit_text);
+        }
+        else {
+            _logs.add("text page "+pagename+" not in local db, get it from server" );
+            Log.d(TAG, "Page not found here, need to download it !");
+            edit_text = "...";
+            //meantime, try to retrieve it
+            _syncUsecaseHandler.callPageTextDownloadUsecase(pagename, context, directDisplay);
+        }
+        return edit_text;
+    }
+
+    public void savePageTextInCache(String pagename, String edit_text) {
+        // save the page in db for caching
+        _dbUsecaseHandler.callPageUpdateTextUsecase(_db, pagename, edit_text);
+
+        WikiPage newpage;
+        if(_wikiPageList._pages.containsKey(pagename)){
+            newpage = _wikiPageList._pages.get(pagename);
+        }
+        else{
+            newpage = new WikiPage();
+        }
+        newpage._text = edit_text;
+        _wikiPageList._pages.put(pagename, newpage);
+        _logs.add("page "+pagename+" stored in local db" );
+
+    }
+
+    public void savePageTextInCache(ArrayList<String> results, String pagename, Boolean directDisplay) {
+        if(directDisplay) _currentPageName = pagename;
+        String edit_text = "";
+        if(results.size()==1){
+            _logs.add("page "+pagename+" retrieved from server" );
+            edit_text = results.get(0);
+            savePageTextInCache(pagename, edit_text);
+        }
+        else
+        {
+            edit_text = "Error ...<";
+            _logs.add("error when downloading page "+pagename+" from server");
+        }
+        if(directDisplay){
+            EditText myEditText = (EditText) ((EditActivity)context).findViewById(R.id.edit_text);
+            myEditText.setText(edit_text);
+        }
+    }
+
+    public void updateTextPage(String pagename, String newtext) {
+        // 1. upload the new text to wiki
+        _logs.add("text page "+pagename+" updated, uploading it to server");
+        Log.d(TAG, "text page "+pagename+" updated, uploading it to server");
+        _syncUsecaseHandler.callPageTextUploadUsecase(pagename, newtext, context);
+
+        // 2. save also in local DB
+        savePageTextInCache(pagename, newtext);
+    }
+
+    public void uploadedPageText(ArrayList<String> results, String pagename) {
+        // try to display the new html version in _webview
+        _logs.add("page "+pagename+" should be updated, get it from server");
+        Log.d(TAG, "page "+pagename+" should be updated, get it from server");
+        // try to retrieve it, in case of failure, consider to flag it for future retrieve + try a best effort display
+        _syncUsecaseHandler.callPageHtmlDownloadUsecase(pagename, context, true);
+    }
+
+    public String getPageListHtml() {
+        _logs.add("Show the list of pages from local db");
+        String unencodedHtml = "<html><body><ul>";
+        for (String a : _wikiPageList._pageversions.keySet()) {
+            unencodedHtml += "\n<li><a href=\"http://dokuwiki/doku.php?id="+a+"\">" + a + "</a></li>";
+        }
+        unencodedHtml += "\n</ul></body></html>";
+        Log.d("getPageListHtml", unencodedHtml);
+        return unencodedHtml;
+    }
+
+    public String getLogsHtml() {
+        String unencodedHtml = "<html><body><ul>";
+        for (String a : _logs) {
+            unencodedHtml += "\n<li>" + a + "</li>";
+        }
+        unencodedHtml += "\n</ul></body></html>";
+        Log.d("getLogsHtml", unencodedHtml);
+        return unencodedHtml;
+    }
+
+    // store in local cache the list of pages received from server
+    public void updateCacheWithPageListReceived(ArrayList<String> results) {
+        _logs.add("Received info for "+results.size()+" pages from server");
+        for (int i = 0; i < results.size(); i++) {
+            Log.d(TAG, "check: "+results.get(i));
+            String pageinfo = results.get(i).replace("{","").replace("}","").replace(", ",",");
+            String[] parts = pageinfo.split(",");
+            String aPageName = "";
+            String aRevision = "";
+            for (String a : parts) {
+                if(a.startsWith("id=")){
+                    aPageName = a.substring(3);
+                }
+                else if(a.startsWith(" id=")){
+                    aPageName = a.substring(4);
+                }
+                else if(a.startsWith("rev=")){
+                    aRevision = a.substring(4);
+                }
+                else if(a.startsWith(" rev=")){
+                    aRevision = a.substring(5);
+                }
+                else if(a.startsWith("{rev=")){
+                    aRevision = a.substring(5);
+                }
+            }
+            _wikiPageList._pageversions.put(aPageName, aRevision);
+            Log.d("updatePageList", "add "+aPageName+" for rev "+aRevision);
+            _wikiPageList._pagelist.add(results.get(i));
+            Page page = new Page();
+            page.pagename = aPageName;
+            page.html = "";
+            page.text = "";
+            page.rev = aRevision;
+            _dbUsecaseHandler.callPageAddIfMissingUsecase(_db, page);
+
+            if(!_wikiPageList._pages.containsKey(aPageName))
+            {
+                WikiPage aPageItem = new WikiPage(page);
+                _wikiPageList._pages.put(aPageName, aPageItem);
+            }
+            else if(_wikiPageList._pages.get(aPageName)._latest_version != aRevision)
+            {
+                WikiPage aPageItem = _wikiPageList._pages.remove(aPageName);
+                aPageItem._latest_version = aRevision;
+                _wikiPageList._pages.put(aPageName, aPageItem);
+            }
+
+
+        }
+        identifyPagesToUpdate();
+    }
+
+    public void identifyPagesToUpdate(){
+        ArrayList<String> pagestoupdate = new ArrayList<>();
+        for(String pagename : _wikiPageList._pages.keySet()){
+            WikiPage pageitem = _wikiPageList._pages.get(pagename);
+            if(pageitem._latest_version.compareTo(pageitem._version)!=0){
+                Log.d(TAG, "I should update "+pagename+" from server "+pageitem._version+" -> "+pageitem._latest_version);
+                pagestoupdate.add(pagename);
+            }
+        }
+        SharedPreferences settings = PreferenceManager.getDefaultSharedPreferences(this.context);
+        String typesync = settings.getString("list_type_sync", "a");
+        if(typesync.compareTo("b")==0) {
+            _syncUsecaseHandler.callMultiPageHtmlDownloadUsecase(context, pagestoupdate.toArray(new String[pagestoupdate.size()]));
+
+        }
+        Log.d(TAG, "This is all I should update from server");
+    }
+
+    public void postInit() {
+        _initDone = true;
+        SharedPreferences settings = PreferenceManager.getDefaultSharedPreferences(context);
+        String startpage = settings.getString("startpage", "start");
+        retrievePageHTMLforDisplay(startpage, _webView);
+    }
+
+    public void loadPage(String iPageData) {
+        if(_webView == null) {
+            // try to guess ourselves where is the webview
+            _webView = (WebView) ((MainActivity)context).findViewById(R.id.webview);
+        }
+        if(_webView != null) {
+            String html = iPageData.replaceAll("href=\"/", "href=\"http://dokuwiki/");
+            String encodedHtml = Base64.encodeToString(html.getBytes(), Base64.NO_PADDING);
+            _webView.loadData(encodedHtml, "text/html", "base64");
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+Error code: 429 - {"message": "You are on tier Limited, which offers 0.6 queries and 45000 tokens per minute for this model. Please upgrade to higher tier for higher rate limit at https://api.together.ai/settings/billing.", "type_": "model_rate_limit"}

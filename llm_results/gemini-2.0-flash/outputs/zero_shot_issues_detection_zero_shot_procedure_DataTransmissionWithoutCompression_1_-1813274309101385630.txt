@@ -1,0 +1,155 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    /*
+ *   Graph89 - Emulator for Android
+ *  
+ *	 Copyright (C) 2012-2013  Dritan Hashorva
+ *
+ *   This program is free software: you can redistribute it and/or modify
+ *   it under the terms of the GNU General Public License as published by
+ *   the Free Software Foundation, either version 3 of the License, or
+ *   (at your option) any later version.
+ *
+ *   This program is distributed in the hope that it will be useful,
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *   GNU General Public License for more details.
+
+ *   You should have received a copy of the GNU General Public License
+ *   along with this program.  If not, see <http://www.gnu.org/licenses/>
+ */
+
+package com.graph89.controls;
+
+import java.io.File;
+import java.io.FileOutputStream;
+
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Bitmap;
+import android.media.MediaScannerConnection;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.Bisha.TI89EmuDonation.R;
+import com.graph89.common.Util;
+import com.graph89.emulationcore.EmulatorActivity;
+
+public class ScreenshotTaker
+{
+	private Context		mContext			= null;
+	private String		mScreenshotFolder	= null;
+
+	public ScreenshotTaker(Context context, String screenshotFolder)
+	{
+		mContext = context;
+		mScreenshotFolder = screenshotFolder;
+	}
+
+	public void ShowDialog()
+	{
+		final EmulatorActivity activity = (EmulatorActivity) mContext;
+
+		if (!Util.IsStorageAvailable(activity))
+		{
+			return;
+		}
+
+		final View view = LayoutInflater.from(mContext).inflate(R.layout.take_screenshot, (ViewGroup) activity.findViewById(R.id.take_screenshot_layout));
+		final TextView constantpath = (TextView) view.findViewById(R.id.take_screenshot_readonly_path);
+		final EditText filenameEdit = (EditText) view.findViewById(R.id.take_screenshot_path);
+
+		constantpath.setText(mScreenshotFolder);
+
+		String dateNow = Util.getTimestamp();
+		filenameEdit.setText(dateNow + ".png");
+		filenameEdit.setSelection(dateNow.length());
+
+		final AlertDialog d = new AlertDialog.Builder(mContext).setView(view).setTitle("Take Screenshot").setPositiveButton(android.R.string.ok, new Dialog.OnClickListener()
+		{
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+			}
+		}).setNegativeButton(android.R.string.cancel, new Dialog.OnClickListener()
+		{
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+				activity.HideKeyboard();
+			}
+		}).create();
+
+		d.setOnShowListener(new DialogInterface.OnShowListener()
+		{
+			@Override
+			public void onShow(DialogInterface dialog)
+			{
+				Button b = d.getButton(AlertDialog.BUTTON_POSITIVE);
+				b.setOnClickListener(new View.OnClickListener()
+				{
+					@Override
+					public void onClick(View view)
+					{
+						String filename = filenameEdit.getText().toString().trim();
+						filename = filename.replace("/", "");
+
+						if (filename.length() > 0)
+						{
+							if (!filename.endsWith(".png")) filename += ".png";
+
+							filename = mScreenshotFolder + filename;
+
+							final File f = new File(filename);
+							f.getParentFile().mkdirs();
+
+							Bitmap image = EmulatorActivity.CurrentSkin.Screen.getScreenShot();
+							if (image != null)
+							{
+								try
+								{
+									FileOutputStream out = new FileOutputStream(filename);
+									image.compress(Bitmap.CompressFormat.PNG, 90, out);
+									out.close();
+
+									MediaScannerConnection.scanFile(mContext, new String[] { f.getAbsolutePath() }, null, null);
+									Util.ShowAlert((EmulatorActivity) mContext, "Screenshot", "Successfully saved emulated screen to " + filename);
+								}
+								catch (Exception e)
+								{
+									Util.ShowAlert((EmulatorActivity) mContext, "Error taking screenshot", e);
+								}
+							}
+
+							activity.HideKeyboard();
+							d.dismiss();
+						}
+					}
+				});
+			}
+		});
+		d.setCanceledOnTouchOutside(false);
+		activity.ShowKeyboard();
+		d.show();
+	}
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **`EmulatorActivity.CurrentSkin.Screen.getScreenShot()` might be slow**: Taking a screenshot of the screen is likely to be a relatively expensive operation. Doing this on the UI thread can cause UI freezes and ANR (Application Not Responding) errors. This should be done on a background thread.
+
+2. **File I/O on the UI thread**: Writing the `Bitmap` to a file using `FileOutputStream` is a blocking I/O operation. Performing this on the UI thread will definitely cause UI freezes.  This *must* be done on a background thread.
+
+3. **`MediaScannerConnection.scanFile()` on UI Thread:** While generally faster than the file I/O, scanning the file with MediaScanner can still block the UI thread and should ideally be done on a background thread, especially for larger files.
+
+4. **String concatenation in a loop (minor)**: Although only occurs once in this code, it's generally good to avoid using "+" to build strings in loops if there's a lot of concatenation, as `StringBuilder` is usually more efficient. The code contains `if (!filename.endsWith(".png")) filename += ".png";` which is a simple concatenation. While it is fine here, this kind of concatenation can cause performance issue in other scenarios such as inside a loop.
+
+5. **Potential memory issues**:  The `Bitmap image` object created by `EmulatorActivity.CurrentSkin.Screen.getScreenShot()` could be large depending on the screen size, especially if the emulator is running on a high-resolution device. Holding this bitmap in memory for too long can lead to out-of-memory errors, especially in conjunction with doing other operations on the UI thread.
+
+6. **`Util.ShowAlert()` on the UI Thread:** While likely small, alerts also should run on the UI thread and therefore if called rapidly could cause issues.

@@ -1,0 +1,207 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+Example 2:
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.sanad.gemini_2_dot_5_pro_preview.todonotes;
+
+import android.content.Context;
+import android.os.Environment;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public class FileUtils {
+
+    private static final String TAG = "FileUtils";
+    private static final String NOTES_DIR_NAME = "MyNotes"; // Subdirectory name
+
+    // Get the dedicated notes directory within external files dir
+    public static File getNotesDirectory(Context context) {
+        File externalFilesDir = context.getExternalFilesDir(null); // App-specific external storage
+        if (externalFilesDir == null) {
+            Log.e(TAG, "External storage not available or writable.");
+            // Fallback to internal storage? Depends on requirements.
+            // For simplicity, we'll assume external is available here.
+            // You might want to return context.getFilesDir() as a fallback.
+            return new File(context.getFilesDir(), NOTES_DIR_NAME); // Internal fallback example
+        }
+        File notesDir = new File(externalFilesDir, NOTES_DIR_NAME);
+        if (!notesDir.exists()) {
+            if (!notesDir.mkdirs()) {
+                Log.e(TAG, "Failed to create notes directory: " + notesDir.getAbsolutePath());
+            } else {
+                Log.d(TAG, "Created notes directory: " + notesDir.getAbsolutePath());
+            }
+        }
+        return notesDir;
+    }
+
+    public static String saveNoteToFile(Context context, String noteId, String content) {
+        File notesDir = getNotesDirectory(context);
+        // Use noteId as filename, ensure it's file-system safe if needed
+        File noteFile = new File(notesDir, noteId + ".md"); // Save as Markdown
+
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(noteFile);
+            fos.write(content.getBytes());
+            Log.i(TAG, "Note saved successfully to: " + noteFile.getAbsolutePath());
+            return noteFile.getAbsolutePath(); // Return the path where it was saved
+        } catch (IOException e) {
+            Log.e(TAG, "Error saving note to file: " + noteFile.getAbsolutePath(), e);
+            return null; // Indicate failure
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (IOException e) {
+                    // Ignore
+                }
+            }
+        }
+    }
+
+    public static String loadNoteContent(String filePath) {
+        File noteFile = new File(filePath);
+        if (!noteFile.exists()) {
+            Log.w(TAG, "Note file not found: " + filePath);
+            return null;
+        }
+
+        FileInputStream fis = null;
+        BufferedReader reader = null;
+        StringBuilder stringBuilder = new StringBuilder();
+
+        try {
+            fis = new FileInputStream(noteFile);
+            reader = new BufferedReader(new InputStreamReader(fis));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                stringBuilder.append(line).append('\n');
+            }
+            // Remove the last newline if the file wasn't empty
+            if (stringBuilder.length() > 0) {
+                stringBuilder.setLength(stringBuilder.length() - 1);
+            }
+            return stringBuilder.toString();
+        } catch (IOException e) {
+            Log.e(TAG, "Error loading note content from: " + filePath, e);
+            return null;
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (IOException e) { /* Ignore */ }
+            }
+            if (fis != null) {
+                try { fis.close(); } catch (IOException e) { /* Ignore */ }
+            }
+        }
+    }
+
+    public static List<Note> loadNotesFromDirectory(Context context) {
+        File notesDir = getNotesDirectory(context);
+        List<Note> notes = new ArrayList<>();
+        File[] files = notesDir.listFiles((dir, name) -> name.toLowerCase().endsWith(".md")); // Load only .md files
+
+        if (files != null) {
+            for (File file : files) {
+                try {
+                    String id = file.getName().replace(".md", ""); // Extract ID from filename
+                    String content = loadNoteContent(file.getAbsolutePath()); // Load full content
+                    if (content == null) continue; // Skip if loading failed
+
+                    // Extract title (e.g., first line) - Crude example
+                    String title = content.isEmpty() ? "Untitled" : content.split("\n", 2)[0];
+                    if (title.length() > 50) title = title.substring(0, 50) + "..."; // Truncate long titles
+
+                    Note note = new Note(
+                            id,
+                            title,
+                            content, // Store full content for editing
+                            file.getAbsolutePath(),
+                            file.lastModified(),
+                            null
+                    );
+                    notes.add(note);
+                } catch (Exception e) {
+                    Log.e(TAG, "Error processing note file: " + file.getName(), e);
+                }
+            }
+            // Sort notes by last modified date, newest first
+            Collections.sort(notes, (n1, n2) -> Long.compare(n2.getLastModified(), n1.getLastModified()));
+        } else {
+            Log.w(TAG, "listFiles returned null for directory: " + notesDir.getAbsolutePath());
+        }
+        return notes;
+    }
+
+    public static boolean deleteNoteFile(String filePath) {
+        File noteFile = new File(filePath);
+        if (noteFile.exists()) {
+            if (noteFile.delete()) {
+                Log.i(TAG, "Deleted note file: " + filePath);
+                return true;
+            } else {
+                Log.e(TAG, "Failed to delete note file: " + filePath);
+                return false;
+            }
+        } else {
+            Log.w(TAG, "Attempted to delete non-existent file: " + filePath);
+            return false; // File didn't exist anyway
+        }
+    }
+}
+Okay, so I'm trying to figure out if the provided Java code has the performance issue called "AvoidInstantiatingObjectsInLoops." From what I understand, this issue is about creating objects inside loops when it's unnecessary, which can cause performance problems because it's better to reuse existing instances if possible.  Looking at the code, I see several methods. The first one is `getNotesDirectory`, which seems to handle file directories. Then there's `saveNoteToFile`, `loadNoteContent`, `loadNotesFromDirectory`, and `deleteNoteFile`.   I'll start by examining each method for loops. The `loadNotesFromDirectory` method catches my eye because it has a loop that iterates over files in a directory. Inside this loop, for each file, it calls `loadNoteContent(file.getAbsolutePath())`.   Wait, `loadNoteContent` creates several objects each time it's called. It initializes `FileInputStream`, `BufferedReader`, and `StringBuilder`. Also, inside the loop, it constructs a new `Note` object for each file.   But the main issue is whether any of these objects are being unnecessarily created inside the loop when they could be reused. For example, in the `loadNoteContent` method, each call creates new instances of `FileInputStream`, `BufferedReader`, etc. However, since each file is processed separately, it's necessary to create these each time to avoid conflicts.   Looking at the `loadNotesFromDirectory` method again, the loop is processing each file, and for each, it's creating a `Note` object. That seems unavoidable because each note is a separate entity.   I don't see any instances where the same object is being created repeatedly in a loop when it could be created once outside. For example, in the `saveNoteToFile` method, `FileOutputStream` is created inside the method, which is appropriate because each call is for a different file.   So, after reviewing the code, I don't see any loops where objects are being instantiated unnecessarily. Each object inside the loops seems to be necessary for processing each iteration. Therefore, the performance issue "AvoidInstantiatingObjectsInLoops" doesn't exist in this code.   The code provided does not exhibit the "AvoidInstantiatingObjectsInLoops" performance issue. Each object created within the loops is necessary for processing individual files or notes, and there are no instances where objects are unnecessarily recreated when they could be reused.   Answer: Does not exist.

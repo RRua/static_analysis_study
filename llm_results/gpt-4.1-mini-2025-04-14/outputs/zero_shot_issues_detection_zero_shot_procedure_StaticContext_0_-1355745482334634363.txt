@@ -1,0 +1,258 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    /*
+ * Copyright (C) 2011 asksven
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+ 
+package com.asksven.android.common.nameutils;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.PackageManager.NameNotFoundException;
+import android.graphics.drawable.Drawable;
+
+/**
+ * @author sven
+ *
+ */
+public class UidNameResolver 
+{
+	
+	protected String[] m_packages;
+	protected String[] m_packageNames;
+    private static Context m_context;
+    private static UidNameResolver m_instance;
+    
+	private UidNameResolver(Context ctx)
+	{
+		m_context = ctx;
+	}
+	
+	public static UidNameResolver getInstance(Context ctx)
+	{
+		if (m_instance == null)
+		{
+			m_instance = new UidNameResolver(ctx);
+		}
+		
+		return m_instance;
+	}
+	
+	public Drawable getIcon(String packageName)
+	{
+		Drawable icon = null;
+		// retrieve and store the icon for that package
+		String myPackage = packageName;
+		if (!myPackage.equals(""))
+		{
+			PackageManager manager = m_context.getPackageManager();
+			try
+			{
+				icon = manager.getApplicationIcon(myPackage);
+			}
+			catch (Exception e)
+			{
+				// nop: no icon found
+				icon = null;
+			}
+		}				
+		return icon;
+	}
+
+	public String getLabel(String packageName)
+	{
+		String ret = packageName;
+		PackageManager pm = m_context.getPackageManager();
+        try
+        {
+            ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+            CharSequence label = ai.loadLabel(pm);
+            if (label != null)
+            {
+                ret = label.toString();
+            }
+        }
+        catch (NameNotFoundException e)
+        {
+            ret = packageName;
+        }
+        
+        return ret;
+    }
+	
+	// Side effects: sets mName and mUniqueName
+	// Sets mNamePackage, mName and mUniqueName
+    public synchronized UidInfo getNameForUid(int uid)
+    {
+    	String uidName = "";
+    	String uidNamePackage = "";
+    	boolean uidUniqueName = false;
+    	
+    	UidInfo myInfo = new UidInfo();
+    	myInfo.setUid(uid);
+    	myInfo.setName(uidName);
+    	myInfo.setNamePackage(uidNamePackage);
+    	myInfo.setUniqueName(uidUniqueName);
+
+        
+        PackageManager pm = m_context.getPackageManager();
+        m_packages = pm.getPackagesForUid(uid);
+        
+        if (m_packages == null)
+        {
+            uidName = Integer.toString(uid);
+
+        	myInfo.setName(uidName);
+            return myInfo;
+        }
+        
+        m_packageNames = new String[m_packages.length];
+        System.arraycopy(m_packages, 0, m_packageNames, 0, m_packages.length);
+        
+        // Convert package names to user-facing labels where possible
+        for (int i = 0; i < m_packageNames.length; i++)
+        {
+            m_packageNames[i] = getLabel(m_packageNames[i]);
+        }
+
+        if (m_packageNames.length == 1)
+        {
+            uidNamePackage = m_packages[0];
+            uidName = m_packageNames[0];
+            uidUniqueName = true;
+        }
+        else
+        {
+            uidName = "UID"; // Default name
+            // Look for an official name for this UID.
+            for (String name : m_packages)
+            {
+                try
+                {
+                    PackageInfo pi = pm.getPackageInfo(name, 0);
+                    if (pi.sharedUserLabel != 0)
+                    {
+                        CharSequence nm = pm.getText(name,
+                                pi.sharedUserLabel, pi.applicationInfo);
+                        if (nm != null)
+                        {
+                            uidName = nm.toString();
+                            break;
+                        }
+                    }
+                }
+                catch (PackageManager.NameNotFoundException e)
+                {
+                }
+            }
+        }
+    	myInfo.setName(uidName);
+    	myInfo.setNamePackage(uidNamePackage);
+    	myInfo.setUniqueName(uidUniqueName);
+
+    	return myInfo;
+    }
+    
+    /**
+     * Returns the name for UIDs < 2000
+     * @param uid
+     * @return
+     */
+    String getName(int uid)
+    {
+    	String ret = "";
+    	switch (uid)
+    	{
+    		case 0:
+    			ret = "root";
+    			break;
+    		case 1000:
+    			ret = "system";
+    			break;
+    		case 1001:
+    			ret = "radio";
+    			break;
+    		case 1002:
+    			ret = "bluetooth";
+    			break;
+    		case 1003:
+    			ret = "graphics";
+    			break;
+    		case 1004:
+    			ret = "input";
+    			break;
+    		case 1005:
+    			ret = "audio";
+    			break;
+    		case 1006:
+    			ret = "camera";
+    			break;
+    		case 1007:
+    			ret = "log";
+    			break;
+    		case 1008:
+    			ret = "compass";
+    			break;
+    		case 1009:
+    			ret = "mount";
+    			break;
+    		case 1010:
+    			ret = "wifi";
+    			break;
+    		case 1011:
+    			ret = "adb";
+    			break;
+    		case 1013:
+    			ret = "media";
+    			break;
+    		case 1014:
+    			ret = "dhcp";
+    			break;
+    			
+    	}
+    	return ret;
+    }
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Static Context Reference Memory Leak**  
+   The static field `m_context` holds a reference to a `Context` object passed in the constructor or `getInstance`. Holding a static reference to a `Context` (especially an `Activity` context) can lead to memory leaks because it prevents the context from being garbage collected.
+
+2. **Singleton Pattern Using Context**  
+   The `UidNameResolver` singleton instance `m_instance` relies on a `Context` that is stored statically. This means the context used in the first call to `getInstance()` is retained for the lifetime of the app, which may cause problems if different components use this class with different contexts, or if the context is an Activity context.
+
+3. **Repeated PackageManager Calls Without Caching**  
+   In `getNameForUid`, each call invokes `pm.getPackagesForUid(uid)` and also calls `getLabel` on each package name, which in turn calls `pm.getApplicationInfo` for each package name. This can be expensive if done repeatedly for the same UIDs without any caching mechanism in place.
+
+4. **Mutable Static Fields for Instance State**  
+   The fields `m_packages` and `m_packageNames` are instance variables but are modified on each call to `getNameForUid`. Because the method is synchronized but the fields are shared, repeated calls might overwrite these arrays and cause unexpected behavior or threading issues if expanded.
+
+5. **No Exception Handling on `getPackagesForUid`**  
+   While not strictly a performance issue, `pm.getPackagesForUid(uid)` could potentially return null if UID is invalid; the method checks for null but does not handle or log invalid input cases which can cause silent failures.
+
+6. **Potential Inefficiency in UID Name Resolution**  
+   In `getNameForUid`, calling `pm.getPackageInfo` for each package in `m_packages` to check for shared user labels inside a loop can be inefficient, especially if a UID has many associated packages. Consider caching the results or optimizing lookups.
+
+7. **No Clear Separation of Concerns**  
+   The class handles package label retrieval, icon retrieval, and UID name resolution all in one class without caching or async handling, which could lead to performance hits if called on the main thread frequently.
+
+Summary:  
+- Static Context reference likely leads to memory leaks.  
+- Singleton tied to Context may cause lifecycle and memory issues.  
+- No caching of expensive PackageManager calls, repeated lookups cause performance hits.

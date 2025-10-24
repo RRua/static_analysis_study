@@ -1,0 +1,343 @@
+
+    Given the following performance issue:
+    The collection of bitmaps is a resource intensive process and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Stores bitmaps in a simple list, potentially leading to OutOfMemoryError
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+Expected fix:
+
+
+// Efficient: Uses LruCache to manage bitmap memory
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+Example 2:
+// Inefficient: Stores bitmaps in a simple list, potentially leading to OutOfMemoryError
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+Expected fix:
+
+
+// Efficient: Uses LruCache to manage bitmap memory
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package ch.bfh.anuto.game.objects;
+
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+
+import ch.bfh.anuto.game.GameEngine;
+import ch.bfh.anuto.game.TickTimer;
+import ch.bfh.anuto.util.math.Vector2;
+
+public class Sprite extends DrawObject {
+
+    /*
+    ------ Static ------
+     */
+
+    private static HashMap<Integer, Sprite> sSpriteCache = new HashMap<>();
+
+    public static Sprite fromResources(Resources res, int id) {
+        return fromResources(res, id, 1);
+    }
+
+    public static Sprite fromResources(Resources res, int id, int count) {
+        if (sSpriteCache.containsKey(id)) {
+            Sprite ret = new Sprite(sSpriteCache.get(id));
+
+            if (ret.count() != count) {
+                throw new IllegalArgumentException("This Sprite is already initialized with another count value!");
+            }
+
+            return ret;
+        }
+
+        Bitmap[] bmps;
+
+        if (count > 1) {
+            Bitmap sheet = BitmapFactory.decodeResource(res, id);
+            bmps = new Bitmap[count];
+            int spriteWidth = sheet.getWidth() / count;
+            int spriteHeight = sheet.getHeight();
+
+            for (int i = 0; i < count; i++) {
+                bmps[i] = Bitmap.createBitmap(sheet, spriteWidth * i, 0, spriteWidth, spriteHeight);
+            }
+        }
+        else {
+            bmps = new Bitmap[1];
+            bmps[0] = BitmapFactory.decodeResource(res, id);
+        }
+
+        Sprite sprite = new Sprite(bmps);
+        sSpriteCache.put(id, sprite);
+
+        return fromResources(res, id, count);
+    }
+
+    /*
+    ------ Listener Interface ------
+     */
+
+    public interface Listener {
+        void onDraw(Sprite sprite, Canvas canvas);
+    }
+
+    /*
+    ------ Animator Class ------
+     */
+
+    public static class Animator {
+        private int mPosition;
+        private int[] mSequence;
+        private long mLastTick = -1;
+        private boolean mReset;
+
+        private final TickTimer mTimer = new TickTimer();
+        private final GameEngine mGame;
+
+        public Animator() {
+            mGame = GameEngine.getInstance();
+        }
+
+        public void setSequence(int[] sequence) {
+            mSequence = sequence;
+            reset();
+        }
+
+        public void setFrequency(float frequency) {
+            mTimer.setFrequency(frequency * mSequence.length);
+        }
+
+        public void setInterval(float interval) {
+            mTimer.setInterval(interval / mSequence.length);
+        }
+
+        public void reset() {
+            mTimer.reset();
+            mPosition = 0;
+            mReset = true;
+        }
+
+        public int getIndex() {
+            return mSequence[mPosition];
+        }
+
+        public int getPosition() {
+            return mPosition;
+        }
+
+        public int count() {
+            return mSequence.length;
+        }
+
+        public boolean tick() {
+            long tick = mGame.getTickCount();
+            if (tick == mLastTick) {
+                return mReset;
+            }
+            mLastTick = tick;
+
+            mReset = false;
+
+            if (mTimer.tick()) {
+                mPosition++;
+
+                if (mPosition >= mSequence.length) {
+                    mPosition = 0;
+                    mReset = true;
+                }
+            }
+
+            return mReset;
+        }
+    }
+
+    /*
+    ------ Members ------
+     */
+
+    private int mIndex;
+    private int mLayer;
+
+    private Animator mAnimator;
+    private Listener mListener;
+
+    private final List<Bitmap> mBitmaps;
+    private final Matrix mMatrix = new Matrix();
+
+    /*
+    ------ Constructors ------
+     */
+
+    private Sprite(Bitmap... bitmaps) {
+        mBitmaps = new ArrayList<>(Arrays.asList(bitmaps));
+    }
+
+    private Sprite(Sprite src) {
+        mBitmaps = src.mBitmaps;
+    }
+
+    /*
+    ------ Methods ------
+     */
+
+    @Override
+    public int getLayer() {
+        return mLayer;
+    }
+
+    public void setLayer(int layer) {
+        mLayer = layer;
+    }
+
+
+    public int getIndex() {
+        return mIndex;
+    }
+
+    public void setIndex(int index) {
+        mIndex = index;
+    }
+
+    public int count() {
+        return mBitmaps.size();
+    }
+
+
+    public Matrix getMatrix() {
+        return mMatrix;
+    }
+
+    public void setMatrix(Matrix src) {
+        mMatrix.set(src);
+    }
+
+    public void setMatrix(Float width, Float height, Vector2 center, Float rotate) {
+        float aspect = (float)mBitmaps.get(0).getWidth() / mBitmaps.get(0).getHeight();
+
+        if (width == null && height == null) {
+            height = 1f;
+        }
+
+        if (width == null) {
+            width = height * aspect;
+        }
+
+        if (height == null) {
+            height = width / aspect;
+        }
+
+        if (center == null) {
+            center = new Vector2(width / 2, height / 2);
+        }
+
+        float scaleX = width / mBitmaps.get(0).getWidth();
+        float scaleY = height / mBitmaps.get(0).getHeight();
+
+        mMatrix.reset();
+
+        mMatrix.postScale(1f, -1f);
+        mMatrix.postTranslate(0f, mBitmaps.get(0).getHeight());
+
+        mMatrix.postScale(scaleX, scaleY);
+        mMatrix.postTranslate(-center.x, -center.y);
+
+        if (rotate != null) {
+            mMatrix.postRotate(rotate);
+        }
+    }
+
+
+    public Listener getListener() {
+        return mListener;
+    }
+
+    public void setListener(Listener listener) {
+        mListener = listener;
+    }
+
+
+    public Animator getAnimator() {
+        return mAnimator;
+    }
+
+    public void setAnimator(Animator animator) {
+        mAnimator = animator;
+    }
+
+    public int[] sequenceForward() {
+        int ret[] = new int[count()];
+
+        for (int i = 0; i < ret.length; i++) {
+            ret[i] = i;
+        }
+
+        return ret;
+    }
+
+    public int[] sequenceForwardBackward() {
+        int ret[] = new int[count() * 2 - 2];
+
+        for (int i = 0; i < ret.length; i++) {
+            if (i < count()) {
+                ret[i] = i;
+            } else {
+                ret[i] = count() * 2 - 2 - i;
+            }
+        }
+
+        return ret;
+    }
+
+    public int[] sequenceBackward() {
+        int ret[] = new int[count()];
+
+        for (int i = 0; i < ret.length; i++) {
+            ret[i] = count() - 1 - i;
+        }
+
+        return ret;
+    }
+
+    public boolean animate() {
+        boolean ret = mAnimator.tick();
+        mIndex = mAnimator.getIndex();
+        return ret;
+    }
+
+    @Override
+    public void draw(Canvas canvas) {
+        canvas.save();
+
+        if (mListener != null) {
+            mListener.onDraw(this, canvas);
+        }
+
+        canvas.drawBitmap(mBitmaps.get(mIndex), mMatrix, null);
+        canvas.restore();
+    }
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to storing bitmaps in a way that could cause memory problems. From the examples provided, the issue is when bitmaps are stored in a simple list, like an ArrayList, which can lead to OutOfMemoryError because it's not efficiently managing memory. The fix suggested is to use LruCache instead to manage bitmap memory more effectively.  Looking at the code, I see that the Sprite class has a private final List<Bitmap> mBitmaps. This list is initialized in the constructor, either by taking an array of bitmaps or copying from another Sprite. The fromResources method also uses a static HashMap called sSpriteCache to store Sprites, which in turn contain these lists of bitmaps.  So, the problem here is that every time fromResources is called, it creates a new Sprite and adds it to the cache. If this happens a lot, especially with large bitmaps, the memory usage could get out of hand because the list just keeps all the bitmaps in memory without any mechanism to release them when needed.  In the examples, the fix was to use LruCache, which automatically handles evicting the least recently used items when memory is low. The current code doesn't have any such mechanism. The sSpriteCache is a regular HashMap, so it doesn't manage memory efficiently. It just keeps all the Sprites and their bitmaps indefinitely, which could definitely lead to memory issues, especially on devices with limited resources.  I should also consider how often these bitmaps are accessed and whether they are being recycled properly. The code doesn't seem to have any calls to bitmap.recycle(), which means that even if the Sprites are removed from the cache, the bitmaps might still linger in memory.  Another point is that the mBitmaps list is final, so once it's created, it can't be changed. This means that if the list grows large, it's stuck in memory. There's no way to clear it or manage it efficiently.  So, putting it all together, the code does store bitmaps in a simple list without any memory management, which aligns with the performance issue described. Therefore, the issue exists in this code.   The code provided does indeed have a performance issue related to inefficient bitmap storage. The use of a simple List to store bitmaps without proper memory management can lead to memory leaks and OutOfMemoryErrors. The solution is to replace the List with an LruCache to manage bitmap memory effectively.  **Answer:** Exists

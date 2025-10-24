@@ -1,0 +1,313 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*******************************************************************************
+ * Copyright 2011 Alexandros Schillings
+ * <p/>
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ * <p/>
+ * http://www.apache.org/licenses/LICENSE-2.0
+ * <p/>
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ ******************************************************************************/
+package aws.apps.usbDeviceEnumerator.fragments;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
+import android.hardware.usb.UsbManager;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.TableLayout;
+import android.widget.TableRow;
+import android.widget.TextView;
+
+import aws.apps.usbDeviceEnumerator.R;
+import aws.apps.usbDeviceEnumerator.data.DbAccessCompany;
+import aws.apps.usbDeviceEnumerator.data.DbAccessUsb;
+import aws.apps.usbDeviceEnumerator.data.ZipAccessCompany;
+import aws.apps.usbDeviceEnumerator.usb.UsbConstants;
+import aws.apps.usbDeviceEnumerator.util.UsefulBits;
+
+public class UsbDeviceInfoAndroidFragment extends AbstractUsbDeviceInfoFragment {
+    public final static int TYPE_ANDROID_INFO = 0;
+    public final static int TYPE_LINUX_INFO = 1;
+    public final static String DEFAULT_STRING = "???";
+    private final static String BUNDLE_USB_KEY = "BUNDLE_USBKEY";
+    private final String TAG = this.getClass().getName();
+    private String usbKey = DEFAULT_STRING;
+    private TableLayout tblUsbInfoHeader;
+    private TableLayout tblUsbInfoTop;
+    private TableLayout tblUsbInfoBottom;
+    private TextView tvVID;
+    private TextView tvPID;
+    private TextView tvVendorDb;
+    private TextView tvProductDb;
+    private TextView tvDevicePath;
+    private TextView tvDeviceClass;
+    private ImageButton btnLogo;
+    private UsbManager usbMan;
+    private DbAccessUsb dbUsb;
+    private DbAccessCompany dbComp;
+    private ZipAccessCompany zipComp;
+
+    private Context context;
+
+    public UsbDeviceInfoAndroidFragment() {
+
+    }
+
+    public UsbDeviceInfoAndroidFragment(String usbKey) {
+        this.usbKey = usbKey;
+    }
+
+    private void addDataRow(LayoutInflater inflater, TableLayout tlb, String cell1Text, String cell2Text) {
+        TableRow row = (TableRow) inflater.inflate(R.layout.usb_table_row_data, null);
+        TextView tv1 = (TextView) row.findViewById(R.id.usb_tablerow_cell1);
+        TextView tv2 = (TextView) row.findViewById(R.id.usb_tablerow_cell2);
+        tv1.setText(cell1Text);
+        tv2.setText(cell2Text);
+        tlb.addView(row);
+    }
+
+    @Override
+    public int getType() {
+        return TYPE_ANDROID_INFO;
+    }
+
+    private void loadLogo(String logo) {
+        Drawable d = context.getResources().getDrawable(R.drawable.no_image);
+        Bitmap b = zipComp.getLogo(logo);
+
+        if (b != null) {
+            d = new BitmapDrawable(b);
+        } else {
+            Log.w(TAG, "^ Bitmap is null");
+        }
+
+        btnLogo.setImageDrawable(d);
+    }
+
+    /**
+     * If we are being created with saved state, restore our state
+     */
+    @Override
+    public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        if (null != saved) {
+            usbKey = saved.getString(BUNDLE_USB_KEY);
+        }
+    }
+
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle saved) {
+        View v = new LinearLayout(getActivity().getApplicationContext());
+        context = getActivity().getApplicationContext();
+        usbMan = (UsbManager) context.getSystemService(Context.USB_SERVICE);
+
+
+        if (usbMan == null || usbMan.getDeviceList().get(usbKey) == null) {
+            return v;
+        } else {
+            v = inflater.inflate(R.layout.usb_info_android, container, false);
+        }
+
+        tblUsbInfoHeader = (TableLayout) v.findViewById(R.id.tblUsbInfo_title);
+        tblUsbInfoTop = (TableLayout) v.findViewById(R.id.tblUsbInfo_top);
+        tblUsbInfoBottom = (TableLayout) v.findViewById(R.id.tblUsbInfo_bottom);
+        tvVID = ((TextView) v.findViewById(R.id.tvVID));
+        tvPID = ((TextView) v.findViewById(R.id.tvPID));
+        tvProductDb = ((TextView) v.findViewById(R.id.tvProductDb));
+        tvVendorDb = ((TextView) v.findViewById(R.id.tvVendorDb));
+        tvDevicePath = ((TextView) v.findViewById(R.id.tvDevicePath));
+        tvDeviceClass = ((TextView) v.findViewById(R.id.tvDeviceClass));
+        btnLogo = (ImageButton) v.findViewById(R.id.btnLogo);
+        btnLogo.setImageDrawable(context.getResources().getDrawable(R.drawable.no_image));
+        dbUsb = new DbAccessUsb(context);
+        dbComp = new DbAccessCompany(context);
+        zipComp = new ZipAccessCompany(context);
+
+        populateAndroidTable(inflater);
+
+        return v;
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle toSave) {
+        toSave.putString(BUNDLE_USB_KEY, usbKey);
+    }
+
+    private String padLeft(String string, String padding, int size) {
+        String pad = "";
+        while ((pad + string).length() < size) {
+            pad += padding + pad;
+        }
+        return pad + string;
+    }
+
+    private void populateAndroidTable(LayoutInflater inflater) {
+        UsbDevice device = usbMan.getDeviceList().get(usbKey);
+        tvDevicePath.setText(usbKey);
+
+        if (device != null) {
+            tvVID.setText(padLeft(Integer.toHexString(device.getVendorId()), "0", 4));
+            tvPID.setText(padLeft(Integer.toHexString(device.getDeviceId()), "0", 4));
+            tvDeviceClass.setText(UsbConstants.resolveUsbClass(device.getDeviceClass()));
+            if (dbUsb.doDBChecks()) {
+                String vid = tvVID.getText().toString();
+                String pid = tvPID.getText().toString();
+                String vendor_name = dbUsb.getVendor(vid);
+
+                tvVendorDb.setText(vendor_name);
+                tvProductDb.setText(dbUsb.getProduct(vid, pid));
+
+
+                if (dbComp.doDBChecks()) {
+                    String logo = dbComp.getLogo(vendor_name);
+                    loadLogo(logo);
+                }
+            }
+
+            UsbInterface iface;
+            for (int i = 0; i < device.getInterfaceCount(); i++) {
+                iface = device.getInterface(i);
+                if (iface != null) {
+
+                    addDataRow(inflater, tblUsbInfoBottom, getActivity().getString(R.string.interface_) + i, "");
+                    addDataRow(inflater, tblUsbInfoBottom, getActivity().getString(R.string.class_), UsbConstants.resolveUsbClass((iface.getInterfaceClass())));
+
+                    String endpointText = getActivity().getString(R.string.none);
+                    if (iface.getEndpointCount() > 0) {
+                        UsbEndpoint endpoint;
+                        for (int j = 0; j < iface.getEndpointCount(); j++) {
+                            endpoint = iface.getEndpoint(j);
+                            endpointText = "#" + j + "\n";
+                            endpointText += getActivity().getString(R.string.address_) + endpoint.getAddress() + " (" + padLeft(Integer.toBinaryString(endpoint.getAddress()), "0", 8) + ")\n";
+                            endpointText += getActivity().getString(R.string.number_) + endpoint.getEndpointNumber() + "\n";
+                            endpointText += getActivity().getString(R.string.direction_) + UsbConstants.resolveUsbEndpointDirection(endpoint.getDirection()) + "\n";
+                            endpointText += getActivity().getString(R.string.type_) + UsbConstants.resolveUsbEndpointType(endpoint.getType()) + "\n";
+                            endpointText += getActivity().getString(R.string.poll_interval_) + endpoint.getInterval() + "\n";
+                            endpointText += getActivity().getString(R.string.max_packet_size_) + endpoint.getMaxPacketSize() + "\n";
+                            endpointText += getActivity().getString(R.string.attributes_) + padLeft(Integer.toBinaryString(endpoint.getAttributes()), "0", 8);
+                            addDataRow(inflater, tblUsbInfoBottom, "\t" + getActivity().getString(R.string.endpoint_), endpointText);
+                        }
+                    } else {
+                        addDataRow(inflater, tblUsbInfoBottom, "\tEndpoints:", "none");
+                    }
+                }
+            }
+        }
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder();
+        UsefulBits uB = new UsefulBits(getActivity());
+        sb.append(uB.tableToString(tblUsbInfoHeader));
+        sb.append(uB.tableToString(tblUsbInfoTop));
+        sb.append("\n");
+        sb.append(uB.tableToString(tblUsbInfoBottom));
+        return sb.toString();
+    }
+}
+
+
+    Identify any of these issues:
+    DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: he use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext 
+StaticFieldLeak 
+AvoidInstantiatingObjectsInLoops 
+InefficientStringBuffering 
+InsufficientStringBufferDeclaration 
+StringInstantiation 
+UseStringBufferForStringAppends 
+StaticBitmap 
+CollectionOfBitmaps 
+EarlyResourceBinding 
+LifecycleContainment 
+NestedWeight 
+StaticView 
+AvoidArrayLoops 
+AvoidCalendarDateCreation 
+AvoidFileStream 
+BigIntegerInstantiation 
+ConsecutiveAppendsShouldReuse 
+ConsecutiveLiteralAppends 
+InefficientEmptyStringCheck 
+OptimizableToArrayCall 
+RedundantFieldInitializer 
+StringToString 
+TooFewBranchesForSwitch 
+UseArrayListInsteadOfVector 
+UseArraysAsList 
+UseIndexOfChar 
+UseIOStreamsWithApacheCommonsFileItem 
+UseStringBufferLength

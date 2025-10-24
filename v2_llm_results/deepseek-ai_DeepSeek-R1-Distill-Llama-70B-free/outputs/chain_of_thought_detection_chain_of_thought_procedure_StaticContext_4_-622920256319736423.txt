@@ -1,0 +1,295 @@
+
+    Given the following performance issue:
+    In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code is inefficient because it can cause a memory leak by holding a static reference to the activity context.
+public static Context sContext = MainActivity.this; // Leaks!
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a WeakReference to avoid memory leaks by allowing the garbage collector to collect the activity context when it's no longer needed.
+public static WeakReference<Context> activity;
+
+
+Example 2:
+// Inefficient: This code is inefficient because it can cause a memory leak by holding a static reference to the activity context.
+public static Context sContext = fragment.this;
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a WeakReference to avoid memory leaks by allowing the garbage collector to collect the activity context when it's no longer needed.
+public static WeakReference<Context> fragment;
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.asdoi.gymwen;
+
+import android.app.Application;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.net.Uri;
+import android.os.AsyncTask;
+import android.preference.PreferenceManager;
+import android.widget.ImageView;
+
+import androidx.annotation.DrawableRes;
+import androidx.appcompat.content.res.AppCompatResources;
+import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.content.ContextCompat;
+
+import com.asdoi.gymwen.VertretungsplanInternal.VertretungsPlan;
+import com.asdoi.gymwen.main.ChoiceActivity;
+import com.asdoi.gymwen.main.SignInActivity;
+import com.github.javiersantos.appupdater.AppUpdater;
+import com.github.javiersantos.appupdater.enums.Display;
+import com.github.javiersantos.appupdater.enums.UpdateFrom;
+
+import org.apache.commons.codec.binary.Base64;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+
+import java.io.IOException;
+import java.io.InputStream;
+
+import saschpe.android.customtabs.CustomTabsHelper;
+import saschpe.android.customtabs.WebViewFallback;
+
+public class DummyApplication extends Application {
+    private static Context mContext;
+
+    public static void tabIntent(String url) {
+        Context context = getContext();
+        try {
+            CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
+                    .addDefaultShareMenuItem()
+                    .setToolbarColor(ContextCompat.getColor(context, R.color.colorPrimary))
+                    .setShowTitle(true)
+                    .setCloseButtonIcon(BitmapFactory.decodeResource(context.getResources(), R.drawable.ic_arrow_back_white_24dp))
+                    .build();
+
+            customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // This is optional but recommended
+            CustomTabsHelper.addKeepAliveExtra(context, customTabsIntent.intent);
+
+            // This is where the magic happens...
+            CustomTabsHelper.openCustomTab(context, customTabsIntent,
+                    Uri.parse(url),
+                    new WebViewFallback());
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        mContext = this;
+    }
+
+    public static boolean isNetworkAvailable() {
+        ConnectivityManager connectivityManager
+                = (ConnectivityManager) getContext().getSystemService(CONNECTIVITY_SERVICE);
+        NetworkInfo activeNetworkInfo = connectivityManager.getActiveNetworkInfo();
+        return activeNetworkInfo != null && activeNetworkInfo.isConnected();
+    }
+
+    public static Context getContext() {
+        return mContext;
+    }
+
+    public static boolean initSettings(boolean isWidget) {
+        Context context = getContext();
+        SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(context);
+        boolean signedIn = sharedPref.getBoolean("signed", false);
+
+        if (signedIn) {
+            boolean oberstufe = sharedPref.getBoolean("oberstufe", true);
+            String courses = sharedPref.getString("courses", "");
+            if (courses.trim().isEmpty()) {
+                Intent i = new Intent(context, ChoiceActivity.class);
+                context.startActivity(i);
+                return signedIn;
+            }
+            VertretungsPlan.setup(oberstufe, courses.split("#"), courses);
+
+//            System.out.println("settings: " + oberstufe + courses);
+
+            String username = sharedPref.getString("username", "");
+            String password = sharedPref.getString("password", "");
+
+            VertretungsPlan.signin(username, password);
+            if (!isWidget) {
+                proofeNotification();
+                updateMyWidgets();
+            }
+        } else {
+            Intent i = new Intent(context, SignInActivity.class);
+            i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(i);
+        }
+        return signedIn;
+    }
+
+    public static void proofeNotification() {
+        Context context = getContext();
+        Intent intent = new Intent(context, NotificationService.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+//        try {
+        context.stopService(intent);
+        context.startService(intent);
+//        } catch (Exception e) {
+//            e.printStackTrace();
+//        }
+    }
+
+    public static void updateMyWidgets() {
+        Context context = getContext();
+        AppWidgetManager man = AppWidgetManager.getInstance(context);
+        int[] ids = man.getAppWidgetIds(new ComponentName(context, VertretungsplanWidget.class));
+        Intent updateIntent = new Intent();
+        updateIntent.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+        updateIntent.putExtra(VertretungsplanWidget.WIDGET_ID_KEY, ids);
+        context.sendBroadcast(updateIntent);
+    }
+
+    public static Runnable downloadRunnable(final boolean isWidget) {
+        return new Runnable() {
+            @Override
+            public void run() {
+                downloadDocs(isWidget);
+            }
+        };
+    }
+
+    public static void downloadDocs(boolean isWidget) {
+
+        //DownloadDocs
+        if (!VertretungsPlan.areDocsDownloaded() && DummyApplication.isNetworkAvailable()) {
+            if (!DummyApplication.initSettings(true)) {
+                return;
+            }
+            String[] strURL = new String[]{VertretungsPlan.todayURL, VertretungsPlan.tomorrowURL};
+            Document[] doc = new Document[strURL.length];
+            for (int i = 0; i < 2; i++) {
+
+                String authString = VertretungsPlan.strUserId + ":" + VertretungsPlan.strPasword;
+
+                String lastAuthString = VertretungsPlan.lastAuthString;
+                //Check if already tried logging in with this authentication and if it failed before, return null
+                if (lastAuthString.length() > 1 && lastAuthString.substring(0, lastAuthString.length() - 1).equals(authString) && lastAuthString.charAt(lastAuthString.length() - 1) == 'f') {
+                    System.out.println("failed before with same authString");
+                    //return doc;
+                }
+
+                String encodedString =
+                        new String(Base64.encodeBase64(authString.getBytes()));
+
+                try {
+                    doc[i] = Jsoup.connect(strURL[i])
+                            .header("Authorization", "Basic " + encodedString)
+                            .get();
+
+                    VertretungsPlan.lastAuthString = authString + "t";
+
+
+                } catch (IOException e) {
+                    e.printStackTrace();
+                    VertretungsPlan.lastAuthString = authString + "f";
+                    return;
+                }
+            }
+            VertretungsPlan.setDocs(doc[0], doc[1]);
+            if (!isWidget) {
+                proofeNotification();
+                updateMyWidgets();
+            }
+        }
+    }
+
+    public static class downloadDocsTask extends AsyncTask<Boolean, Void, Void> {
+        @Override
+        protected Void doInBackground(Boolean... params) {
+            if (params == null || params.length < 1) {
+                params = new Boolean[]{true};
+            }
+            downloadDocs(params[0]);
+            return null;
+        }
+    }
+
+    public static class downloadImageTask extends AsyncTask<String, Void, Bitmap> {
+        ImageView bmImage;
+
+        public downloadImageTask(ImageView bmImage) {
+            this.bmImage = bmImage;
+        }
+
+        protected Bitmap doInBackground(String... urls) {
+            String urldisplay = urls[0];
+            if (!urldisplay.trim().isEmpty()) {
+                Bitmap mIcon11 = null;
+                try {
+                    InputStream in = new java.net.URL(urldisplay).openStream();
+                    mIcon11 = BitmapFactory.decodeStream(in);
+                } catch (Exception e) {
+//                Log.e("Error", e.getMessage());
+                    e.printStackTrace();
+                }
+                return mIcon11;
+            }
+            return null;
+        }
+
+        protected void onPostExecute(Bitmap result) {
+            bmImage.setImageBitmap(result);
+        }
+    }
+
+    public static Bitmap vectorToBitmap(@DrawableRes int resVector) {
+        Context context = getContext();
+        Drawable drawable = AppCompatResources.getDrawable(context, resVector);
+        Bitmap b = Bitmap.createBitmap(drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight(),
+                Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        drawable.setBounds(0, 0, c.getWidth(), c.getHeight());
+        drawable.draw(c);
+        return b;
+    }
+
+    public static void checkUpdates() {
+        String url = "https://gitlab.com/asdoi/gymwenreleases/raw/master/UpdaterFile.json";
+        AppUpdater appUpdater = new AppUpdater(getContext())
+                .setDisplay(Display.NOTIFICATION)
+//                .setDisplay(Display.DIALOG)
+//                .setDisplay(Display.SNACKBAR)
+                .setUpdateFrom(UpdateFrom.JSON)
+                .setUpdateJSON(url)
+                .setTitleOnUpdateAvailable(R.string.update_available_title)
+                .setContentOnUpdateAvailable(R.string.update_available_content)
+                .setTitleOnUpdateNotAvailable(R.string.update_not_available_title)
+                .setContentOnUpdateNotAvailable(R.string.update_not_available_content)
+                .setButtonUpdate(R.string.update_now)
+                .setButtonDismiss(R.string.update_later)
+                .setButtonDoNotShowAgain(null)
+                .setIcon(R.drawable.ic_system_update_black_24dp);
+        appUpdater.start();
+    }
+}
+
+Okay, so I'm trying to figure out if the provided Android code has a memory leak because of a static Context reference. From what I remember, in Android, holding onto a static reference to a Context, like an Activity or Fragment, can cause memory leaks. That's because static variables are tied to the class and can survive beyond the lifecycle of the Activity or Fragment, preventing the garbage collector from freeing up that memory.  Looking at the code, I see that the DummyApplication class extends Application and has a private static Context variable called mContext. In the onCreate method, it assigns this to mContext. Then, there are several static methods like getContext(), isNetworkAvailable(), initSettings(), etc., that use this static context.  I think the problem here is that mContext is a static reference to the Application context. While the Application context doesn't leak as severely as an Activity context, it's still a static reference that could potentially cause issues, especially if other components hold onto it beyond their lifecycle.  Wait, but the Application context is a singleton and exists for the entire app lifecycle, so maybe it's not as bad. However, using a static reference to it might not be necessary and could lead to unintended issues if other parts of the app rely on it in a way that's not properly managed.  In the examples provided earlier, the fix was to replace the static Context with a WeakReference. But in this case, since it's the Application context, maybe it's not as critical. Still, using a WeakReference might be a better practice to avoid any potential leaks, even if the risk is lower.  So, considering all this, the code does have a static Context reference, which could be a performance issue related to memory leaks, even if it's the Application context. Therefore, the answer should be that the issue exists.   The code contains a static Context reference, which can lead to memory leaks. Although it's the Application context, which is less prone to leaks than an Activity context, it's still advisable to use a WeakReference for better memory management.  Exists

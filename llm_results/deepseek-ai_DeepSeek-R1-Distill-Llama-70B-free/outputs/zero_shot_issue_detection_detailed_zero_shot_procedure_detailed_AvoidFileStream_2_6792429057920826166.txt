@@ -1,0 +1,190 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.sanad.gemini_2_dot_5_pro_preview.todonotes;
+
+import android.content.Context;
+import android.os.Environment;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+public class FileUtils {
+
+    private static final String TAG = "FileUtils";
+    private static final String NOTES_DIR_NAME = "MyNotes"; // Subdirectory name
+
+    // Get the dedicated notes directory within external files dir
+    public static File getNotesDirectory(Context context) {
+        File externalFilesDir = context.getExternalFilesDir(null); // App-specific external storage
+        if (externalFilesDir == null) {
+            Log.e(TAG, "External storage not available or writable.");
+            // Fallback to internal storage? Depends on requirements.
+            // For simplicity, we'll assume external is available here.
+            // You might want to return context.getFilesDir() as a fallback.
+            return new File(context.getFilesDir(), NOTES_DIR_NAME); // Internal fallback example
+        }
+        File notesDir = new File(externalFilesDir, NOTES_DIR_NAME);
+        if (!notesDir.exists()) {
+            if (!notesDir.mkdirs()) {
+                Log.e(TAG, "Failed to create notes directory: " + notesDir.getAbsolutePath());
+            } else {
+                Log.d(TAG, "Created notes directory: " + notesDir.getAbsolutePath());
+            }
+        }
+        return notesDir;
+    }
+
+    public static String saveNoteToFile(Context context, String noteId, String content) {
+        File notesDir = getNotesDirectory(context);
+        // Use noteId as filename, ensure it's file-system safe if needed
+        File noteFile = new File(notesDir, noteId + ".md"); // Save as Markdown
+
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(noteFile);
+            fos.write(content.getBytes());
+            Log.i(TAG, "Note saved successfully to: " + noteFile.getAbsolutePath());
+            return noteFile.getAbsolutePath(); // Return the path where it was saved
+        } catch (IOException e) {
+            Log.e(TAG, "Error saving note to file: " + noteFile.getAbsolutePath(), e);
+            return null; // Indicate failure
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (IOException e) {
+                    // Ignore
+                }
+            }
+        }
+    }
+
+    public static String loadNoteContent(String filePath) {
+        File noteFile = new File(filePath);
+        if (!noteFile.exists()) {
+            Log.w(TAG, "Note file not found: " + filePath);
+            return null;
+        }
+
+        FileInputStream fis = null;
+        BufferedReader reader = null;
+        StringBuilder stringBuilder = new StringBuilder();
+
+        try {
+            fis = new FileInputStream(noteFile);
+            reader = new BufferedReader(new InputStreamReader(fis));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                stringBuilder.append(line).append('\n');
+            }
+            // Remove the last newline if the file wasn't empty
+            if (stringBuilder.length() > 0) {
+                stringBuilder.setLength(stringBuilder.length() - 1);
+            }
+            return stringBuilder.toString();
+        } catch (IOException e) {
+            Log.e(TAG, "Error loading note content from: " + filePath, e);
+            return null;
+        } finally {
+            if (reader != null) {
+                try { reader.close(); } catch (IOException e) { /* Ignore */ }
+            }
+            if (fis != null) {
+                try { fis.close(); } catch (IOException e) { /* Ignore */ }
+            }
+        }
+    }
+
+    public static List<Note> loadNotesFromDirectory(Context context) {
+        File notesDir = getNotesDirectory(context);
+        List<Note> notes = new ArrayList<>();
+        File[] files = notesDir.listFiles((dir, name) -> name.toLowerCase().endsWith(".md")); // Load only .md files
+
+        if (files != null) {
+            for (File file : files) {
+                try {
+                    String id = file.getName().replace(".md", ""); // Extract ID from filename
+                    String content = loadNoteContent(file.getAbsolutePath()); // Load full content
+                    if (content == null) continue; // Skip if loading failed
+
+                    // Extract title (e.g., first line) - Crude example
+                    String title = content.isEmpty() ? "Untitled" : content.split("\n", 2)[0];
+                    if (title.length() > 50) title = title.substring(0, 50) + "..."; // Truncate long titles
+
+                    Note note = new Note(
+                            id,
+                            title,
+                            content, // Store full content for editing
+                            file.getAbsolutePath(),
+                            file.lastModified(),
+                            null
+                    );
+                    notes.add(note);
+                } catch (Exception e) {
+                    Log.e(TAG, "Error processing note file: " + file.getName(), e);
+                }
+            }
+            // Sort notes by last modified date, newest first
+            Collections.sort(notes, (n1, n2) -> Long.compare(n2.getLastModified(), n1.getLastModified()));
+        } else {
+            Log.w(TAG, "listFiles returned null for directory: " + notesDir.getAbsolutePath());
+        }
+        return notes;
+    }
+
+    public static boolean deleteNoteFile(String filePath) {
+        File noteFile = new File(filePath);
+        if (noteFile.exists()) {
+            if (noteFile.delete()) {
+                Log.i(TAG, "Deleted note file: " + filePath);
+                return true;
+            } else {
+                Log.e(TAG, "Failed to delete note file: " + filePath);
+                return false;
+            }
+        } else {
+            Log.w(TAG, "Attempted to delete non-existent file: " + filePath);
+            return false; // File didn't exist anyway
+        }
+    }
+}
+
+    Identify any of these issues:
+    AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+BigIntegerInstantiation: 
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+ingToString**: No unnecessary `toString()` calls on strings.  15. **TooFewBranchesForSwitch**: No switches with too few branches.  16. **UseArrayListInsteadOfVector**: The code uses `ArrayList`, which is correct.  17. **UseArraysAsList**: Not applicable here.  After this analysis, the main issues seem to be related to the use of `FileInputStream`/`FileOutputStream` and the way strings are being appended in `loadNoteContent`.   The identified performance issues in the provided code are:  1. **AvoidFileStream**: The use of `FileInputStream` and `FileOutputStream` can cause garbage collection pauses due to their finalizers. It's recommended to switch to `Files.newInputStream` and `Files.newOutputStream`.  2. **ConsecutiveAppendsShouldReuse**: The method `loadNoteContent` appends strings in a non-optimal way. Chaining appends or using a more efficient method would improve performance.  3. **InefficientStringBuffering**: The same method uses inefficient string buffering techniques, which could be optimized

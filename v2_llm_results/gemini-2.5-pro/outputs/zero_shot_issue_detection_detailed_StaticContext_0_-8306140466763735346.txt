@@ -1,0 +1,414 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (c) 2014. FarrelltonSolar
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *       http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package ca.farrelltonsolar.classic;
+
+import android.content.Context;
+import android.content.Intent;
+import android.support.v4.content.LocalBroadcastManager;
+import android.widget.ArrayAdapter;
+
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class ChargeControllers {
+
+    final transient Object lock = new Object();
+    private static Context context;
+    private String APIKey = "";
+    private List<ChargeController> modbusDevices = new ArrayList<>();
+    private List<ChargeController> mqttDevices = new ArrayList<>();
+    private boolean useFahrenheit = false;
+    private boolean autoDetectClassic = true;
+    private boolean showPopupMessages = true;
+    private boolean uploadToPVOutput = false;
+    private boolean bidirectionalUnitsInWatts;
+    private boolean systemViewEnabled = false;
+    private String mqttBrokerHost = "mqtt.dioty.co";
+    private int mqttPort = 1883;
+    private String mqttUser = "";
+    private String mqttPassword = "";
+    private String mqttRootTopic = "";
+    private CONNECTION_TYPE connectionType = CONNECTION_TYPE.MODBUS;
+    private PVOutputSetting pVOutputSetting = new PVOutputSetting();
+
+    // default ctor for de-serialization
+    public ChargeControllers() {
+    }
+
+    public ChargeControllers(Context context) {
+        this.context = context;
+    }
+
+    private List<ChargeController> Devices() {
+        return (connectionType == CONNECTION_TYPE.MODBUS) ? modbusDevices : mqttDevices;
+    }
+    
+    public ChargeController get(int position) {
+        synchronized (Devices()) {
+            return Devices().get(position);
+        }
+    }
+
+    public ChargeController getCurrentChargeController() {
+        synchronized (Devices()) {
+            for (ChargeController cc : Devices()) {
+                if (cc.isCurrent()) {
+                    return cc;
+                }
+            }
+        }
+        return null; // none selected
+    }
+
+    public int getCurrentControllerIndex() {
+        synchronized (Devices()) {
+            for (int index = 0; index < Devices().size(); index++) {
+                if (Devices().get(index).isCurrent()) {
+                    return index;
+                }
+            }
+        }
+        return -1; // none selected
+    }
+
+    public boolean setCurrent(int position) {
+        if (position >= Devices().size()) {
+            throw new IndexOutOfBoundsException();
+        }
+        synchronized (Devices()) {
+            for (int index = 0; index < Devices().size(); index++) {
+                ChargeController cc = Devices().get(index);
+                if (cc.isCurrent() && index == position) {
+                    return false; // already current
+                } else {
+                    cc.setIsCurrent(false);
+                }
+            }
+            ChargeControllerInfo cc = Devices().get(position);
+            Devices().get(position).setIsCurrent(true);
+        }
+        return true;
+    }
+
+    public void add(ChargeControllerInfo ccInfo) {
+        ChargeController newCC = new ChargeController(ccInfo);
+        synchronized (Devices()) {
+            Devices().add(newCC);
+        }
+        BroadcastUpdateNotification();
+    }
+
+    public void remove(ChargeControllerInfo cc) {
+        synchronized (Devices()) {
+            cc.clearLogCache();
+            Devices().remove(cc);
+        }
+        BroadcastUpdateNotification();
+        BroadcastRemoveNotification(cc.uniqueId());
+    }
+
+    public int count() {
+        synchronized (Devices()) {
+            return Devices().size();
+        }
+    }
+
+    // number of classics configured or the number of devices that provide day log data
+    public int classicCount() {
+        synchronized (Devices()) {
+            int count = 0;
+            for (ChargeController cc : Devices()) {
+                if (cc.deviceType() == DeviceType.Classic) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
+    public void clear() {
+        synchronized (Devices()) {
+            Devices().clear();
+        }
+        BroadcastUpdateNotification();
+    }
+
+    public void load(ArrayAdapter adapter) {
+        synchronized (Devices()) {
+            adapter.addAll(Devices());
+        }
+    }
+
+    public void load(ArrayList<InetSocketAddress> arr, boolean staticOnly) throws UnknownHostException {
+        synchronized (Devices()) {
+            for (ChargeController cc : Devices()) {
+                if (cc.isCurrent()) {
+                    arr.add(cc.getInetSocketAddress());
+                } else if (!staticOnly || cc.isStaticIP()) { // all non current or all static non current
+                    arr.add(cc.getInetSocketAddress());
+                }
+            }
+        }
+    }
+
+    // modbus device
+    public void setReachable(String deviceIpAddress, int port, boolean state) {
+        boolean updated = false;
+        synchronized (Devices()) {
+            for (ChargeController cc : Devices()) {
+                if (deviceIpAddress.compareTo(cc.deviceIpAddress()) == 0 && port == cc.port()) {
+                    updated = cc.setIsReachable(state);
+                    break;
+                }
+            }
+        }
+        if (updated) {
+            BroadcastUpdateNotification();
+        }
+    }
+
+    // MQTT device
+    public void setReachable(String deviceName, boolean state) {
+        boolean updated = false;
+        synchronized (Devices()) {
+            for (ChargeController cc : Devices()) {
+                if (deviceName.compareTo(cc.deviceName()) == 0) {
+                    updated = cc.setIsReachable(state);
+                    break;
+                }
+            }
+        }
+        if (updated) {
+            BroadcastUpdateNotification();
+        }
+    }
+
+    private void BroadcastUpdateNotification() {
+        LocalBroadcastManager broadcaster = LocalBroadcastManager.getInstance(context);
+        Intent pkg = new Intent(Constants.CA_FARRELLTONSOLAR_CLASSIC_UPDATE_CHARGE_CONTROLLERS);
+        broadcaster.sendBroadcast(pkg);
+    }
+
+    private void BroadcastRemoveNotification(String removedCC) {
+        LocalBroadcastManager broadcaster = LocalBroadcastManager.getInstance(context);
+        Intent pkg = new Intent(Constants.CA_FARRELLTONSOLAR_CLASSIC_REMOVE_CHARGE_CONTROLLER);
+        pkg.putExtra("uniqueId", removedCC);
+        broadcaster.sendBroadcast(pkg);
+    }
+
+
+    public synchronized boolean isBidirectionalUnitsInWatts() {
+        return bidirectionalUnitsInWatts;
+    }
+
+    public synchronized void setBidirectionalUnitsInWatts(boolean bidirectionalUnitsInWatts) {
+        this.bidirectionalUnitsInWatts = bidirectionalUnitsInWatts;
+    }
+
+    public synchronized boolean useFahrenheit() {
+        return useFahrenheit;
+    }
+
+    public synchronized void setFahrenheit(boolean useFahrenheit) {
+        this.useFahrenheit = useFahrenheit;
+    }
+
+    public synchronized boolean autoDetectClassic() {
+
+        return autoDetectClassic && connectionType != CONNECTION_TYPE.MQTT;
+    }
+
+    public synchronized void setAutoDetectClassic(boolean autoDetectClassic) {
+        this.autoDetectClassic = autoDetectClassic;
+    }
+
+    public synchronized boolean showPopupMessages() {
+        return showPopupMessages;
+    }
+
+    public synchronized void setShowPopupMessages(boolean showPopupMessages) {
+        this.showPopupMessages = showPopupMessages;
+    }
+
+    public synchronized boolean showSystemView() {
+
+        return systemViewEnabled && count() > 1;
+    }
+
+    public synchronized boolean systemViewEnabled() {
+        return systemViewEnabled;
+    }
+
+    public synchronized void setSystemViewEnabled(boolean systemViewEnabled) {
+        this.systemViewEnabled = systemViewEnabled;
+    }
+
+    public synchronized String aPIKey() {
+        return APIKey;
+    }
+
+    public synchronized void setAPIKey(String APIKey) {
+        this.APIKey = APIKey;
+    }
+
+    public synchronized Boolean uploadToPVOutput() {
+        return uploadToPVOutput;
+    }
+
+    public synchronized void setUploadToPVOutput(Boolean uploadToPVOutput) {
+        this.uploadToPVOutput = uploadToPVOutput;
+    }
+
+    public synchronized PVOutputSetting getPVOutputSetting() {
+        if (systemViewEnabled) {
+            return pVOutputSetting;
+        }
+        else {
+            ChargeController controller = getCurrentChargeController();
+            if (controller != null) {
+                PVOutputSetting rSetting = controller.getPVOutputSetting();
+                // Sid could have been set when in systemView
+                if (rSetting.getSID() == null || rSetting.getSID().length() == 0) {
+                    rSetting.setSID(pVOutputSetting.getSID());
+                }
+                return rSetting;
+            }
+            else {
+                return null;
+            }
+        }
+    }
+
+    public void resetPVOutputLogs() {
+        pVOutputSetting.resetPVOutputEntry();
+        synchronized (Devices()) {
+            for (ChargeController cc : Devices()) {
+                cc.getPVOutputSetting().resetPVOutputEntry();
+            }
+        }
+    }
+
+    public void resetCurrentPVOutputLogs() {
+        if (systemViewEnabled) {
+            pVOutputSetting.resetPVOutputEntry();
+        }
+        else {
+            ChargeController controller = getCurrentChargeController();
+            if (controller != null) {
+                controller.getPVOutputSetting().resetPVOutputEntry();
+            }
+        }
+    }
+
+    public synchronized CONNECTION_TYPE getConnectionType() {
+        return connectionType;
+    }
+
+    public synchronized boolean setConnectionType(CONNECTION_TYPE val) {
+        boolean hasChanged = this.connectionType != val;
+        this.connectionType = val;
+        return hasChanged;
+    }
+
+    public synchronized String mqttBrokerHost() {
+        return mqttBrokerHost;
+    }
+
+    public synchronized boolean setMqttBrokerHost(String brokerHost) {
+        boolean rVal = this.mqttBrokerHost != brokerHost;
+        this.mqttBrokerHost = brokerHost;
+        return rVal;
+    }
+
+    public synchronized int mqttPort() {
+        return mqttPort;
+    }
+
+    public synchronized boolean setMqttPort(int mqttPort) {
+        boolean rVal = this.mqttPort != mqttPort;
+        this.mqttPort = mqttPort;
+        return rVal;
+    }
+
+    public synchronized String mqttUser() {
+        return mqttUser;
+    }
+
+    public synchronized boolean setMqttUser(String mqttUser) {
+        boolean rVal = this.mqttUser != mqttUser;
+        this.mqttUser = mqttUser;
+        return rVal;
+    }
+
+    public synchronized String mqttRootTopic() {
+        return mqttRootTopic;
+    }
+
+    public synchronized boolean setMqttRootTopic(String mqttRootTopic) {
+        boolean rVal = this.mqttRootTopic != mqttRootTopic;
+        this.mqttRootTopic = mqttRootTopic;
+        return rVal;
+    }
+
+    public synchronized String mqttPassword() {
+        return mqttPassword;
+    }
+
+    public synchronized boolean setMqttPassword(String mqttPassword) {
+        boolean rVal = this.mqttPassword != mqttPassword;
+        this.mqttPassword = mqttPassword;
+        return rVal;
+    }
+
+}
+
+
+    Identify any of these issues:
+    StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+StaticContext, RedundantFieldInitializer

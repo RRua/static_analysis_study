@@ -1,0 +1,504 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ *  Copyright 2011 Peter Karich 
+ * 
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ * 
+ *       http://www.apache.org/licenses/LICENSE-2.0
+ * 
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+package acr.browser.lightning.reading;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
+import java.net.Proxy;
+import java.net.URL;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.Inflater;
+import java.util.zip.InflaterInputStream;
+
+/**
+ * Class to fetch articles. This class is thread safe.
+ *
+ * @author Peter Karich
+ */
+public class HtmlFetcher {
+
+    static {
+        SHelper.enableCookieMgmt();
+        SHelper.enableUserAgentOverwrite();
+        SHelper.enableAnySSL();
+    }
+
+    public static void main(String[] args) throws Exception {
+        BufferedReader reader = new BufferedReader(new FileReader("urls.txt"));
+        String line;
+        Set<String> existing = new LinkedHashSet<>();
+        while ((line = reader.readLine()) != null) {
+            int index1 = line.indexOf("\"");
+            int index2 = line.indexOf("\"", index1 + 1);
+            String url = line.substring(index1 + 1, index2);
+            String domainStr = SHelper.extractDomain(url, true);
+            String counterStr = "";
+            // TODO more similarities
+            if (existing.contains(domainStr))
+                counterStr = "2";
+            else
+                existing.add(domainStr);
+
+            String html = new HtmlFetcher().fetchAsString(url, 2000);
+            String outFile = domainStr + counterStr + ".html";
+            BufferedWriter writer = new BufferedWriter(new FileWriter(outFile));
+            writer.write(html);
+            writer.close();
+        }
+        reader.close();
+    }
+
+    private String referrer = "http://jetsli.de/crawler";
+    private String userAgent = "Mozilla/5.0 (compatible; Jetslide; +" + referrer + ')';
+    private String cacheControl = "max-age=0";
+    private String language = "en-us";
+    private String accept = "application/xml,application/xhtml+xml,text/html;q=0.9,text/plain;q=0.8,image/png,*/*;q=0.5";
+    private String charset = "UTF-8";
+    private SCache cache;
+    private final AtomicInteger cacheCounter = new AtomicInteger(0);
+    private int maxTextLength = -1;
+    private ArticleTextExtractor extractor = new ArticleTextExtractor();
+    private Set<String> furtherResolveNecessary = new LinkedHashSet<String>() {
+        {
+            add("bit.ly");
+            add("cli.gs");
+            add("deck.ly");
+            add("fb.me");
+            add("feedproxy.google.com");
+            add("flic.kr");
+            add("fur.ly");
+            add("goo.gl");
+            add("is.gd");
+            add("ink.co");
+            add("j.mp");
+            add("lnkd.in");
+            add("on.fb.me");
+            add("ow.ly");
+            add("plurl.us");
+            add("sns.mx");
+            add("snurl.com");
+            add("su.pr");
+            add("t.co");
+            add("tcrn.ch");
+            add("tl.gd");
+            add("tiny.cc");
+            add("tinyurl.com");
+            add("tmi.me");
+            add("tr.im");
+            add("twurl.nl");
+        }
+    };
+
+    public HtmlFetcher() {
+    }
+
+    public void setExtractor(ArticleTextExtractor extractor) {
+        this.extractor = extractor;
+    }
+
+    public ArticleTextExtractor getExtractor() {
+        return extractor;
+    }
+
+    public HtmlFetcher setCache(SCache cache) {
+        this.cache = cache;
+        return this;
+    }
+
+    public SCache getCache() {
+        return cache;
+    }
+
+    public int getCacheCounter() {
+        return cacheCounter.get();
+    }
+
+    public HtmlFetcher clearCacheCounter() {
+        cacheCounter.set(0);
+        return this;
+    }
+
+    public HtmlFetcher setMaxTextLength(int maxTextLength) {
+        this.maxTextLength = maxTextLength;
+        return this;
+    }
+
+    public int getMaxTextLength() {
+        return maxTextLength;
+    }
+
+    public void setAccept(String accept) {
+        this.accept = accept;
+    }
+
+    public void setCharset(String charset) {
+        this.charset = charset;
+    }
+
+    public void setCacheControl(String cacheControl) {
+        this.cacheControl = cacheControl;
+    }
+
+    public String getLanguage() {
+        return language;
+    }
+
+    public void setLanguage(String language) {
+        this.language = language;
+    }
+
+    public String getReferrer() {
+        return referrer;
+    }
+
+    public HtmlFetcher setReferrer(String referrer) {
+        this.referrer = referrer;
+        return this;
+    }
+
+    public String getUserAgent() {
+        return userAgent;
+    }
+
+    public void setUserAgent(String userAgent) {
+        this.userAgent = userAgent;
+    }
+
+    public String getAccept() {
+        return accept;
+    }
+
+    public String getCacheControl() {
+        return cacheControl;
+    }
+
+    public String getCharset() {
+        return charset;
+    }
+
+    public JResult fetchAndExtract(String url, int timeout, boolean resolve) throws Exception {
+        return fetchAndExtract(url, timeout, resolve, 0, false);
+    }
+
+    // main workhorse to call externally
+    @SuppressWarnings("SynchronizationOnLocalVariableOrMethodParameter")
+    public JResult fetchAndExtract(String url, int timeout, boolean resolve,
+                                   int maxContentSize, boolean forceReload) throws Exception {
+        String originalUrl = url;
+        url = SHelper.removeHashbang(url);
+        String gUrl = SHelper.getUrlFromUglyGoogleRedirect(url);
+        if (gUrl != null)
+            url = gUrl;
+        else {
+            gUrl = SHelper.getUrlFromUglyFacebookRedirect(url);
+            if (gUrl != null)
+                url = gUrl;
+        }
+
+        if (resolve) {
+            // check if we can avoid resolving the URL (which hits the website!)
+            JResult res = getFromCache(url, originalUrl);
+            if (res != null)
+                return res;
+
+            String resUrl = getResolvedUrl(url, timeout, 0);
+            if (resUrl.isEmpty()) {
+
+                JResult result = new JResult();
+                if (cache != null)
+                    cache.put(url, result);
+                return result.setUrl(url);
+            }
+
+            // if resolved url is different then use it!
+            if (!resUrl.equals(url)) {
+                // this is necessary e.g. for some homebaken url resolvers which return
+                // the resolved url relative to url!
+                url = SHelper.useDomainOfFirstArg4Second(url, resUrl);
+            }
+        }
+
+        // check if we have the (resolved) URL in cache
+        JResult res = getFromCache(url, originalUrl);
+        if (res != null)
+            return res;
+
+        JResult result = new JResult();
+        // or should we use? <link rel="canonical" href="http://www.N24.de/news/newsitem_6797232.html"/>
+        result.setUrl(url);
+        result.setOriginalUrl(originalUrl);
+
+        // Immediately put the url into the cache as extracting content takes time.
+        if (cache != null) {
+            cache.put(originalUrl, result);
+            cache.put(url, result);
+        }
+
+        // extract content to the extent appropriate for content type
+        String lowerUrl = url.toLowerCase();
+        if (SHelper.isDoc(lowerUrl) || SHelper.isApp(lowerUrl) || SHelper.isPackage(lowerUrl)) {
+            // skip
+        } else if (SHelper.isVideo(lowerUrl) || SHelper.isAudio(lowerUrl)) {
+            result.setVideoUrl(url);
+        } else if (SHelper.isImage(lowerUrl)) {
+            result.setImageUrl(url);
+        } else {
+            try {
+                String urlToDownload = url;
+                if (forceReload) {
+                    urlToDownload = getURLtoBreakCache(url);
+                }
+                extractor.extractContent(result, fetchAsString(urlToDownload, timeout), maxContentSize);
+            } catch (IOException io) {
+                // do nothing
+            }
+            if (result.getFaviconUrl().isEmpty())
+                result.setFaviconUrl(SHelper.getDefaultFavicon(url));
+
+            // some links are relative to root and do not include the domain of the url :(
+            if (!result.getFaviconUrl().isEmpty())
+                result.setFaviconUrl(fixUrl(url, result.getFaviconUrl()));
+
+            if (!result.getImageUrl().isEmpty())
+                result.setImageUrl(fixUrl(url, result.getImageUrl()));
+
+            if (!result.getVideoUrl().isEmpty())
+                result.setVideoUrl(fixUrl(url, result.getVideoUrl()));
+
+            if (!result.getRssUrl().isEmpty())
+                result.setRssUrl(fixUrl(url, result.getRssUrl()));
+        }
+        result.setText(lessText(result.getText()));
+        synchronized (result) {
+            result.notifyAll();
+        }
+        return result;
+    }
+
+    // Ugly hack to break free from any cached versions, a few URLs required this.
+    public static String getURLtoBreakCache(String url) {
+        try {
+            URL aURL = new URL(url);
+            if (aURL.getQuery() != null && aURL.getQuery().isEmpty()) {
+                return url + "?1";
+            } else {
+                return url + "&1";
+            }
+        } catch (MalformedURLException e) {
+            return url;
+        }
+    }
+
+    public String lessText(String text) {
+        if (text == null)
+            return "";
+
+        if (maxTextLength >= 0 && text.length() > maxTextLength)
+            return text.substring(0, maxTextLength);
+
+        return text;
+    }
+
+    private static String fixUrl(String url, String urlOrPath) {
+        return SHelper.useDomainOfFirstArg4Second(url, urlOrPath);
+    }
+
+    public String fetchAsString(String urlAsString, int timeout)
+            throws IOException {
+        return fetchAsString(urlAsString, timeout, true);
+    }
+
+    // main routine to get raw webpage content
+    public String fetchAsString(String urlAsString, int timeout, boolean includeSomeGooseOptions)
+            throws IOException {
+        HttpURLConnection hConn = createUrlConnection(urlAsString, timeout, includeSomeGooseOptions);
+        hConn.setInstanceFollowRedirects(true);
+        String encoding = hConn.getContentEncoding();
+        InputStream is;
+        if ("gzip".equalsIgnoreCase(encoding)) {
+            is = new GZIPInputStream(hConn.getInputStream());
+        } else if ("deflate".equalsIgnoreCase(encoding)) {
+            is = new InflaterInputStream(hConn.getInputStream(), new Inflater(true));
+        } else {
+            is = hConn.getInputStream();
+        }
+
+        String enc = Converter.extractEncoding(hConn.getContentType());
+        return createConverter(urlAsString).streamToString(is, enc);
+    }
+
+    public static Converter createConverter(String url) {
+        return new Converter(url);
+    }
+
+    /**
+     * On some devices we have to hack:
+     * http://developers.sun.com/mobility/reference/techart/design_guidelines/http_redirection.html
+     *
+     * @param timeout Sets a specified timeout value, in milliseconds
+     * @return the resolved url if any. Or null if it couldn't resolve the url
+     * (within the specified time) or the same url if response code is OK
+     */
+    public String getResolvedUrl(String urlAsString, int timeout,
+                                 int num_redirects) {
+        String newUrl = null;
+        int responseCode = -1;
+        try {
+            HttpURLConnection hConn = createUrlConnection(urlAsString, timeout, true);
+            // force no follow
+            hConn.setInstanceFollowRedirects(false);
+            // the program doesn't care what the content actually is !!
+            // http://java.sun.com/developer/JDCTechTips/2003/tt0422.html
+            hConn.setRequestMethod("HEAD");
+            hConn.connect();
+            responseCode = hConn.getResponseCode();
+            hConn.getInputStream().close();
+            if (responseCode == HttpURLConnection.HTTP_OK)
+                return urlAsString;
+
+            newUrl = hConn.getHeaderField("Location");
+            // Note that the max recursion level is 5.
+            if (responseCode / 100 == 3 && newUrl != null && num_redirects < 5) {
+                newUrl = newUrl.replaceAll(" ", "+");
+                // some services use (none-standard) utf8 in their location header
+                if (urlAsString.startsWith("http://bit.ly")
+                        || urlAsString.startsWith("http://is.gd"))
+                    newUrl = encodeUriFromHeader(newUrl);
+
+                // AP: This code is not longer need, instead we always follow
+                // multiple redirects.
+                //
+                // fix problems if shortened twice. as it is often the case after twitters' t.co bullshit
+                //if (furtherResolveNecessary.contains(SHelper.extractDomain(newUrl, true)))
+                //    newUrl = getResolvedUrl(newUrl, timeout);
+
+                // Add support for URLs with multiple levels of redirection,
+                // call getResolvedUrl until there is no more redirects or a
+                // max number of redirects is reached.
+                newUrl = SHelper.useDomainOfFirstArg4Second(urlAsString, newUrl);
+                newUrl = getResolvedUrl(newUrl, timeout, num_redirects + 1);
+                return newUrl;
+            } else
+                return urlAsString;
+
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    /**
+     * Takes a URI that was decoded as ISO-8859-1 and applies percent-encoding
+     * to non-ASCII characters. Workaround for broken origin servers that send
+     * UTF-8 in the Location: header.
+     */
+    static String encodeUriFromHeader(String badLocation) {
+        StringBuilder sb = new StringBuilder(badLocation.length());
+
+        for (char ch : badLocation.toCharArray()) {
+            if (ch < (char) 128) {
+                sb.append(ch);
+            } else {
+                // this is ONLY valid if the uri was decoded using ISO-8859-1
+                sb.append(String.format("%%%02X", (int) ch));
+            }
+        }
+
+        return sb.toString();
+    }
+
+    protected HttpURLConnection createUrlConnection(String urlAsStr, int timeout,
+                                                    boolean includeSomeGooseOptions) throws IOException {
+        URL url = new URL(urlAsStr);
+        //using proxy may increase latency
+        HttpURLConnection hConn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
+        hConn.setRequestProperty("User-Agent", userAgent);
+        hConn.setRequestProperty("Accept", accept);
+
+        if (includeSomeGooseOptions) {
+            hConn.setRequestProperty("Accept-Language", language);
+            hConn.setRequestProperty("content-charset", charset);
+            hConn.addRequestProperty("Referer", referrer);
+            // avoid the cache for testing purposes only?
+            hConn.setRequestProperty("Cache-Control", cacheControl);
+        }
+
+        // suggest respond to be gzipped or deflated (which is just another compression)
+        // http://stackoverflow.com/q/3932117
+        hConn.setRequestProperty("Accept-Encoding", "gzip, deflate");
+        hConn.setConnectTimeout(timeout);
+        hConn.setReadTimeout(timeout);
+        return hConn;
+    }
+
+    private JResult getFromCache(String url, String originalUrl) {
+        if (cache != null) {
+            JResult res = cache.get(url);
+            if (res != null) {
+                // e.g. the cache returned a shortened url as original url now we want to store the
+                // current original url! Also it can be that the cache response to url but the JResult
+                // does not contain it so overwrite it:
+                res.setUrl(url);
+                res.setOriginalUrl(originalUrl);
+                cacheCounter.addAndGet(1);
+                return res;
+            }
+        }
+        return null;
+    }
+}
+
+    Identify any of these issues:
+    UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+RedundantNamespace: In Android XML documents, only specify the namespace on the root/document element. Namespace declarations elsewhere in the document are typically accidental leftovers from copy/pasting XML from other files or documentation.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseStringBufferForStringAppends, UseIndexOfChar, UseStringBufferLength, AddEmptyString, UseValueOf

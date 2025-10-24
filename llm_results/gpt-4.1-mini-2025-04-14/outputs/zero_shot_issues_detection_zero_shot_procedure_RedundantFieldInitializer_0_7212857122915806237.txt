@@ -1,0 +1,161 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package androdns.android.leetdreams.ch.androdns;
+
+import android.util.Log;
+
+import org.xbill.DNS.Message;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+/**
+ * Created by schacher on 27.12.18.
+ */
+
+public class SimpleDoHResolver extends SimpleDoTResolver {
+    public static final int DEFAULT_DOH_PORT=443;
+    protected String url = null;
+
+    /**
+     * Creates a SimpleResolver that will query the specified host
+     * @exception UnknownHostException Failure occurred while finding the host
+     */
+    public
+    SimpleDoHResolver(String url) throws UnknownHostException {
+        if (!url.toLowerCase().startsWith("http")){
+            url="https://"+url;
+        }
+        trustAllCertificates();
+        this.url=url;
+    }
+
+
+
+    protected byte[] sendAndReceive(Message query) throws IOException {
+        byte [] wireformat = query.toWire(Message.MAXLENGTH);
+        byte [] in;
+
+        Log.d("dns", "Trying to perform DNS-over-HTTPS lookup via " + url);
+
+        try {
+            URL url = new URL(this.url);
+            HttpURLConnection urlConnection = (HttpURLConnection) url.openConnection();
+            urlConnection.setConnectTimeout(CONNECT_READ_TIMEOUT);
+            urlConnection.setReadTimeout(CONNECT_READ_TIMEOUT);
+            urlConnection.setRequestProperty("accept", "application/dns-message");
+            urlConnection.setRequestProperty("content-type", "application/dns-message");
+            // disable default user-agent header, we don't want to send private info to the server
+            // apparently it's not possible to remove a header from a urlconnection, but at least we
+            // can set it to the empty string
+            urlConnection.setRequestProperty("User-Agent","");
+
+            urlConnection.setDoOutput(true);
+
+            OutputStream out = new BufferedOutputStream(urlConnection.getOutputStream());
+            out.write(wireformat);
+            out.flush();
+            InputStream inStream = new BufferedInputStream(urlConnection.getInputStream());
+            in = readStream(inStream);
+        } catch (Exception e) {
+            e.printStackTrace();
+           throw new IOException("DoH query failed: "+e.toString());
+        }
+        return in;
+
+    }
+
+
+    private byte[] readStream(InputStream is) {
+        try {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            int i = is.read();
+            while(i != -1) {
+                bo.write(i);
+                i = is.read();
+            }
+            return bo.toByteArray();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    public void trustAllCertificates() {
+        try {
+            TrustManager[] trustAllCerts = new TrustManager[]{
+                    new X509TrustManager() {
+                        public X509Certificate[] getAcceptedIssuers() {
+                            X509Certificate[] myTrustedAnchors = new X509Certificate[0];
+                            return myTrustedAnchors;
+                        }
+
+                        @Override
+                        public void checkClientTrusted(X509Certificate[] certs, String authType) {
+                        }
+
+                        @Override
+                        public void checkServerTrusted(X509Certificate[] certs, String authType) {
+                        }
+                    }
+            };
+
+            SSLContext sc = SSLContext.getInstance("SSL");
+            sc.init(null, trustAllCerts, new SecureRandom());
+            HttpsURLConnection.setDefaultSSLSocketFactory(sc.getSocketFactory());
+            HttpsURLConnection.setDefaultHostnameVerifier(new HostnameVerifier() {
+                @Override
+                public boolean verify(String arg0, SSLSession arg1) {
+                    return true;
+                }
+            });
+        } catch (Exception e) {
+        }
+    }
+
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Inefficient Stream Reading in `readStream` Method**  
+   - Reading one byte at a time using `int i = is.read();` inside a loop leads to many system calls and poor I/O performance.  
+   - Better to read in chunks using a byte buffer, e.g., `byte[] buffer = new byte[4096];` and loop over `is.read(buffer)` to improve throughput.
+
+2. **Unclosed Streams and HTTP Connections**  
+   - `OutputStream` and `InputStream` are not explicitly closed after use, potentially leading to resource leaks.  
+   - Best practice is to use try-with-resources or explicit `close()` in finally blocks for streams and disconnect the `HttpURLConnection`.
+
+3. **Setting Default SSL Context Globally in Constructor (`trustAllCertificates`)**  
+   - Calling `HttpsURLConnection.setDefaultSSLSocketFactory` and `setDefaultHostnameVerifier` sets trust-all behavior globally, which is a security risk and may lead to unexpected performance or behavior issues elsewhere.  
+   - Also, insecure SSL context may cause delays or failures with some servers, indirectly affecting performance.
+
+4. **Creating New URL and Connection on Each Request**  
+   - The code creates a new `URL` and `HttpURLConnection` on each DNS query rather than reusing connections. This approach incurs overhead of connection establishment every time.  
+   - Using connection pooling (HTTP Keep-Alive) or reusing connections can improve performance.
+
+5. **Swallowing Exceptions in `trustAllCertificates` Method**  
+   - Catch block is empty; any errors initializing SSL context are ignored silently, making debugging harder.
+
+6. **No Explicit GZIP or Compression Handling**  
+   - No request for compressed responses (e.g., Accept-Encoding), which could reduce data transfer time if supported by server.
+
+7. **Logging in Production Code**  
+   - Debug log `Log.d("dns", ...)` might cause performance overhead in production unless log level is properly handled.
+
+Summary: Main performance concerns are inefficient stream reading, resource leaks due to unclosed streams/connections, and lack of connection reuse.

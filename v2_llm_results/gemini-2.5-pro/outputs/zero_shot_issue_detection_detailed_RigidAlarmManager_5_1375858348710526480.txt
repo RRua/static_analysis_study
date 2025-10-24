@@ -1,0 +1,318 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.corphish.nightlight;
+
+import android.app.AlarmManager;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.app.ProgressDialog;
+import android.app.TimePickerDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.os.AsyncTask;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.support.v7.app.AppCompatActivity;
+import android.support.v7.widget.Toolbar;
+import android.view.View;
+import android.widget.CompoundButton;
+import android.widget.SeekBar;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.TimePicker;
+
+import com.corphish.nightlight.Engine.Core;
+import com.corphish.nightlight.Helpers.RootUtils;
+import com.corphish.nightlight.Helpers.TimeUtils;
+import com.corphish.nightlight.Receivers.StartNLReceiver;
+import com.corphish.nightlight.Receivers.StopNLReceiver;
+import com.corphish.nightlight.Widgets.KeyValueView;
+import com.corphish.nightlight.Data.Constants;
+
+import java.io.File;
+import java.util.Calendar;
+
+public class MainActivity extends AppCompatActivity {
+
+    Switch masterSwitch, autoSwitch;
+    SeekBar slider;
+    KeyValueView startTime, endTime;
+
+    /**
+     * Formula for calculating effective intensity
+     * = Constants.MAX_BLUE_LIGHT  - <seekbar/defaultValue>
+     */
+    int defaultIntensity = Constants.DEFAULT_INTENSITY, currentIntensity = defaultIntensity;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        Toolbar toolbar = findViewById(R.id.toolbar);
+        setSupportActionBar(toolbar);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        init();
+    }
+
+    private void init() {
+        currentIntensity = PreferenceManager.getDefaultSharedPreferences(this).getInt(Constants.PREF_CUSTOM_VAL, defaultIntensity);
+        viewInit();
+        new CompatibilityChecker().execute();
+    }
+
+    private void viewInit() {
+        masterSwitch = findViewById(R.id.master_switch);
+        slider = findViewById(R.id.intensity);
+        autoSwitch = findViewById(R.id.auto_enable);
+        startTime = findViewById(R.id.start_time);
+        endTime = findViewById(R.id.end_time);
+
+        TextView versionTV = findViewById(R.id.app_version);
+        versionTV.setText(versionTV.getText() + " v" + BuildConfig.VERSION_NAME);
+
+        boolean enabled = PreferenceManager.getDefaultSharedPreferences(this).getBoolean(Constants.PREF_MASTER_SWITCH, false);
+        masterSwitch.setChecked(enabled);
+        masterSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
+                toggleSwitch(b);
+            }
+        });
+
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int i, boolean b) {}
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                currentIntensity = seekBar.getProgress();
+                new Switcher(true, false).execute();
+                PreferenceManager.getDefaultSharedPreferences(MainActivity.this).edit()
+                        .putInt(Constants.PREF_CUSTOM_VAL, currentIntensity)
+                        .apply();
+            }
+        });
+        slider.setProgress(currentIntensity);
+
+        boolean autoEnabled = PreferenceManager.getDefaultSharedPreferences(this).getBoolean(Constants.PREF_AUTO_SWITCH, false);
+        autoSwitch.setChecked(autoEnabled);
+        enableOrDisableAutoSwitchViews(autoEnabled);
+        autoSwitch.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton compoundButton, boolean b) {
+                PreferenceManager.getDefaultSharedPreferences(MainActivity.this).edit()
+                        .putBoolean(Constants.PREF_AUTO_SWITCH,b)
+                        .apply();
+
+                if (b) doCurrentAutoFunctions();
+                else new Switcher(true, false).execute();
+                enableOrDisableAutoSwitchViews(b);
+            }
+        });
+
+        startTime.setValue(PreferenceManager.getDefaultSharedPreferences(this).getString(Constants.PREF_START_TIME,getString(R.string.start_time_default)));
+        startTime.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                showTimePickerDialog(startTime, Constants.PREF_START_TIME);
+            }
+        });
+
+        endTime.setValue(PreferenceManager.getDefaultSharedPreferences(this).getString(Constants.PREF_END_TIME,getString(R.string.end_time_default)));
+        endTime.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                showTimePickerDialog(endTime, Constants.PREF_END_TIME);
+            }
+        });
+
+        enableOrDisableViews(enabled);
+    }
+
+    private void showTimePickerDialog(final KeyValueView viewWhoIsCallingIt, final String prefKey) {
+        int time[] = TimeUtils.getCurrentTimeAsHourAndMinutes();
+        TimePickerDialog timePickerDialog = new TimePickerDialog(MainActivity.this, new TimePickerDialog.OnTimeSetListener() {
+            @Override
+            public void onTimeSet(TimePicker timePicker, int i, int i1) {
+                String selectedHour = i < 10 ? "0" + i: "" + i;
+                String selectedMinute = i1 < 10 ? "0" +i1: "" + i1;
+                String timeSting = selectedHour + ":" + selectedMinute;
+                PreferenceManager.getDefaultSharedPreferences(MainActivity.this).edit()
+                        .putString(prefKey, timeSting)
+                        .apply();
+                viewWhoIsCallingIt.setValue(timeSting);
+
+                doCurrentAutoFunctions();
+            }
+        }, time[0], time[1], false);
+        timePickerDialog.show();
+    }
+
+    private void enableOrDisableViews(boolean enabled) {
+        slider.setEnabled(enabled);
+        autoSwitch.setEnabled(enabled);
+        if (!enabled) enableOrDisableAutoSwitchViews(false);
+        else enableOrDisableAutoSwitchViews(autoSwitch.isChecked());
+    }
+
+    private void enableOrDisableAutoSwitchViews(boolean enabled) {
+        startTime.setEnabled(enabled);
+        endTime.setEnabled(enabled);
+    }
+
+    private void toggleSwitch(boolean enabled) {
+        new Switcher(enabled).execute();
+        PreferenceManager.getDefaultSharedPreferences(this).edit()
+                .putBoolean(Constants.PREF_MASTER_SWITCH, enabled)
+                .apply();
+    }
+
+    private void doCurrentAutoFunctions() {
+        Calendar calendar = Calendar.getInstance();
+        int currentHour = calendar.get(Calendar.HOUR_OF_DAY);
+        int currentMin = calendar.get(Calendar.MINUTE);
+        int currentTime = TimeUtils.getTimeInMinutes(currentHour, currentMin);
+
+        String prefStartTime = PreferenceManager.getDefaultSharedPreferences(this).getString(Constants.PREF_START_TIME, Constants.DEFAULT_START_TIME);
+        String prefEndTime = PreferenceManager.getDefaultSharedPreferences(this).getString(Constants.PREF_END_TIME, Constants.DEFAULT_END_TIME);
+
+        int startTime = TimeUtils.getTimeInMinutes(prefStartTime);
+        int endTime = TimeUtils.getTimeInMinutes(prefEndTime);
+
+        if (currentTime >= startTime && currentTime <= endTime) new Switcher(true, false).execute();
+        else new Switcher(false, false).execute();
+
+        setAlarms(prefStartTime, prefEndTime);
+    }
+
+    private void setAlarms(String startTime, String endTime) {
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+
+        Intent startIntent = new Intent(this, StartNLReceiver.class);
+        PendingIntent startAlarmIntent = PendingIntent.getBroadcast(this, 0, startIntent, 0);
+
+        Intent endIntent = new Intent(this, StopNLReceiver.class);
+        PendingIntent endAlarmIntent = PendingIntent.getBroadcast(this, 0, endIntent, 0);
+
+        Calendar calendar = Calendar.getInstance();
+        calendar.setTimeInMillis(System.currentTimeMillis());
+        calendar.set(Calendar.HOUR_OF_DAY, TimeUtils.getTimeAsHourAndMinutes(startTime)[0]);
+        calendar.set(Calendar.MINUTE, TimeUtils.getTimeAsHourAndMinutes(startTime)[1]);
+
+        alarmManager.setRepeating(AlarmManager.RTC_WAKEUP, calendar.getTimeInMillis(), AlarmManager.INTERVAL_DAY, startAlarmIntent);
+
+        calendar.setTimeInMillis(System.currentTimeMillis());
+        calendar.set(Calendar.HOUR_OF_DAY, TimeUtils.getTimeAsHourAndMinutes(endTime)[0]);
+        calendar.set(Calendar.MINUTE, TimeUtils.getTimeAsHourAndMinutes(endTime)[1]);
+
+        alarmManager.setRepeating(AlarmManager.RTC_WAKEUP, calendar.getTimeInMillis(), AlarmManager.INTERVAL_DAY, endAlarmIntent);
+    }
+
+    private void showAlertDialog(int caption, int msg) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        builder.setTitle(caption);
+        builder.setMessage(msg);
+        builder.setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialogInterface, int i) {
+                finish();
+            }
+        });
+        builder.show();
+    }
+
+    private class CompatibilityChecker extends AsyncTask<String, String, String> {
+        boolean rootAccessAvailable = false, kcalSupported = false;
+        ProgressDialog progressDialog;
+
+        @Override
+        protected void onPreExecute() {
+            progressDialog = new ProgressDialog(MainActivity.this);
+            progressDialog.setMessage(getString(R.string.compat_check));
+            progressDialog.show();
+        }
+
+        @Override
+        protected String doInBackground(String... booms) {
+            rootAccessAvailable = RootUtils.getRootAccess();
+            kcalSupported = new File(Constants.KCAL_ADJUST).exists();
+            return null;
+        }
+
+        @Override
+        protected void onPostExecute(String boom) {
+            progressDialog.hide();
+            if (!rootAccessAvailable) showAlertDialog(R.string.no_root_access, R.string.no_root_desc);
+            else if (!kcalSupported) showAlertDialog(R.string.no_kcal, R.string.no_kcal_desc);
+        }
+    }
+
+    private class Switcher extends AsyncTask<String, String, String> {
+        boolean enabled, toModifyViews;
+        Switcher(boolean b) {
+            enabled = b;
+            toModifyViews = true;
+        }
+
+        Switcher(boolean e, boolean m) {
+            enabled = e;
+            toModifyViews = m;
+        }
+
+        @Override
+        protected void onPreExecute() {
+        }
+
+        @Override
+        protected String doInBackground(String... booms) {
+            Core.applyNightMode(enabled, currentIntensity);
+            return null;
+        }
+
+        @Override
+        protected void onPostExecute(String boom) {
+            if (toModifyViews) enableOrDisableViews(enabled);
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+RigidAlarmManager,StaticFieldLeak,InfoWarningFCM,DroppedData

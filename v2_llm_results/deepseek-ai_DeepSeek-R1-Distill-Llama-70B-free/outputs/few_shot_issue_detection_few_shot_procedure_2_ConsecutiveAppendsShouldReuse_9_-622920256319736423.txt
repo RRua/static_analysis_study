@@ -1,0 +1,107 @@
+
+    Given the following performance issue:
+    ConsecutiveAppendsShouldReuse
+    Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+String foo = " ";
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello");
+buf.append(foo);
+buf.append("World");
+
+
+
+Expected fix:
+
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello").append(foo).append("World");
+
+Example 2:
+String foo = " ";
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello"); 
+buf.append(foo);
+buf.append("World");
+
+
+
+Expected fix:
+
+
+StringBuffer buf = new StringBuffer();
+buf.append("Hello").append(foo).append("World");
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bailu.aat.services.location;
+
+import android.location.LocationManager;
+
+import ch.bailu.aat.gpx.StateID;
+import ch.bailu.aat.services.ServiceContext;
+
+public class SystemLocation extends RealLocation {
+    public static final int GPS_INTERVAL=1000;
+
+    //private final ServiceLocker locker;
+    private NetworkLocation networkLocation;
+
+
+
+    public SystemLocation(LocationStackItem i, ServiceContext c) {
+        this(i, c, GPS_INTERVAL);
+      
+    }
+
+    public SystemLocation(LocationStackItem i, ServiceContext c, int gpsInterval) {
+        super(i, c.getContext(), LocationManager.GPS_PROVIDER);
+        //locker = new ServiceLocker(c);
+        
+        init(gpsInterval);
+    }
+
+
+    @Override
+    public void close() {
+        super.close();
+        //locker.close();
+        disableNetworkLocation();
+    }
+    
+    @Override
+    public void sendState(int s) {
+        //locker.autoLock(s);
+        
+        if (s == StateID.ON) disableNetworkLocation();
+        else enableNetworkLocation();
+        super.sendState(s);
+    }
+
+    private void enableNetworkLocation() {
+        if (networkLocation == null && getContext() != null) 
+            networkLocation=new NetworkLocation(this, getContext());
+    }
+
+    private void disableNetworkLocation() {
+        if (networkLocation != null) {
+            networkLocation.close();
+            networkLocation = null;
+        }
+    }
+
+    @Override
+    public void appendStatusText(StringBuilder builder) {
+        super.appendStatusText(builder);
+
+        if (networkLocation == null) {
+            builder.append(NetworkLocation.class.getSimpleName());
+            builder.append(": disabled<br>");
+        } else
+            networkLocation.appendStatusText(builder);
+    }
+}
+
+Okay, so I'm trying to figure out if the given Java code has the performance issue called ConsecutiveAppendsShouldReuse. From what I understand, this issue is about using multiple .append() calls on a StringBuffer or StringBuilder object without chaining them. Chaining means using the return value of each append to call the next one, like builder.append("a").append("b"). This is supposed to be better for performance because it reduces the number of method calls and makes the bytecode smaller, which can help with things like inlining.  Looking at the code provided, I need to check if there are any instances where multiple append() methods are called consecutively on the same StringBuilder without chaining. The code in question is the appendStatusText method in the SystemLocation class.  Here's the relevant part of the code:  public void appendStatusText(StringBuilder builder) {     super.appendStatusText(builder);      if (networkLocation == null) {         builder.append(NetworkLocation.class.getSimpleName());         builder.append(": disabled<br>");     } else         networkLocation.appendStatusText(builder); }  In this method, after calling super.appendStatusText(builder), there's an if-else block. Inside the if block, there are two consecutive calls to builder.append(). The first appends the class name, and the second appends the string ": disabled<br>".  So, the code is written as:  builder.append(NetworkLocation.class.getSimpleName()); builder.append(": disabled<br>");  These are two separate method calls on the same builder object. According to the performance issue, this should be refactored to chain the append calls, like:  builder.append(NetworkLocation.class.getSimpleName()).append(": disabled<br>");  By doing this, each append returns the builder itself, allowing the next append to be called on the same object without creating multiple method calls. This should improve performance by reducing bytecode size and potentially allowing the JVM to inline the methods more effectively.  I don't see any other instances of consecutive append calls in the provided code. The else clause calls networkLocation.appendStatusText(builder), which is a different method and not part of the consecutive appends on the same builder.  Therefore, the code does have the ConsecutiveAppendsShouldReuse performance issue because it makes two separate append calls on the same StringBuilder without chaining them.   The code contains the ConsecutiveAppendsShouldReuse performance issue because it makes two separate append calls on the same StringBuilder without chaining them.   Exists

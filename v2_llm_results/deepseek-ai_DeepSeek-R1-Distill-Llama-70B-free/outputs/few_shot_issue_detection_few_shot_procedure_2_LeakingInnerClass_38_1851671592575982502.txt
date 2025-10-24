@@ -1,0 +1,181 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bubendorf.locusaddon.gsakdatabase.receiver;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.util.Log;
+import android.widget.Toast;
+
+import ch.bubendorf.locusaddon.gsakdatabase.util.GeocacheAsyncTask;
+import ch.bubendorf.locusaddon.gsakdatabase.util.GsakReader;
+import ch.bubendorf.locusaddon.gsakdatabase.util.Pair;
+
+import java.util.List;
+
+import locus.api.android.ActionDisplayPoints;
+import locus.api.objects.extra.Location;
+
+/**
+ * PointLoader
+ *
+ * @author Radim -kuratkoo- Vaculik <kuratkoo@gmail.com>
+ */
+public class PointLoader {
+
+    private static final String TAG = "PointLoader";
+    private static PointLoader instance;
+
+    private Context context;
+    private MapLoadAsyncTask mapLoadAsyncTask;
+
+    public static PointLoader getInstance() {
+        if (instance == null) {
+            instance = new PointLoader();
+        }
+        return instance;
+    }
+
+    private PointLoader() {
+    }
+
+    public void setContext(final Context context) {
+        this.context = context;
+    }
+
+    public void run(final Location center, final Location topLeft, final Location bottomRight) {
+//        Log.d(TAG, "run(" + center + ")");
+        if (mapLoadAsyncTask != null && mapLoadAsyncTask.getStatus() != AsyncTask.Status.FINISHED) {
+            mapLoadAsyncTask.cancel(true);
+        }
+        mapLoadAsyncTask = new MapLoadAsyncTask();
+        mapLoadAsyncTask.execute(center, topLeft, bottomRight);
+    }
+
+    private class MapLoadAsyncTask extends GeocacheAsyncTask {
+
+        @Override
+        protected void onPreExecute() {
+            super.onPreExecute();
+            openDatabases(context);
+        }
+
+        @Override
+        protected Exception doInBackground(final Location... locations) {
+            try {
+                if (isCancelled()) {
+                    return null;
+                }
+
+                final List<Pair> gcCodes = GsakReader.readGCCodes(PointLoader.this.context, this,
+                        db, db2, db3, locations[0], locations[1], locations[2]);
+                packPoints = GsakReader.readGeocaches(this, gcCodes);
+                return null;
+            } catch (final Exception e) {
+                return e;
+            }
+        }
+
+        @Override
+        protected void onPostExecute(final Exception exception) {
+            super.onPostExecute(exception);
+            closeDatabases();
+
+            if (exception != null) {
+//                Log.w(TAG, exception);
+                Toast.makeText(context, "Error: " + exception.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            try {
+                ActionDisplayPoints.INSTANCE.sendPackSilent(PointLoader.this.context, packPoints, false);
+            } catch (final Exception e) {
+                Toast.makeText(PointLoader.this.context, "Error: " + e.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a performance issue related to "LeakingInnerClass," which is described as non-static inner or anonymous classes holding a reference to the outer class, potentially causing memory leaks, especially in Android systems.  First, I'll look at the code structure. The main class is `PointLoader`, which is a singleton with a private constructor and a `getInstance()` method. It has a private inner class `MapLoadAsyncTask` that extends `GeocacheAsyncTask`.   I know that in Java, non-static inner classes (like `MapLoadAsyncTask` here) hold an implicit reference to their enclosing class instance (`PointLoader`). This can be problematic in Android because if the outer class (here, `PointLoader`) has a longer lifecycle than the inner class, it can prevent the outer class from being garbage collected, leading to a memory leak.  Looking at the `MapLoadAsyncTask` class, it's defined as a private inner class without the `static` keyword, which means it's a non-static inner class. This means each instance of `MapLoadAsyncTask` will hold a reference to the `PointLoader` instance it's associated with.  Now, considering the `PointLoader` is a singleton, it's meant to exist for the lifetime of the application. If `MapLoadAsyncTask` holds a reference to it, it might not be a significant issue in this specific case because the singleton is supposed to live long anyway. However, in general, it's still a potential issue if the inner class outlives the activity or context it's associated with, especially if the inner class is used in a way that could prolong the lifecycle of the outer class unnecessarily.  Moreover, the `MapLoadAsyncTask` uses `PointLoader.this.context` in its methods. If `context` is an `Activity` context, holding onto it in an async task can cause the activity to leak if the task continues running after the activity has been destroyed.  To fix this, the inner class should be made static to avoid holding a reference to the outer class. Additionally, if the inner class needs access to the outer class's members, those should be passed explicitly, perhaps using a `WeakReference` to avoid creating a hard reference that could cause leaks.  In the provided examples, the fixes involved making the inner classes static and using `WeakReference` to hold the outer class instances. Applying similar reasoning here, `MapLoadAsyncTask` should be made static, and if it needs access to `PointLoader`'s context or other members, those should be passed in through the constructor or set via methods, using weak references to prevent memory leaks.  In conclusion, the `MapLoadAsyncTask` as a non-static inner class does hold a reference to the `PointLoader` instance, which could lead to memory leaks, especially if the task continues running after the activity or context it's associated with has been destroyed. Therefore, the performance issue "LeakingInnerClass" exists in this code.   Exists

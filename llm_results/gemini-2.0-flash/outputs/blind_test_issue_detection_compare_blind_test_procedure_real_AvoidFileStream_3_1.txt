@@ -1,0 +1,767 @@
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package ca.louisbourque.freenetassistant;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+
+import android.content.Context;
+import android.os.Message;
+import net.pterodactylus.fcp.*;
+
+public class FreenetUtil extends Thread{
+	
+	/** The FCP connection. */
+	private FcpConnection fcpConnection;
+	private FreenetAdaptor fcpAdapter;
+	private Context context;
+	BlockingQueue<Message> queue = new LinkedBlockingQueue<Message>();
+	
+	public FreenetUtil(Context context,BlockingQueue<Message> queue, GlobalState gs){
+		this.context = context;
+		this.fcpAdapter = new FreenetAdaptor();
+		this.fcpAdapter.setGlobalState(gs);
+		this.queue = queue;
+	}
+	
+	protected void setUp() throws Exception {
+		LocalNode activeLocalNode = this.fcpAdapter.getGlobalState().getActiveLocalNode();
+		fcpConnection = new FcpConnection(activeLocalNode.getAddress(),activeLocalNode.getPort());
+		try{
+			fcpConnection.connect();
+			this.fcpAdapter.getGlobalState().setConnected(true);
+			fcpConnection.sendMessage(new ClientHello(context.getString(R.string.app_name)+this.fcpAdapter.getGlobalState().getDeviceID()));
+			fcpConnection.sendMessage(new WatchGlobal(true));
+			fcpConnection.addFcpListener(fcpAdapter);
+		}catch(ConnectException e){
+			//failed to connect
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+		
+	}
+
+	
+	protected void tearDown() {
+		System.out.println(">>>FreenetUtil.tearDown()");
+		if(fcpConnection != null){
+			fcpConnection.close();
+		}
+		if(this.fcpAdapter != null){
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+	}
+	
+	public void uploadFile(FileUploadMessage msg){
+		try {
+			String identifier;
+			if(msg.getKey().equals(Constants.KEY_TYPE_CHK)){
+				identifier = Constants.KEY_TYPE_CHK+msg.getFilemanagerstring();
+			}else{
+				identifier = Constants.KEY_TYPE_SSK+msg.getFilemanagerstring();
+			}
+			ClientPut cp = new ClientPut(msg.getKey(), identifier, UploadFrom.direct);
+			File file = new File(msg.getFilemanagerstring());
+			cp.setDataLength(file.length());
+			BufferedInputStream payloadInputStream = new BufferedInputStream(new FileInputStream(file));
+			cp.setPayloadInputStream(payloadInputStream);
+			cp.setGlobal(true);
+			cp.setPersistence(Persistence.forever);
+			cp.setTargetFilename(file.getName());
+			cp.setMetadataContentType(msg.getMimeType());
+			fcpConnection.sendMessage(cp);
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+	}
+	
+	public void generateSSK() {
+		try {
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new GenerateSSK());
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	public void getNode() {
+		try {
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new GetNode(false, false, true));
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	public void getPersistentRequests() {
+		try {
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new ListPersistentRequests());
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	public void getPeers() {
+		try {
+			String identifier = String.valueOf(System.currentTimeMillis());
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new ListPeers(identifier,false,true));
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	private void addNoderef(AddPeer aPeer) {
+		try {
+			fcpConnection.sendMessage(aPeer);
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+	}
+	
+	public void run(){
+		System.out.println(">>>FreenetUtil.run()");
+		try {
+			setUp();
+		} catch (Exception e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		while(fcpConnection != null){
+			Message msg;
+			while ((msg = queue.poll()) != null) {
+				try {
+					switch(msg.arg1){
+					case Constants.MsgGetNode:
+						getNode();
+						break;
+					case Constants.MsgGetPersistentRequests:
+						getPersistentRequests();
+						break;
+					case Constants.MsgGetPeers:
+						getPeers();
+						break;
+					case Constants.MsgEXIT:
+						tearDown();
+						return;
+					case Constants.MsgFileUpload:
+						uploadFile((FileUploadMessage)msg.obj);
+						break;
+					case Constants.MsgAddNoderef:
+						addNoderef((AddPeer)msg.obj);
+						break;
+					case Constants.MsgGetSSKeypair:
+						generateSSK();
+						break;
+					default:
+						break;
+					}
+				} catch (Exception e) {
+					// TODO Auto-generated catch block
+					e.printStackTrace();
+				}
+				
+			}
+			try {
+				sleep(1000);
+			} catch (InterruptedException e) {
+				// TODO Auto-generated catch block
+				e.printStackTrace();
+			}
+		}
+		
+	}
+
+	
+}
+
+    
+    Sample 2:
+    
+    package ca.louisbourque.freenetassistant;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+
+import android.content.Context;
+import android.os.Message;
+import net.pterodactylus.fcp.*;
+
+public class FreenetUtil extends Thread{
+	
+	/** The FCP connection. */
+	private FcpConnection fcpConnection;
+	private FreenetAdaptor fcpAdapter;
+	private Context context;
+	BlockingQueue<Message> queue = new LinkedBlockingQueue<Message>();
+	
+	public FreenetUtil(Context context,BlockingQueue<Message> queue, GlobalState gs){
+		this.context = context;
+		this.fcpAdapter = new FreenetAdaptor();
+		this.fcpAdapter.setGlobalState(gs);
+		this.queue = queue;
+	}
+	
+	protected void setUp() throws Exception {
+		LocalNode activeLocalNode = this.fcpAdapter.getGlobalState().getActiveLocalNode();
+		fcpConnection = new FcpConnection(activeLocalNode.getAddress(),activeLocalNode.getPort());
+		try{
+			fcpConnection.connect();
+			this.fcpAdapter.getGlobalState().setConnected(true);
+			fcpConnection.sendMessage(new ClientHello(context.getString(R.string.app_name)+this.fcpAdapter.getGlobalState().getDeviceID()));
+			fcpConnection.sendMessage(new WatchGlobal(true));
+			fcpConnection.addFcpListener(fcpAdapter);
+		}catch(ConnectException e){
+			//failed to connect
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+		
+	}
+
+	
+	protected void tearDown() {
+		System.out.println(">>>FreenetUtil.tearDown()");
+		if(fcpConnection != null){
+			fcpConnection.close();
+		}
+		if(this.fcpAdapter != null){
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+	}
+	
+	public void uploadFile(FileUploadMessage msg){
+		try {
+			String identifier;
+			if(msg.getKey().equals(Constants.KEY_TYPE_CHK)){
+				identifier = Constants.KEY_TYPE_CHK+msg.getFilemanagerstring();
+			}else{
+				identifier = Constants.KEY_TYPE_SSK+msg.getFilemanagerstring();
+			}
+			ClientPut cp = new ClientPut(msg.getKey(), identifier, UploadFrom.direct);
+			File file = new File(msg.getFilemanagerstring());
+			cp.setDataLength(file.length());
+			BufferedInputStream payloadInputStream = new BufferedInputStream(new FileInputStream(file));
+			cp.setPayloadInputStream(payloadInputStream);
+			cp.setGlobal(true);
+			cp.setPersistence(Persistence.forever);
+			cp.setTargetFilename(file.getName());
+			cp.setMetadataContentType(msg.getMimeType());
+			fcpConnection.sendMessage(cp);
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+	}
+	
+	public void generateSSK() {
+		try {
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new GenerateSSK());
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	public void getNode() {
+		try {
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new GetNode(false, false, true));
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	public void getPersistentRequests() {
+		try {
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new ListPersistentRequests());
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	public void getPeers() {
+		try {
+			String identifier = String.valueOf(System.currentTimeMillis());
+			synchronized (fcpAdapter) {
+				fcpConnection.sendMessage(new ListPeers(identifier,false,true));
+				fcpAdapter.wait();
+			}
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+	}
+	
+	private void addNoderef(AddPeer aPeer) {
+		try {
+			fcpConnection.sendMessage(aPeer);
+		} catch (IOException e) {
+			//failed to connect
+			e.printStackTrace();
+			fcpConnection = null;
+			this.fcpAdapter.getGlobalState().setConnected(false);
+		}
+	}
+	
+	public void run(){
+		System.out.println(">>>FreenetUtil.run()");
+		try {
+			setUp();
+		} catch (Exception e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		while(fcpConnection != null){
+			Message msg;
+			while ((msg = queue.poll()) != null) {
+				try {
+					switch(msg.arg1){
+					case Constants.MsgGetNode:
+						getNode();
+						break;
+					case Constants.MsgGetPersistentRequests:
+						getPersistentRequests();
+						break;
+					case Constants.MsgGetPeers:
+						getPeers();
+						break;
+					case Constants.MsgEXIT:
+						tearDown();
+						return;
+					case Constants.MsgFileUpload:
+						uploadFile((FileUploadMessage)msg.obj);
+						break;
+					case Constants.MsgAddNoderef:
+						addNoderef((AddPeer)msg.obj);
+						break;
+					case Constants.MsgGetSSKeypair:
+						generateSSK();
+						break;
+					default:
+						break;
+					}
+				} catch (Exception e) {
+					// TODO Auto-generated catch block
+					e.printStackTrace();
+				}
+				
+			}
+			try {
+				sleep(1000);
+			} catch (InterruptedException e) {
+				// TODO Auto-generated catch block
+				e.printStackTrace();
+			}
+		}
+		
+	}
+
+	
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package ch.bailu.aat.util.graphic;
+
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Picture;
+import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+
+import com.caverock.androidsvg.SVG;
+
+import org.mapsforge.core.graphics.CorruptedInputStreamException;
+import org.mapsforge.core.graphics.TileBitmap;
+import org.mapsforge.core.util.IOUtils;
+import org.mapsforge.map.android.graphics.AndroidGraphicFactory;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+import ch.bailu.aat.services.cache.ObjectHandle;
+
+public class SyncTileBitmap implements Closeable {
+    private TileBitmap bitmap = null;
+    private Drawable drawable = null;
+
+    private long size = ObjectHandle.MIN_SIZE;
+
+
+    public synchronized TileBitmap getTileBitmap() {
+        return bitmap;
+    }
+
+
+    public synchronized Bitmap getAndroidBitmap() {
+        if (bitmap != null) return AndroidGraphicFactory.getBitmap(bitmap);
+        return null;
+    }
+
+
+    public synchronized Drawable getDrawable(Resources r) {
+        if (drawable == null) {
+            Bitmap bitmap = getAndroidBitmap();
+            if (bitmap != null) {
+                drawable = new BitmapDrawable(r, bitmap);
+            }
+        }
+        return drawable;
+    }
+
+
+
+    public synchronized Canvas getAndroidCanvas() {
+        Bitmap bitmap = getAndroidBitmap();
+        if (bitmap != null) return new Canvas(bitmap);
+        return null;
+    }
+
+
+
+    public static TileBitmap load(File file, int size, boolean transparent) {
+        TileBitmap bitmap;
+        InputStream inputStream = null;
+        try {
+            inputStream = new FileInputStream(file);
+            bitmap = AndroidGraphicFactory.INSTANCE.createTileBitmap(inputStream, size, transparent);
+            bitmap.setTimestamp(file.lastModified());
+
+        } catch (CorruptedInputStreamException | IOException e) {
+            bitmap = null;
+        } finally {
+            IOUtils.closeQuietly(inputStream);
+        }
+        return bitmap;
+    }
+
+    public synchronized void set(File file, int size, boolean transparent) {
+        set(load(file, size, transparent));
+    }
+
+
+    public synchronized void set(TileBitmap b) {
+        if (bitmap == b) return;
+
+        free();
+        bitmap = b;
+
+        Bitmap bitmap = getAndroidBitmap();
+
+        if (bitmap != null) {
+            size = bitmap.getRowBytes() * bitmap.getHeight();
+        } else {
+            size = ObjectHandle.MIN_SIZE;
+        }
+
+    }
+
+    public synchronized void set(int size, boolean transparent) {
+        set(AndroidGraphicFactory.INSTANCE.createTileBitmap(size, transparent));
+    }
+
+    public synchronized void set(SVG svg, int size) {
+        set(size, true);
+
+        Picture p = svg.renderToPicture();
+        Canvas c = getAndroidCanvas();
+
+        if (c != null) {
+            c.drawPicture(p, new RectF(0, 0, size, size));
+        }
+    }
+
+
+    public static Drawable toDrawable(SVG svg, int size, Resources r, int color) {
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+
+        Picture p = svg.renderToPicture();
+        Canvas c = new Canvas(bitmap);
+
+        c.drawColor(color);
+        c.drawPicture(p, new RectF(0,0,size,size));
+
+        Drawable d = new BitmapDrawable(r, bitmap);
+
+        d.setBounds(0,0,size,size);
+
+        return d;
+    }
+
+
+    public synchronized long getSize() {
+        return size;
+    }
+
+
+
+    public synchronized void free() {
+        if (bitmap != null) {
+            bitmap.decrementRefCount();
+        }
+        bitmap = null;
+        drawable = null;
+        size = ObjectHandle.MIN_SIZE;
+    }
+
+
+    @Override
+    public void close()  {
+        free();
+    }
+}
+
+    
+    Sample 2:
+    
+    package ch.bailu.aat.util.graphic;
+
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Picture;
+import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+
+import com.caverock.androidsvg.SVG;
+
+import org.mapsforge.core.graphics.CorruptedInputStreamException;
+import org.mapsforge.core.graphics.TileBitmap;
+import org.mapsforge.core.util.IOUtils;
+import org.mapsforge.map.android.graphics.AndroidGraphicFactory;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+import ch.bailu.aat.services.cache.ObjectHandle;
+
+public class SyncTileBitmap implements Closeable {
+    private TileBitmap bitmap = null;
+    private Drawable drawable = null;
+
+    private long size = ObjectHandle.MIN_SIZE;
+
+
+    public synchronized TileBitmap getTileBitmap() {
+        return bitmap;
+    }
+
+
+    public synchronized Bitmap getAndroidBitmap() {
+        if (bitmap != null) return AndroidGraphicFactory.getBitmap(bitmap);
+        return null;
+    }
+
+
+    public synchronized Drawable getDrawable(Resources r) {
+        if (drawable == null) {
+            Bitmap bitmap = getAndroidBitmap();
+            if (bitmap != null) {
+                drawable = new BitmapDrawable(r, bitmap);
+            }
+        }
+        return drawable;
+    }
+
+
+
+    public synchronized Canvas getAndroidCanvas() {
+        Bitmap bitmap = getAndroidBitmap();
+        if (bitmap != null) return new Canvas(bitmap);
+        return null;
+    }
+
+
+
+    public static TileBitmap load(File file, int size, boolean transparent) {
+        TileBitmap bitmap;
+        InputStream inputStream = null;
+        try {
+            inputStream = new FileInputStream(file);
+            bitmap = AndroidGraphicFactory.INSTANCE.createTileBitmap(inputStream, size, transparent);
+            bitmap.setTimestamp(file.lastModified());
+
+        } catch (CorruptedInputStreamException | IOException e) {
+            bitmap = null;
+        } finally {
+            IOUtils.closeQuietly(inputStream);
+        }
+        return bitmap;
+    }
+
+    public synchronized void set(File file, int size, boolean transparent) {
+        set(load(file, size, transparent));
+    }
+
+
+    public synchronized void set(TileBitmap b) {
+        if (bitmap == b) return;
+
+        free();
+        bitmap = b;
+
+        Bitmap bitmap = getAndroidBitmap();
+
+        if (bitmap != null) {
+            size = bitmap.getRowBytes() * bitmap.getHeight();
+        } else {
+            size = ObjectHandle.MIN_SIZE;
+        }
+
+    }
+
+    public synchronized void set(int size, boolean transparent) {
+        set(AndroidGraphicFactory.INSTANCE.createTileBitmap(size, transparent));
+    }
+
+    public synchronized void set(SVG svg, int size) {
+        set(size, true);
+
+        Picture p = svg.renderToPicture();
+        Canvas c = getAndroidCanvas();
+
+        if (c != null) {
+            c.drawPicture(p, new RectF(0, 0, size, size));
+        }
+    }
+
+
+    public static Drawable toDrawable(SVG svg, int size, Resources r, int color) {
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+
+        Picture p = svg.renderToPicture();
+        Canvas c = new Canvas(bitmap);
+
+        c.drawColor(color);
+        c.drawPicture(p, new RectF(0,0,size,size));
+
+        Drawable d = new BitmapDrawable(r, bitmap);
+
+        d.setBounds(0,0,size,size);
+
+        return d;
+    }
+
+
+    public synchronized long getSize() {
+        return size;
+    }
+
+
+
+    public synchronized void free() {
+        if (bitmap != null) {
+            bitmap.decrementRefCount();
+        }
+        bitmap = null;
+        drawable = null;
+        size = ObjectHandle.MIN_SIZE;
+    }
+
+
+    @Override
+    public void close()  {
+        free();
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+1

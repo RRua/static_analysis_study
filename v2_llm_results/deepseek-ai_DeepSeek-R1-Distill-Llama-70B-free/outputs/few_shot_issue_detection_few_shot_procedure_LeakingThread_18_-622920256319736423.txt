@@ -1,0 +1,90 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package biz.binarysolutions.weatherusa.components.forecast.workerthreads;
+
+import java.io.FileOutputStream;
+import java.io.IOException;
+
+import android.content.ContextWrapper;
+
+/**
+ * 
+ *
+ */
+public class ForecastSaver extends Thread {
+
+	private ContextWrapper contextWrapper;
+	
+	private String fileName;
+	private String forecast;
+
+	/**
+	 * 
+	 * @param contextWrapper
+	 * @param fileName
+	 * @param forecast
+	 */
+	public ForecastSaver
+		(
+			ContextWrapper contextWrapper, 
+			String fileName,
+			String forecast
+		) {
+		super();
+
+		this.contextWrapper = contextWrapper;
+		this.fileName = fileName;
+		this.forecast = forecast;
+	}
+	
+	/**
+	 * 
+	 */
+	public void run() {
+		
+		try {
+			
+			FileOutputStream out = contextWrapper.openFileOutput(
+					fileName, 
+					ContextWrapper.MODE_PRIVATE
+				);
+			
+			out.write(forecast.getBytes());
+			out.close();
+			
+		} catch (IOException e) {
+			// do nothing
+		}		
+	}
+
+}
+
+Okay, so I'm trying to figure out if the given code has a performance issue called "LeakingThread." From what I understand, a LeakingThread happens when an Activity starts a thread and doesn't stop it properly, causing the thread to stay in memory and waste app resources.   Looking at the code provided, there's a class called ForecastSaver that extends Thread. It has a constructor that takes a ContextWrapper, fileName, and forecast. The run() method writes the forecast data to a file using FileOutputStream.   Now, I need to check if this thread is started from an Activity and if it's properly stopped. The code doesn't show where ForecastSaver is being used, but since it's a Thread, it's likely started somewhere. If an Activity starts this thread and doesn't manage its lifecycle, it could leak.   In the example given, the fix involved using a HandlerThread and stopping it in onDestroy(). Here, ForecastSaver is a plain Thread without any mechanism to stop it safely. Once started, it runs to completion, which is okay if it's a short task. But if it's doing something that could take a long time or runs indefinitely, it might cause issues.  However, in this case, the run() method doesn't have an infinite loop; it just writes a file and exits. So, the thread should end on its own after the task is done. But if the Activity is destroyed before the thread finishes, the thread might still hold a reference to the ContextWrapper, which could prevent the Activity from being garbage collected, leading to a leak.  So, even though the thread doesn't run indefinitely, the way it's using the context might still cause a memory leak if not handled properly. The correct approach would be to ensure that the thread doesn't outlive the Activity and that any references to the context are managed safely, possibly by using a weak reference or canceling the thread when the Activity is destroyed.  Therefore, the code as it stands might have a LeakingThread issue because it doesn't handle stopping the thread when the Activity is destroyed, potentially leading to memory leaks.   The code provided does not explicitly show the thread being started within an Activity or how it's managed throughout the Activity's lifecycle. However, since the ForecastSaver extends Thread and there's no visible mechanism to stop it when the Activity is destroyed, it poses a risk of leaking if not properly managed.   Answer: Exists

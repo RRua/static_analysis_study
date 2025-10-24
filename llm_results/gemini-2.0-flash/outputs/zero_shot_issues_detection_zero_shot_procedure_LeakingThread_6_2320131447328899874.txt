@@ -1,0 +1,128 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2019-2024 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.asynctasks;
+
+import android.os.AsyncTask;
+
+import java.util.Iterator;
+import java.util.Set;
+
+import androidx.fragment.app.FragmentManager;
+import ch.threema.app.R;
+import ch.threema.app.ThreemaApplication;
+import ch.threema.app.dialogs.CancelableHorizontalProgressDialog;
+import ch.threema.app.services.ContactService;
+import ch.threema.app.utils.DialogUtil;
+import ch.threema.storage.models.ContactModel;
+
+public class DeleteContactAsyncTask extends AsyncTask<Void, Integer, Integer> {
+	private static final String DIALOG_TAG_DELETE_CONTACT = "dc";
+
+	private final Set<ContactModel> contacts;
+	private final ContactService contactService;
+	private final FragmentManager fragmentManager;
+	private final DeleteContactsPostRunnable runOnCompletion;
+	private boolean cancelled = false;
+
+	public static class DeleteContactsPostRunnable implements Runnable {
+		protected Integer failed;
+
+		protected void setFailed(Integer failed) {
+			this.failed = failed;
+		}
+
+		@Override
+		public void run() {}
+	}
+
+	public DeleteContactAsyncTask(FragmentManager fragmentManager,
+	                              Set<ContactModel> contacts,
+	                              ContactService contactService,
+	                              DeleteContactsPostRunnable runOnCompletion) {
+
+		this.contacts = contacts;
+		this.contactService = contactService;
+		this.fragmentManager = fragmentManager;
+		this.runOnCompletion = runOnCompletion;
+	}
+
+	@Override
+	protected void onPreExecute() {
+		CancelableHorizontalProgressDialog dialog = CancelableHorizontalProgressDialog.newInstance(R.string.deleting_contact, R.string.cancel, contacts.size());
+		dialog.setOnCancelListener((dialog1, which) -> cancelled = true);
+		dialog.show(fragmentManager, DIALOG_TAG_DELETE_CONTACT);
+
+		ThreemaApplication.onAndroidContactChangeLock.lock();
+	}
+
+	@Override
+	protected Integer doInBackground(Void... params) {
+		int failed = 0, i = 0;
+		Iterator<ContactModel> checkedItemsIterator = contacts.iterator();
+		while (checkedItemsIterator.hasNext() && !cancelled) {
+			publishProgress(i++);
+
+			ContactModel contact = checkedItemsIterator.next();
+
+			if (contact == null || !contactService.remove(contact)) {
+				failed++;
+			}
+		}
+		return failed;
+	}
+
+	@Override
+	protected void onProgressUpdate(Integer... index) {
+		DialogUtil.updateProgress(fragmentManager, DIALOG_TAG_DELETE_CONTACT, index[0] + 1);
+	}
+
+	@Override
+	protected void onPostExecute(Integer failed) {
+		DialogUtil.dismissDialog(fragmentManager, DIALOG_TAG_DELETE_CONTACT, true);
+
+		// note: ContactListener.onRemoved() will be triggered by ContactStore.removeContact()
+
+		if (runOnCompletion != null) {
+			runOnCompletion.setFailed(failed);
+			runOnCompletion.run();
+		}
+
+		ThreemaApplication.onAndroidContactChangeLock.unlock();
+	}
+
+	@Override
+	protected void onCancelled(Integer integer) {
+		super.onCancelled(integer);
+
+		// Release the lock just in case this async task was cancelled
+		ThreemaApplication.onAndroidContactChangeLock.unlock();
+	}
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **Locking `ThreemaApplication.onAndroidContactChangeLock`:** The code locks a shared resource (`ThreemaApplication.onAndroidContactChangeLock`) in `onPreExecute` and unlocks it in `onPostExecute` and `onCancelled`. While necessary, this lock could become a bottleneck if `ContactService.remove()` is slow or if there are many concurrent operations that need to access Android contacts. The critical section protected by this lock should be as short as possible.
+2.  **Potential UI Thread Blocking:**  Although the contact deletion happens in `doInBackground`, if `ContactService.remove()` performs a lot of I/O operations (e.g., database writes) on the main thread within the service, it could still cause UI thread blocking. It's important to verify that `ContactService.remove()` doesn't inadvertently block the UI thread.
+3.  **Asynchronous Task Handling:** The `AsyncTask` itself can potentially lead to memory leaks or unexpected behavior if the activity or fragment hosting it is destroyed before the task completes. Using `AsyncTask` directly can be tricky to manage lifecycle events correctly. Consider using `ViewModel` and `LiveData` or coroutines as modern alternatives.
+4.  **Iterator usage with progress update:** The loop in `doInBackground` uses `Iterator.hasNext()` in the loop condition. The `publishProgress()` function calls `DialogUtil.updateProgress()`, which manipulates UI elements. If the `fragmentManager` is managing a large number of fragments, or if the `DialogUtil.updateProgress()` method involves complex UI updates, this could lead to UI performance issues, especially if a large number of contacts are being deleted. Consider batching the progress updates.

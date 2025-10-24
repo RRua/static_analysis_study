@@ -1,0 +1,255 @@
+
+    Given the following performance issue:
+    The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Using FileInputStream directly
+FileInputStream fis = new FileInputStream("file.txt");
+
+
+
+Expected fix:
+
+
+// Efficient: Using Files.newInputStream for better resource management
+InputStream is = Files.newInputStream(Paths.get("file.txt"));
+
+
+Example 2:
+// Inefficient: Using older file I/O classes
+FileInputStream fis = new FileInputStream(fileName);
+FileOutputStream fos = new FileOutputStream(fileName);
+FileReader fr = new FileReader(fileName);
+FileWriter fw = new FileWriter(fileName);
+
+
+
+Expected fix:
+
+
+// Efficient: Using NIO.2 API with try-with-resources for better resource management
+try(InputStream is = Files.newInputStream(Paths.get(fileName))) {
+}
+try(OutputStream os = Files.newOutputStream(Paths.get(fileName))) {
+}
+try(BufferedReader br = Files.newBufferedReader(Paths.get(fileName), StandardCharsets.UTF_8)) {
+}
+try(BufferedWriter wr = Files.newBufferedWriter(Paths.get(fileName), StandardCharsets.UTF_8)) {
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package ch.bailu.aat.util.fs;
+
+import android.content.Context;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.Locale;
+
+import ch.bailu.aat.preferences.SolidDataDirectory;
+import ch.bailu.aat.preferences.SolidTileCacheDirectory;
+import ch.bailu.aat.util.fs.foc.FocAndroid;
+import ch.bailu.simpleio.foc.Foc;
+
+public class AppDirectory  {
+
+
+    //////////////////////////////////////////////////////////////////////////////////////
+/*    public static File getDataDirectory(Context c, File sub) {
+        return getDataDirectory(c, sub.toString());
+    }*/
+
+
+    public static Foc getDataDirectory(Context c, String sub) {
+        final Foc p = FocAndroid.factory(c, new SolidDataDirectory(c).getValueAsString()).child(sub);
+        p.mkdirs();
+        return p;
+    }
+
+    public static final String DIR_AAT_DATA = "aat_data/";
+
+    public static final String DIR_TILES = "tiles/";
+    public static final String DIR_TILES_OSMDROID = "osmdroid/tiles/";
+
+    
+    public static final String DIR_LOG = "log/";
+    public static final String FILE_LOG = "log.gpx";
+    public static Foc getLogFile(Context context) {
+        return getDataDirectory(context, DIR_LOG).child(FILE_LOG);
+    }
+    
+    
+    public static final String DIR_OVERLAY = "overlay/";
+    public static final String DIR_IMPORT = "import/";
+    
+    public static final String DIR_NOMINATIM = "nominatim/";
+
+    public static final String DIR_OVERPASS = "overpass/";
+
+    
+    public static final String DIR_TEST = "test/";
+    
+    
+    
+
+    
+    public static final String DIR_CACHE = "cache/";
+    public static final String FILE_CACHE_DB="summary.db";
+    
+    public static Foc getCacheDb(Foc pendingDirectory) {
+        final Foc p = pendingDirectory.child(DIR_CACHE);
+        p.mkdirs();
+        return p.child(FILE_CACHE_DB);
+    }
+    
+
+    public static final String DIR_EDIT = "overlay/draft";
+    public static final String FILE_DRAFT= "draft.gpx";
+
+    public static Foc getEditorDraft(Context c) {
+        return getDataDirectory(c, DIR_EDIT).child(FILE_DRAFT);
+    }
+
+    //////////////////////////////////////////////////////////////////////////////////////
+    
+    
+
+    
+    /////////////////////////////////////////////////////////////////////////////////////////////////
+    public static Foc getTileFile(String tilePath, Context context) {
+        return getTileCacheDirectory(context).child(tilePath);
+    }
+
+
+    private static Foc getTileCacheDirectory(Context c) {
+        final Foc p = new SolidTileCacheDirectory(c).getValueAsFile();
+        p.mkdirs();
+        return p;
+    }
+    //////////////////////////////////////////////////////////////////////////////////////////////////
+    
+    
+
+    
+    ///////////////////////////////////////////////////////////////////////////////////////
+    private static final String PRESET_PREFIX = "activity";
+    private static final String PREVIEW_EXTENSION = ".preview";
+
+    static public Foc getTrackListDirectory(Context c, int i) {
+        return getDataDirectory(c,getPresetPrefix(i));
+    }
+    static private String getPresetPrefix(int i) {
+        return PRESET_PREFIX + i+ "/";
+    }
+    
+    
+    public static Foc getTrackListCacheDb(Context c, int i) {
+        return getDataDirectory(c, getPresetPrefix(i)+ DIR_CACHE).child(FILE_CACHE_DB);
+    }
+
+
+    static public Foc getPreviewFile(Foc path)  {
+        String name = path.getName();
+        Foc directory = path.parent();
+
+        Foc cdir = directory.child(DIR_CACHE);
+        cdir.mkdirs();
+        return cdir.child(name+ PREVIEW_EXTENSION);
+    }
+    
+    
+
+    ////////////////////////////////////////////////////////////////////////////////////////
+
+
+    
+    
+    ///////////////////////////////////////////////////////////////////////////////////////////////
+    public static final String GPX_EXTENSION=".gpx";
+    public static final String OSM_EXTENSION=".osm";
+
+    public static Foc generateUniqueFilePath(Foc directory, String prefix, String extension)
+            throws IOException {
+        Foc file;
+
+        int x=0;
+        do {
+            file = directory.child(generateFileName(prefix, x, extension));
+            x++;
+        } while (file.isReachable() && x < 999);
+
+        if (file.isReachable()) throw new IOException();
+
+        return file;
+    }
+
+
+    
+    public static String generateDatePrefix() {
+        long time = System.currentTimeMillis();
+        return String.format(
+                (Locale) null, 
+                "%tY_%tm_%td", time,time,time);
+    }
+
+
+    private static String generateFileName(String prefix, int i, String extension) {
+        return String.format(
+                (Locale) null, 
+                "%s_%d%s", prefix, i, extension);
+    }
+
+
+
+    public static String parsePrefix(File file) {
+        StringBuilder name = new StringBuilder(file.getName());
+
+        int length=name.length();
+
+        for (int i=length; i>0 ; i--) { 
+            if (name.charAt(i-1)=='.') {
+                length=i;
+                break;
+            }
+        }
+
+        name.setLength(length);
+
+        return name.toString();
+    }
+
+    
+    public static void copyFile(File source, File target) throws IOException {
+        if (source.exists()) {
+            BufferedInputStream   reader = new BufferedInputStream(new FileInputStream(source));
+            BufferedOutputStream  writer = new BufferedOutputStream(new FileOutputStream(target, false));
+            
+            try {
+                int oneByte;
+                while ( (oneByte= reader.read()) != -1) {
+                    writer.write( oneByte );
+                }
+                
+            } catch( IOException ex ) {
+                throw new IOException("ERROR while copying " + source.getPath() + " to " + target.getPath());
+            } finally {
+                reader.close();
+                writer.close();
+            }
+            
+        } else {
+            throw new IOException("ERROR: " + source.getPath() + " does not exist.");
+        }
+    }
+
+
+
+
+}
+
+Error code: 429 - {"message": "You are on tier Limited, which offers 0.6 queries and 45000 tokens per minute for this model. Please upgrade to higher tier for higher rate limit at https://api.together.ai/settings/billing.", "type_": "model_rate_limit"}

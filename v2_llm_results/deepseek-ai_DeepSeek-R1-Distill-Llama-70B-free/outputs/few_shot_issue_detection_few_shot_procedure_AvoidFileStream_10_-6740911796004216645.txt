@@ -1,0 +1,123 @@
+
+    Given the following performance issue:
+    AvoidFileStream
+    The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+FileInputStream fis = new FileInputStream("file.txt");
+
+
+
+
+Expected fix:
+
+
+InputStream is = Files.newInputStream(Paths.get("file.txt"));
+
+
+    And the following code to be analyzed:
+    
+    /*
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2016 Piasy
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+package com.github.piasy.biv.loader.fresco;
+
+import android.content.Context;
+import android.support.annotation.WorkerThread;
+import com.facebook.common.memory.PooledByteBuffer;
+import com.facebook.common.memory.PooledByteBufferInputStream;
+import com.facebook.common.references.CloseableReference;
+import com.facebook.datasource.BaseDataSubscriber;
+import com.facebook.datasource.DataSource;
+import com.github.piasy.biv.utils.IOUtils;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+
+/**
+ * Created by Piasy{github.com/Piasy} on 06/11/2016.
+ */
+
+public abstract class ImageDownloadSubscriber
+        extends BaseDataSubscriber<CloseableReference<PooledByteBuffer>> {
+    private final File mTempFile;
+
+    private volatile boolean mFinished;
+
+    public ImageDownloadSubscriber(Context context) {
+        mTempFile = new File(context.getCacheDir(), "" + System.currentTimeMillis() + ".png");
+    }
+
+    @Override
+    public void onProgressUpdate(DataSource<CloseableReference<PooledByteBuffer>> dataSource) {
+        if (!mFinished) {
+            onProgress((int) (dataSource.getProgress() * 100));
+        }
+    }
+
+    @Override
+    protected void onNewResultImpl(DataSource<CloseableReference<PooledByteBuffer>> dataSource) {
+        if (!dataSource.isFinished() || dataSource.getResult() == null) {
+            return;
+        }
+
+        // if we try to retrieve image file by cache key, it will return null
+        // so we need to create a temp file, little bit hack :(
+        PooledByteBufferInputStream inputStream = null;
+        FileOutputStream outputStream = null;
+        try {
+            inputStream = new PooledByteBufferInputStream(dataSource.getResult().get());
+            outputStream = new FileOutputStream(mTempFile);
+            IOUtils.copy(inputStream, outputStream);
+
+            mFinished = true;
+            onSuccess(mTempFile);
+        } catch (IOException e) {
+            onFail(e);
+        } finally {
+            IOUtils.closeQuietly(inputStream);
+            IOUtils.closeQuietly(outputStream);
+        }
+    }
+
+    @Override
+    protected void onFailureImpl(DataSource<CloseableReference<PooledByteBuffer>> dataSource) {
+        mFinished = true;
+        onFail(new RuntimeException("onFailureImpl"));
+    }
+
+    @WorkerThread
+    protected abstract void onProgress(int progress);
+
+    @WorkerThread
+    protected abstract void onSuccess(File image);
+
+    @WorkerThread
+    protected abstract void onFail(Throwable t);
+}
+
+    
+    Analyze the code above and evaluate if the AvoidFileStream issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the provided Android code has the AvoidFileStream issue. From what I understand, the issue is about using certain Java IO classes that can cause garbage collection pauses because they have finalizer methods. Specifically, the problem mentions avoiding FileInputStream, FileOutputStream, FileReader, and FileWriter, and suggests using java.nio's Files.newInputStream, Files.newOutputStream, etc., instead.  Looking at the code, I see that in the onNewResultImpl method, there's a line where a FileOutputStream is being instantiated. The line is:  outputStream = new FileOutputStream(mTempFile);  This directly uses FileOutputStream, which according to the issue, is something that should be avoided because it can cause garbage collection issues. The suggested fix is to replace this with Files.newOutputStream(Paths.get(fileName)).  So, the code is using the problematic constructor. Therefore, the AvoidFileStream issue exists in this code.  I should also check if there are any other instances of the mentioned classes. Scanning through the code, I don't see any other uses of FileInputStream, FileReader, or FileWriter, but the presence of FileOutputStream is enough to confirm the issue.  Additionally, the code is part of an Android project, and while the issue is more relevant in environments where garbage collection is a concern, like Android, it's still applicable here. The use of FileOutputStream could lead to the mentioned performance problems.  So, putting it all together, the code does have the AvoidFileStream issue because it's using FileOutputStream.   Exists

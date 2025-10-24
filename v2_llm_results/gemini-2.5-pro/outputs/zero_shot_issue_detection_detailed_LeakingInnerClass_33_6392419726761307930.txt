@@ -1,0 +1,359 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /**
+ * This file is part of Cooper, a touch-friendly SSH client for Android devices
+ * Copyright (C) 2013  David Cox <losttime.shuffle@gmail.com>
+ * 
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ * 
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ * 
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+package com.dconstructing.cooper;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+
+import android.app.ActionBar;
+import android.app.Activity;
+import android.app.FragmentManager;
+import android.app.FragmentTransaction;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Message;
+import android.os.Messenger;
+import android.os.RemoteException;
+import android.util.Log;
+
+import com.dconstructing.cooper.fragments.ConnectedDirectoryFragment;
+import com.dconstructing.cooper.fragments.ConnectedDirectoryFragment.DirectoryListener;
+import com.dconstructing.cooper.fragments.ConnectedFileFragment;
+import com.dconstructing.cooper.fragments.ConnectedFileFragment.FileListener;
+import com.dconstructing.cooper.objects.FilePath;
+import com.dconstructing.cooper.services.ConnectionService;
+
+public class ConnectionActivity extends Activity implements DirectoryListener, FileListener {
+
+	public final String TAG = getClass().getSimpleName();
+	
+	Messenger mService = null;
+	ArrayList<Long> mConnectionQueue = new ArrayList<Long>();
+	
+	final Messenger mMessenger = new Messenger(new IncomingHandler());
+	
+	@Override
+	protected void onCreate(Bundle savedInstanceState) {
+	    super.onCreate(savedInstanceState);
+	    if (MainActivity.isDebuggable) Log.i(TAG, "onCreate");
+	    
+	    ActionBar actionBar = getActionBar();
+	    actionBar.setNavigationMode(ActionBar.NAVIGATION_MODE_LIST);
+	    actionBar.setDisplayHomeAsUpEnabled(true);
+	    
+        if (savedInstanceState == null) {
+            // During initial setup
+        	Intent intent = getIntent();
+        	long uuid = intent.getLongExtra("uuid", 0);
+        	showConnection(uuid);
+        }
+	    
+	}
+	
+	@Override
+	public void onDirectoryItemSelected(String tag, FilePath filePath) {
+		if (mService == null) {
+			//this.queueRead(tag, filePath);
+			
+			if (MainActivity.isDebuggable) Log.i(TAG, "Gotta start the Connection Service");
+	        try {
+	        	getApplicationContext().bindService(new Intent(this, ConnectionService.class), mConnection, Context.BIND_AUTO_CREATE);
+	        } catch (SecurityException e) {
+	        	if (MainActivity.isDebuggable) Log.e(TAG, "Could not bind to service", e);
+	        }
+		} else {
+			if (filePath.isDirectory) {
+				changeDirectory(Long.parseLong(tag), filePath.name);
+				//loadDirectoryContent(Long.parseLong(tag), filePath.name);			
+			} else {
+				openSelectedItem(Long.parseLong(tag), filePath.name);
+			}
+		}
+	}
+
+	@Override
+	public void onFileSaved(Long uuid, FilePath filePath, String content) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Constructing File Save Command");
+    	Bundle bundle = new Bundle();
+    	bundle.putLong("uuid", uuid);
+    	bundle.putString("parameter", filePath.toString());
+    	bundle.putString("content", content);
+        Message msg = Message.obtain(null, ConnectionService.MSG_FILE_SAVE);
+        msg.setData(bundle);
+        msg.replyTo = mMessenger;
+		try {
+			mService.send(msg);
+		} catch (RemoteException e) {
+			e.printStackTrace();
+		}		
+	}
+	
+	
+	
+	
+	
+	
+	
+	
+    
+    
+    public void showConnection(long uuid) {
+    	if (mService == null) {
+			this.queueConnection(uuid);
+			
+			if (MainActivity.isDebuggable) Log.i(TAG, "Gotta start the Connection Service");
+	        try {
+	        	getApplicationContext().bindService(new Intent(this, ConnectionService.class), mConnection, Context.BIND_AUTO_CREATE);
+	        } catch (SecurityException e) {
+	        	if (MainActivity.isDebuggable) Log.e(TAG, "Could not bind to service", e);
+	        }
+    	} else {
+    		loadDirectoryContent(uuid, null);
+    	}
+    }
+    
+    public void queueConnection(long uuid) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Queuing connection " + Long.toString(uuid));
+    	mConnectionQueue.add(uuid);
+    }
+
+    public void showQueuedConnections() {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Working through the queue");
+    	
+    	Iterator<Long> it = mConnectionQueue.iterator();
+    	while (it.hasNext()) {
+    		long uuid = (Long) it.next();
+    		showConnection(uuid);
+    		it.remove();
+    	}
+    }
+    
+    /*
+    public void bringToFront(long uuid) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Looking for fragment with tag: " + Long.toString(uuid));
+    	FragmentManager fm = getFragmentManager();
+    	ConnectedDirectoryFragment fragment = (ConnectedDirectoryFragment)fm.findFragmentByTag(Long.toString(uuid));
+    	if (fragment == null) {
+    		if (MainActivity.isDebuggable) Log.i(TAG, "Fragment is null");
+    	} else {
+    		if (MainActivity.isDebuggable) Log.i(TAG, "Fragment is found");
+    	}
+    	
+    }
+    */
+
+    public void loadDirectoryContent(long uuid, String itemName) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Loading Directory content");
+    	Bundle bundle = new Bundle();
+    	bundle.putLong("uuid", uuid);
+    	bundle.putInt("command", ConnectionService.CMD_DIR_READ);
+    	bundle.putString("parameter", itemName);
+        Message msg = Message.obtain(null, ConnectionService.MSG_COMMAND_DISPATCH);
+        msg.setData(bundle);
+        msg.replyTo = mMessenger;
+		try {
+			mService.send(msg);
+		} catch (RemoteException e) {
+			e.printStackTrace();
+		}
+    }
+    
+    public void changeDirectory(long uuid, String itemName) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Changing Directory");
+    	Bundle bundle = new Bundle();
+    	bundle.putLong("uuid", uuid);
+    	bundle.putInt("command", ConnectionService.CMD_CHANGE_LOCATION);
+    	bundle.putString("parameter", itemName);
+        Message msg = Message.obtain(null, ConnectionService.MSG_COMMAND_DISPATCH);
+        msg.setData(bundle);
+        msg.replyTo = mMessenger;
+		try {
+			mService.send(msg);
+		} catch (RemoteException e) {
+			e.printStackTrace();
+		}
+    }
+    
+    public void openSelectedItem(long uuid, String itemName) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Loading Directory content");
+    	Bundle bundle = new Bundle();
+    	bundle.putLong("uuid", uuid);
+    	bundle.putInt("command", ConnectionService.CMD_FILE_READ);
+    	bundle.putString("parameter", itemName);
+        Message msg = Message.obtain(null, ConnectionService.MSG_COMMAND_DISPATCH);
+        msg.setData(bundle);
+        msg.replyTo = mMessenger;
+		try {
+			mService.send(msg);
+		} catch (RemoteException e) {
+			e.printStackTrace();
+		}    	
+    }
+ 
+    public void handleResponse(long uuid, ArrayList<String> files, ArrayList<String> directories) {
+    	sendResponseToDirectoryFragment(uuid, files, directories);
+    }
+    
+    public void handleResponse(long uuid, int command, String path, String response) {
+    	if (command == ConnectionService.CMD_FILE_READ) {
+	   		// display file fragment
+	    	if (MainActivity.isDebuggable) Log.i(TAG, "Displaying file: " + response);
+	    	if (MainActivity.isDebuggable) Log.i(TAG, "Looking for fragment with tag: " + Long.toString(uuid));
+	   		sendResponseToFileFragment(uuid, path, response);
+    	} else if (command == ConnectionService.CMD_FILE_WRITE) {
+    		// TODO: Should I do anything here?
+    	}
+    }
+
+    public void sendResponseToDirectoryFragment(long uuid, ArrayList<String> files, ArrayList<String> directories) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Looking for fragment with tag: " + Long.toString(uuid));
+    	FragmentManager fm = getFragmentManager();
+    	ConnectedDirectoryFragment fragment = (ConnectedDirectoryFragment)fm.findFragmentByTag(Long.toString(uuid));
+    	if (fragment == null) {
+    		if (MainActivity.isDebuggable) Log.i(TAG, "Fragment is null");
+    		// create fragment with response
+    		Bundle bundle = new Bundle();
+    		bundle.putStringArrayList("files", files);
+    		bundle.putStringArrayList("directories", directories);
+    		ConnectedDirectoryFragment newDirectory = new ConnectedDirectoryFragment();
+    		newDirectory.setArguments(bundle);
+    		FragmentTransaction transaction = fm.beginTransaction();
+    		transaction.replace(android.R.id.content, newDirectory, Long.toString(uuid));
+    		transaction.addToBackStack(null);
+    		transaction.commit();
+    	} else {
+    		fragment.processResponse(files, directories);
+    	}
+    }
+    
+    public void sendResponseToFileFragment(long uuid, String path, String response) {
+    	if (MainActivity.isDebuggable) Log.i(TAG, "Looking for fragment with tag: " + Long.toString(uuid) + ":" + path);
+    	FragmentManager fm = getFragmentManager();
+    	ConnectedFileFragment fragment = (ConnectedFileFragment)fm.findFragmentByTag(Long.toString(uuid) + ":" + path);
+    	if (fragment == null) {
+    		if (MainActivity.isDebuggable) Log.i(TAG, "Fragment is null");
+    		// create fragment with response
+    		Bundle bundle = new Bundle();
+    		bundle.putLong("uuid", uuid);
+    		bundle.putString("path", path);
+    		bundle.putString("content", response);
+    		ConnectedFileFragment newDirectory = new ConnectedFileFragment();
+    		newDirectory.setArguments(bundle);
+    		FragmentTransaction transaction = fm.beginTransaction();
+    		transaction.replace(android.R.id.content, newDirectory, Long.toString(uuid) + ":" + path);
+    		transaction.addToBackStack(null);
+    		transaction.commit();
+    	} else {
+    		fragment.processResponse(response);
+    	}
+    }
+
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    class IncomingHandler extends Handler {
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case ConnectionService.MSG_COMMAND_RETURN:
+                	Bundle cmdBundle = msg.getData();
+                	String response = cmdBundle.getString("response");
+                	if (response == null) {
+                		ArrayList<String> files = cmdBundle.getStringArrayList("files");
+                		ArrayList<String> directories = cmdBundle.getStringArrayList("directories");
+                		handleResponse(cmdBundle.getLong("uuid"), files, directories);
+                	} else {
+                		handleResponse(cmdBundle.getLong("uuid"), cmdBundle.getInt("command"), cmdBundle.getString("parameter"), response);
+                	}
+                default:
+                    super.handleMessage(msg);
+            }
+        }
+    }
+    
+    private ServiceConnection mConnection = new ServiceConnection() {
+        public void onServiceConnected(ComponentName className, IBinder service) {
+        	if (MainActivity.isDebuggable) Log.i(TAG, "Bound to service - confirmed");
+        	
+            // This is called when the connection with the service has been
+            // established, giving us the service object we can use to
+            // interact with the service.  We are communicating with our
+            // service through an IDL interface, so get a client-side
+            // representation of that from the raw service object.
+            mService = new Messenger(service);
+
+           	showQueuedConnections();
+        }
+
+        public void onServiceDisconnected(ComponentName className) {
+            // This is called when the connection with the service has been
+            // unexpectedly disconnected -- that is, its process crashed.
+            mService = null;
+
+            // As part of the sample, tell the user what happened.
+            if (MainActivity.isDebuggable) Log.e(TAG, "Disconnected from service unintentionally - confirmed");
+        }
+    };
+
+}
+
+
+    Identify any of these issues:
+    NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+NoLowMemoryResolver, LeakingInnerClass, LeakingHandler

@@ -1,0 +1,144 @@
+
+    Given the following performance issue:
+    The collection of bitmaps is a resource intensive process and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Stores bitmaps in a simple list, potentially leading to OutOfMemoryError
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+Expected fix:
+
+
+// Efficient: Uses LruCache to manage bitmap memory
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+Example 2:
+// Inefficient: Stores bitmaps in a simple list, potentially leading to OutOfMemoryError
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+Expected fix:
+
+
+// Efficient: Uses LruCache to manage bitmap memory
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /*
+ *   Copyright (c) 2009 - 2015 Carmen Alvarez
+ *
+ *   This file is part of Nounours for Android.
+ *
+ *   Nounours for Android is free software: you can redistribute it and/or modify
+ *   it under the terms of the GNU General Public License as published by
+ *   the Free Software Foundation, either version 3 of the License, or
+ *   (at your option) any later version.
+ *
+ *   Nounours for Android is distributed in the hope that it will be useful,
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *   GNU General Public License for more details.
+ *
+ *   You should have received a copy of the GNU General Public License
+ *   along with Nounours for Android.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package ca.rmen.nounours.nounours.cache;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.drawable.AnimationDrawable;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.util.Log;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import ca.rmen.nounours.Constants;
+import ca.rmen.nounours.compat.BitmapCompat;
+import ca.rmen.nounours.data.Animation;
+import ca.rmen.nounours.data.AnimationImage;
+import ca.rmen.nounours.data.Image;
+
+/**
+ * @author Carmen Alvarez
+ */
+public class AnimationCache {
+    private static final String TAG = Constants.TAG + AnimationCache.class.getSimpleName();
+
+    private final Map<String, AnimationDrawable> mAnimationCache = new HashMap<>();
+    private final Map<Bitmap, BitmapDrawable> mBitmapDrawables = new HashMap<>();
+    private final ImageCache mImageCache;
+
+    public AnimationCache(ImageCache imageCache) {
+        Log.v(TAG, "Constructor");
+        mImageCache = imageCache;
+    }
+
+    /**
+     * @return an Android animation for the given nounours animation data. This animation will not be cached for future use.
+     */
+    public AnimationDrawable createAnimation(Context context, Animation animation) {
+        AnimationDrawable animationDrawable = new AnimationDrawable();
+        // Go through the list of images in the nounours animation, "repeat"
+        // times.
+        for (int i = 0; i < animation.getRepeat(); i++) {
+            for (final AnimationImage animationImage : animation.getImages()) {
+                // Get the android image and add it to the android animation.
+                BitmapDrawable drawable = getDrawable(context, animationImage.getImage());
+                animationDrawable.addFrame(drawable, (int) (animation.getInterval() * animationImage.getDuration()));
+            }
+        }
+        return animationDrawable;
+    }
+
+    /**
+     * Store bitmap drawables for bitmaps in cache.
+     */
+    private BitmapDrawable getDrawable(Context context, Image image) {
+        final Bitmap bitmap = mImageCache.getDrawableImage(context, image);
+        BitmapDrawable result = mBitmapDrawables.get(bitmap);
+        if (result != null) return result;
+        result = BitmapCompat.createBitmapDrawable(context, bitmap);
+        mBitmapDrawables.put(bitmap, result);
+        return result;
+    }
+
+
+    public void clearAnimationCache() {
+        for (AnimationDrawable animationDrawable : mAnimationCache.values()) {
+            purgeAnimationDrawable(animationDrawable);
+        }
+        mAnimationCache.clear();
+        for (Bitmap bitmap : mBitmapDrawables.keySet()) {
+            if (bitmap != null && !bitmap.isRecycled())
+                bitmap.recycle();
+        }
+        mBitmapDrawables.clear();
+    }
+
+    private void purgeAnimationDrawable(AnimationDrawable animationDrawable) {
+        animationDrawable.stop();
+        for (int i = 0; i < animationDrawable.getNumberOfFrames(); i++) {
+            Drawable frame = animationDrawable.getFrame(i);
+            if (frame instanceof BitmapDrawable) {
+                BitmapDrawable bmDrawable = (BitmapDrawable) frame;
+                Bitmap bitmap = bmDrawable.getBitmap();
+                if (bitmap != null && !bitmap.isRecycled())
+                    bitmap.recycle();
+            }
+        }
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a performance issue related to inefficiently storing bitmaps, which could lead to an OutOfMemoryError. From the examples given, the issue arises when bitmaps are stored in a simple list, like an ArrayList, without proper memory management. The solution provided uses an LruCache to manage bitmap memory more efficiently.  First, I'll look at the code provided. The class in question is AnimationCache, which seems to handle caching of animations and bitmaps. I notice that there are two main data structures used for caching:  1. **mAnimationCache**: A Map that stores AnimationDrawable objects with keys of type String. 2. **mBitmapDrawables**: A Map that stores BitmapDrawable objects with keys of type Bitmap.  The **createAnimation** method constructs an AnimationDrawable by iterating over images and adding frames to it. For each image, it calls **getDrawable**, which retrieves or creates a BitmapDrawable and stores it in **mBitmapDrawables**.  In the **getDrawable** method, it retrieves a Bitmap from **mImageCache** and then checks if a BitmapDrawable for that Bitmap already exists in **mBitmapDrawables**. If it does, it returns the existing one; otherwise, it creates a new BitmapDrawable, stores it in the map, and returns it.  Now, the potential issue here is with how bitmaps are being stored and managed. In the examples, using a simple list to store bitmaps can lead to memory issues because bitmaps can be large, and storing many of them without proper management can consume a lot of memory, leading to OutOfMemoryErrors.  In the provided code, instead of a simple list, bitmaps are stored in a Map (**mBitmapDrawables**). While using a Map is better than a List because it allows for quicker lookups and prevents duplicates, it doesn't necessarily solve the memory issue unless there's a mechanism to limit the number of bitmaps stored or to evict older or less-used bitmaps when memory is low.  Looking at the **clearAnimationCache** method, it seems that the code does attempt to clean up by recycling bitmaps when the cache is cleared. This is a good practice, but it's a manual process and might not prevent memory issues if the cache grows too large before being cleared.  The **mImageCache** is of type ImageCache, which isn't defined in the provided code. If **mImageCache** is implemented using an LruCache or a similar memory-managed cache, then it might help mitigate the issue. However, if it's a simple cache without memory constraints, it could still lead to memory problems.  Another thing to consider is that each BitmapDrawable stored in **mBitmapDrawables** holds a reference to a Bitmap. If these bitmaps are large or numerous, they can occupy a significant amount of memory. Without a mechanism to limit the size of **mBitmapDrawables**, the application could still run into memory issues.  In the examples provided, the solution uses an LruCache, which automatically manages the cache size based on available memory and evicts the least recently used items when the cache exceeds its size limit. This is more efficient than a simple Map because it actively manages memory usage.  In the provided code, there's no indication that **mBitmapDrawables** is using an LruCache or any similar mechanism to limit its size or manage memory. Therefore, it's possible that storing a large number of BitmapDrawables could still lead to memory issues, similar to the problem described in the examples.  Additionally, the **createAnimation** method constructs an AnimationDrawable by potentially adding multiple frames, each referencing a BitmapDrawable. If these animations are not properly managed or if the references are not released when no longer needed, it could lead to memory leaks.  In summary, while the code uses Maps to store bitmaps and attempts to recycle them when clearing the cache, it lacks an automatic memory management mechanism like LruCache to prevent memory issues when dealing with a large number of bitmaps. Therefore, the performance issue of inefficient bitmap storage likely exists in the provided code.   Exists

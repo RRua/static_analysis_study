@@ -1,0 +1,166 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    /*
+ *   Graph89 - Emulator for Android
+ *  
+ *	 Copyright (C) 2012-2013  Dritan Hashorva
+ *
+ *   This program is free software: you can redistribute it and/or modify
+ *   it under the terms of the GNU General Public License as published by
+ *   the Free Software Foundation, either version 3 of the License, or
+ *   (at your option) any later version.
+ *
+ *   This program is distributed in the hope that it will be useful,
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *   GNU General Public License for more details.
+
+ *   You should have received a copy of the GNU General Public License
+ *   along with this program.  If not, see <http://www.gnu.org/licenses/>
+ */
+
+package com.graph89.controls;
+
+import java.io.File;
+import java.io.FileOutputStream;
+
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Bitmap;
+import android.media.MediaScannerConnection;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.Bisha.TI89EmuDonation.R;
+import com.graph89.common.Util;
+import com.graph89.emulationcore.EmulatorActivity;
+
+public class ScreenshotTaker
+{
+	private Context		mContext			= null;
+	private String		mScreenshotFolder	= null;
+
+	public ScreenshotTaker(Context context, String screenshotFolder)
+	{
+		mContext = context;
+		mScreenshotFolder = screenshotFolder;
+	}
+
+	public void ShowDialog()
+	{
+		final EmulatorActivity activity = (EmulatorActivity) mContext;
+
+		if (!Util.IsStorageAvailable(activity))
+		{
+			return;
+		}
+
+		final View view = LayoutInflater.from(mContext).inflate(R.layout.take_screenshot, (ViewGroup) activity.findViewById(R.id.take_screenshot_layout));
+		final TextView constantpath = (TextView) view.findViewById(R.id.take_screenshot_readonly_path);
+		final EditText filenameEdit = (EditText) view.findViewById(R.id.take_screenshot_path);
+
+		constantpath.setText(mScreenshotFolder);
+
+		String dateNow = Util.getTimestamp();
+		filenameEdit.setText(dateNow + ".png");
+		filenameEdit.setSelection(dateNow.length());
+
+		final AlertDialog d = new AlertDialog.Builder(mContext).setView(view).setTitle("Take Screenshot").setPositiveButton(android.R.string.ok, new Dialog.OnClickListener()
+		{
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+			}
+		}).setNegativeButton(android.R.string.cancel, new Dialog.OnClickListener()
+		{
+			@Override
+			public void onClick(DialogInterface d, int which)
+			{
+				activity.HideKeyboard();
+			}
+		}).create();
+
+		d.setOnShowListener(new DialogInterface.OnShowListener()
+		{
+			@Override
+			public void onShow(DialogInterface dialog)
+			{
+				Button b = d.getButton(AlertDialog.BUTTON_POSITIVE);
+				b.setOnClickListener(new View.OnClickListener()
+				{
+					@Override
+					public void onClick(View view)
+					{
+						String filename = filenameEdit.getText().toString().trim();
+						filename = filename.replace("/", "");
+
+						if (filename.length() > 0)
+						{
+							if (!filename.endsWith(".png")) filename += ".png";
+
+							filename = mScreenshotFolder + filename;
+
+							final File f = new File(filename);
+							f.getParentFile().mkdirs();
+
+							Bitmap image = EmulatorActivity.CurrentSkin.Screen.getScreenShot();
+							if (image != null)
+							{
+								try
+								{
+									FileOutputStream out = new FileOutputStream(filename);
+									image.compress(Bitmap.CompressFormat.PNG, 90, out);
+									out.close();
+
+									MediaScannerConnection.scanFile(mContext, new String[] { f.getAbsolutePath() }, null, null);
+									Util.ShowAlert((EmulatorActivity) mContext, "Screenshot", "Successfully saved emulated screen to " + filename);
+								}
+								catch (Exception e)
+								{
+									Util.ShowAlert((EmulatorActivity) mContext, "Error taking screenshot", e);
+								}
+							}
+
+							activity.HideKeyboard();
+							d.dismiss();
+						}
+					}
+				});
+			}
+		});
+		d.setCanceledOnTouchOutside(false);
+		activity.ShowKeyboard();
+		d.show();
+	}
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. Potential memory leak due to holding a strong reference to `Context`:
+   - The class `ScreenshotTaker` stores the passed `Context` in a member variable `mContext` without using a weak reference or application context. If this class outlives the lifecycle of the activity context passed, it could cause memory leaks.
+
+2. UI blocking operations on the main thread:
+   - The screenshot saving operation (getting a bitmap from `EmulatorActivity.CurrentSkin.Screen.getScreenShot()`, compressing the bitmap, writing to file, and scanning media) executes on the main/UI thread inside the positive button click listener. This may cause UI jank or ANR, especially if the bitmap is large or the storage write is slow.
+
+3. Bitmap not explicitly recycled after saving:
+   - Although modern Android versions handle bitmap memory better, explicitly calling `image.recycle()` after use could reduce memory usage in older Android versions when handling large bitmaps.
+
+4. Potential file path concatenation issue:
+   - The code concatenates `mScreenshotFolder + filename` assuming `mScreenshotFolder` ends with a separator. If it doesn't, this may cause the file path to be invalid or incorrect, leading to failed file creation.
+
+5. Exception handling is very broad:
+   - The generic `catch (Exception e)` without more granular exception types can obscure specific I/O or runtime exceptions and is less optimal for troubleshooting or recovery.
+
+6. Using `Util.ShowAlert` from potentially non-UI thread:
+   - If the screenshot saving were moved off the UI thread (recommended), invoking `Util.ShowAlert` must be run on the UI thread. Currently, this is on main thread, but if changed, the update will need to be posted back to the UI thread.
+
+Summary:
+- Main performance concern is blocking storage I/O on UI thread during bitmap compression and save.
+- Memory leak risk with holding strong reference to activity context.
+- Minor improvements possible for bitmap recycling and path handling.

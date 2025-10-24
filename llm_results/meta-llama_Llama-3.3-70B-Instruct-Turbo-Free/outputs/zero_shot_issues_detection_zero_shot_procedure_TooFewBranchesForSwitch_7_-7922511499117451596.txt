@@ -1,0 +1,215 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package agersant.polaris;
+
+import android.media.AudioManager;
+import android.media.MediaDataSource;
+import android.media.MediaPlayer;
+
+/**
+ * Created by agersant on 12/6/2016.
+ */
+
+public class PolarisMediaPlayer
+		implements
+		MediaPlayer.OnPreparedListener,
+		MediaPlayer.OnErrorListener,
+		MediaPlayer.OnCompletionListener {
+
+	private MediaPlayer player;
+	private MediaPlayer.OnCompletionListener onCompletionListener;
+	private MediaPlayer.OnErrorListener onErrorListener;
+	private State state;
+	private boolean pause;
+	private Float seekTarget;
+
+	PolarisMediaPlayer() {
+		seekTarget = null;
+		pause = false;
+		state = State.IDLE;
+		player = new MediaPlayer();
+		player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+		player.setOnPreparedListener(this);
+		player.setOnCompletionListener(this);
+		player.setOnErrorListener(this);
+	}
+
+	@Override
+	public void onCompletion(MediaPlayer mediaPlayer) {
+		state = State.PLAYBACK_COMPLETED;
+		if (onCompletionListener != null) {
+			onCompletionListener.onCompletion(mediaPlayer);
+		}
+	}
+
+	void setOnCompletionListener(MediaPlayer.OnCompletionListener listener) {
+		onCompletionListener = listener;
+	}
+
+	void setOnErrorListener(MediaPlayer.OnErrorListener listener) {
+		onErrorListener = listener;
+	}
+
+	@Override
+	public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+		state = State.ERROR;
+		if (onErrorListener != null) {
+			return onErrorListener.onError(mediaPlayer, what, extra);
+		}
+		return false;
+	}
+
+	@Override
+	public void onPrepared(MediaPlayer mediaPlayer) {
+		state = State.PREPARED;
+
+		player.start();
+		state = State.STARTED;
+
+		if (seekTarget != null) {
+			seekTo(seekTarget);
+			seekTarget = null;
+		}
+
+		if (pause) {
+			pause();
+		}
+	}
+
+	void setDataSource(MediaDataSource media) {
+		state = State.INITIALIZED;
+		player.setDataSource(media);
+	}
+
+	void prepareAsync() {
+		state = State.PREPARING;
+		player.prepareAsync();
+	}
+
+	void pause() {
+		pause = true;
+		switch (state) {
+			case STARTED:
+				state = State.PAUSED;
+				player.pause();
+				break;
+		}
+	}
+
+	void reset() {
+		state = State.IDLE;
+		pause = false;
+		seekTarget = null;
+		player.reset();
+	}
+
+	void release() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case END:
+				break;
+			default:
+				player.release();
+		}
+		state = State.END;
+	}
+
+	void resume() {
+		pause = false;
+		switch (state) {
+			case PREPARED:
+			case PAUSED:
+			case PLAYBACK_COMPLETED:
+				state = State.STARTED;
+				player.start();
+				if (seekTarget != null) {
+					seekTo(seekTarget);
+					seekTarget = null;
+				}
+				break;
+		}
+	}
+
+	boolean isPlaying() {
+		if (pause) {
+			return false;
+		}
+		switch (state) {
+			case PREPARING:
+			case STARTED:
+				return true;
+		}
+		return false;
+	}
+
+	void seekTo(float progress) {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				seekTarget = progress;
+				break;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return;
+			case PLAYBACK_COMPLETED:
+				resume();
+				// Fallthrough
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = (int) (progress * player.getDuration());
+				player.seekTo(duration);
+			}
+		}
+	}
+
+	float getProgress() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				if (seekTarget != null) {
+					return seekTarget;
+				}
+				return 0.f;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return 0.f;
+			case PLAYBACK_COMPLETED:
+				return 1.f;
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = player.getDuration();
+				int position = player.getCurrentPosition();
+				return (float) position / duration;
+			}
+		}
+		return 0;
+	}
+
+	private enum State {
+		IDLE,
+		INITIALIZED,
+		PREPARING,
+		PREPARED,
+		STARTED,
+		STOPPED,
+		PAUSED,
+		PLAYBACK_COMPLETED,
+		END,
+		ERROR,
+	}
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `MediaPlayer` object is not released in all cases. The `release()` method should be called in a `finally` block or when the object is no longer needed to prevent memory leaks.  2. **Potential NullPointerException**: In the `onError()` method, the `onErrorListener` is not checked for null before calling its `onError()` method. This could lead to a `NullPointerException` if `onErrorListener` is null.  3. **Inconsistent State Transitions**: The state transitions in the `pause()` and `resume()` methods are not consistent. For example, when resuming from a paused state, the state is set to `STARTED` but the `seekTo()` method is called which can change the state again.  4. **Unnecessary SeekTo Call**: In the `onPrepared()` method, `seekTo()` is called with the `seekTarget` value. However, if `seekTarget` is null, this call is unnecessary and can cause the player to seek to the beginning of the media.  5. **Incorrect Progress Calculation**: In the `getProgress()` method, the progress is calculated as a float value between 0 and 1. However, if the duration of the media is 0, this calculation will result in a division by zero error.  6. **Unused State**: The `STOPPED` state is defined in the `State` enum but is not used anywhere in the code. This state can be removed to simplify the code.  7. **Lack of Synchronization**: The `state` variable is accessed and modified by multiple methods without proper synchronization. This can lead to inconsistent state transitions and other concurrency issues.  8. **No Error Handling for setDataSource**: The `setDataSource()` method does not handle any errors that may occur when setting the data source. This can lead to unexpected behavior if an error occurs.  9. **No Error Handling for prepareAsync**: The `prepareAsync()` method does not handle any errors that may occur during preparation. This can lead to unexpected behavior if an error occurs.  10. **No Handling for MediaPlayer Errors**: The `onError()` method is called when an error occurs during playback. However, this method does not handle the error in any way, it simply returns false. This can lead to unexpected behavior if an error occurs.

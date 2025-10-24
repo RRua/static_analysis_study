@@ -1,0 +1,463 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package aws.apps.usbDeviceEnumerator;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.net.URLConnection;
+import java.text.MessageFormat;
+import java.util.HashMap;
+
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.app.Fragment;
+import android.app.FragmentTransaction;
+import android.app.ProgressDialog;
+import android.app.TabActivity;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
+import android.os.AsyncTask;
+import android.os.Bundle;
+import android.os.Environment;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ArrayAdapter;
+import android.widget.LinearLayout.LayoutParams;
+import android.widget.ListView;
+import android.widget.TabHost;
+import android.widget.TabHost.OnTabChangeListener;
+import android.widget.TabHost.TabSpec;
+import android.widget.TabWidget;
+import android.widget.TextView;
+import android.widget.Toast;
+import aws.apps.usbDeviceEnumerator.MyUsb.MyUsbDevice;
+import aws.apps.usbDeviceEnumerator.MyUsb.MyUsbManager;
+import aws.apps.usbDeviceEnumerator.ui.MyAlertBox;
+import aws.apps.usbDeviceEnumerator.util.UsefulBits;
+import aws.apps.usbDeviceEnumerator.util.UsefulBits.SOFTWARE_INFO;
+
+enum MENU_BUTTONS {
+	ABOUT, UPDATE_DB;
+
+	public static MENU_BUTTONS lookUpByOrdinal(int i) {
+		return MENU_BUTTONS.values()[i];
+	}
+}
+
+public class Act_UsbDeviceEnumerator extends TabActivity{
+	final String TAG =  this.getClass().getName();
+	final int DIALOGUE_UPDATE_DB = 0;
+	
+	private final static String TAB_ANDROID_INFO = "Android";
+	private final static String TAB_LINUX_INFO = "Linux";
+	
+	
+	private UsefulBits uB;
+	private ProgressDialog dlProgressDialog;
+	private String usbDbDirectory = "";
+	private String usbDbFullPath = "";
+
+	private String companyDbDirectory = "";
+	private String companyDbFullPath = "";
+
+	private String companyLogoZipDirectory = "";
+	private String companyLogoZipFullPath = "";
+
+	ListView listUsbAndroid;
+	TextView tvDeviceCountAndroid;
+
+	ListView listUsbLinux;
+	TextView tvDeviceCountLinux;
+
+	UsbManager usbManAndroid;
+	MyUsbManager usbManagerLinux;
+	
+	private TabHost tabHost;
+	TabWidget tabWidget;
+	HashMap<String, UsbDevice> androidUsbDeviceList;
+	HashMap<String, MyUsbDevice> linuxUsbDeviceList;
+
+	/** Called when the activity is first created. */
+	@Override
+	public void onCreate(Bundle savedInstanceState) {
+		super.onCreate(savedInstanceState);
+		setContentView(R.layout.main);
+		uB = new UsefulBits(this);
+		usbManAndroid = (UsbManager) getSystemService(Context.USB_SERVICE);
+		usbManagerLinux = new MyUsbManager();
+		tvDeviceCountAndroid = (TextView) findViewById(R.id.lbl_devices_api);
+		tvDeviceCountLinux = (TextView) findViewById(R.id.lbl_devices_linux);
+
+		tabHost = getTabHost();
+		tabWidget = getTabWidget();
+
+		listUsbAndroid = (ListView) findViewById(R.id.usb_list_api);
+		listUsbAndroid.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+		listUsbAndroid.setOnItemClickListener(new OnItemClickListener() {
+
+			@Override
+			public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+				stackAFragment(((TextView) view).getText().toString());
+				listUsbAndroid.setItemChecked(position, true);
+			}
+		});
+		View emptyView = getListViewEmptyView(getString(R.string.label_empty_list));
+		((ViewGroup)listUsbAndroid.getParent()).addView(emptyView);
+		listUsbAndroid.setEmptyView(emptyView);
+		///
+		listUsbLinux = (ListView) findViewById(R.id.usb_list_linux);
+		listUsbLinux.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+		listUsbLinux.setOnItemClickListener(new OnItemClickListener() {
+
+			@Override
+			public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+				stackAFragment( linuxUsbDeviceList.get(((TextView) view).getText().toString()));
+				listUsbLinux.setItemChecked(position, true);
+			}
+		});
+
+		emptyView = getListViewEmptyView(getString(R.string.label_empty_list));
+		((ViewGroup)listUsbLinux.getParent()).addView(emptyView);
+		listUsbLinux.setEmptyView(emptyView);
+
+		setupTabs();
+
+		doDbPathStuff();
+		refreshUsbDevices();
+	}
+
+	private void setupTabs() {
+		tabHost.setup(); // you must call this before adding your tabs!
+		tabHost.addTab(newTab(TAB_ANDROID_INFO, R.string.label_tab_api, R.id.tab_1));
+		tabHost.addTab(newTab(TAB_LINUX_INFO, R.string.label_tab_linux, R.id.tab_2));
+
+		for (int i = 0; i < tabWidget.getChildCount(); i ++){
+			final TextView tv = (TextView) tabWidget.getChildAt(i).findViewById(android.R.id.title);        
+			tv.setTextColor(this.getResources().getColorStateList(R.drawable.tab_text_selector));
+		}
+		
+		tabHost.setOnTabChangedListener(new OnTabChangeListener() {
+
+	        @Override
+	        public void onTabChanged(String tabId) {
+	           int position = -1;
+	        	
+	           if(tabId.equals(TAB_ANDROID_INFO)){
+	        	   position = listUsbAndroid.getCheckedItemPosition();
+	        	   if(position != ListView.INVALID_POSITION){
+	        		   String text = (String) listUsbAndroid.getItemAtPosition(position);
+	        		   stackAFragment(text);
+	        	   }else{
+	        		   stackAFragment(new String());
+	        	   }
+	           }
+	           else if(tabId.equals(TAB_LINUX_INFO)){
+	        	   position = listUsbLinux.getCheckedItemPosition();
+	        	   if(position != ListView.INVALID_POSITION){
+	        		   String text = (String) listUsbLinux.getItemAtPosition(position);
+	        		   stackAFragment(linuxUsbDeviceList.get(text));
+	        	   }else{
+	        		   stackAFragment(new String());
+	        	   }
+	           }
+	        }
+	    });
+	}
+
+	private TabSpec newTab(String tag, int labelId, int tabContentId) {
+		TabSpec tabSpec = tabHost.newTabSpec(tag);
+		tabSpec.setIndicator(tag);
+		tabSpec.setContent(tabContentId);
+		return tabSpec;
+	}
+
+	private View getListViewEmptyView(String text){
+		TextView emptyView = new TextView(getApplicationContext());
+		emptyView.setLayoutParams(new LayoutParams(LayoutParams.FILL_PARENT, LayoutParams.FILL_PARENT));
+		emptyView.setText(text);
+		emptyView.setTextSize(20f);
+		emptyView.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+		return emptyView;
+	}
+
+	private void doDbPathStuff(){
+		usbDbDirectory = Environment.getExternalStorageDirectory() + getString(R.string.sd_db_location_usb);
+		usbDbFullPath = usbDbDirectory + getString(R.string.sd_db_name_usb);
+
+		companyDbDirectory = Environment.getExternalStorageDirectory() + getString(R.string.sd_db_location_company);
+		companyDbFullPath = companyDbDirectory + getString(R.string.sd_db_name_company);
+
+		companyLogoZipDirectory = Environment.getExternalStorageDirectory() + getString(R.string.sd_zip_location_company);
+		companyLogoZipFullPath = companyLogoZipDirectory + getString(R.string.sd_zip_name_company);
+
+		// Prompt user to DL db if it is missing.
+		if (!new File(usbDbFullPath).exists()){
+			uB.ShowAlert(getString(R.string.alert_db_not_found_title), 
+					getString(R.string.alert_db_not_found_instructions), 
+					getString(android.R.string.ok));
+			Log.e(TAG, "^ Database not found: " + usbDbFullPath);
+			return;
+		}
+	}
+
+	private void refreshUsbDevices(){
+
+		// Getting devices from API
+		{
+			androidUsbDeviceList = usbManAndroid.getDeviceList();
+			String[] androidUsbArray = androidUsbDeviceList.keySet().toArray(new String[androidUsbDeviceList.keySet().size()]);
+       
+			ArrayAdapter<String> usbDeviceAdaptorAndroid = new ArrayAdapter<String>(getApplicationContext(), R.layout.list_item, androidUsbArray);
+			listUsbAndroid.setAdapter(usbDeviceAdaptorAndroid);
+			tvDeviceCountAndroid.setText("Device List (" + androidUsbDeviceList.size()+ "):");
+		}
+		
+		// Getting devices from Linux subsystem
+		{
+			linuxUsbDeviceList = usbManagerLinux.getUsbDevices();
+			String[] linuxUsbArray = linuxUsbDeviceList.keySet().toArray(new String[linuxUsbDeviceList.keySet().size()]);
+			
+			ArrayAdapter<String> usbDeviceAdaptorLinux = new ArrayAdapter<String>(getApplicationContext(), R.layout.list_item, linuxUsbArray);
+			listUsbLinux.setAdapter(usbDeviceAdaptorLinux);
+			tvDeviceCountLinux.setText("Device List (" + linuxUsbDeviceList.size()+ "):");
+			//MyAlertBox.create(this, MyUsbManager.getUsbInfo(), "Linux Result:", getString(android.R.string.ok)).show();
+		}
+	}
+
+	private void stackAFragment(String usbKey) {
+		Fragment f = new Frag_UsbDeviceInfoAndroid(usbKey);
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		ft.replace(R.id.fragment_container, f);
+		ft.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_OPEN);
+		//ft.addToBackStack(null);
+		ft.commit();
+	}
+
+	private void stackAFragment(MyUsbDevice usbDevice) {
+		Fragment f = new Frag_UsbDeviceInfoLinux(usbDevice);
+		FragmentTransaction ft = getFragmentManager().beginTransaction();
+		ft.replace(R.id.fragment_container, f);
+		ft.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_OPEN);
+		//ft.addToBackStack(null);
+		ft.commit();
+	}
+	
+	/** Creates the menu items */
+	public boolean onCreateOptionsMenu(Menu menu) {
+		MenuInflater inflater = getMenuInflater();
+		inflater.inflate(R.menu.main_menu, menu);
+		return true;
+	}
+
+	/** Handles item selections */
+	public boolean onOptionsItemSelected(MenuItem item) {
+		switch (item.getItemId()) {
+		case R.id.menu_about:
+			String text = "";
+			String title = "";
+
+			text += uB.getSoftwareInfo(SOFTWARE_INFO.CHANGELOG);
+			text += "\n\n";
+			text += uB.getSoftwareInfo(SOFTWARE_INFO.NOTES);
+			text += "\n\n";
+			text += uB.getSoftwareInfo(SOFTWARE_INFO.ACKNOWLEDGEMENTS);
+			text += "\n\n";
+			text += uB.getSoftwareInfo(SOFTWARE_INFO.COPYRIGHT);
+			title = uB.getSoftwareInfo(SOFTWARE_INFO.NAME) + " v"
+					+ uB.getSoftwareInfo(SOFTWARE_INFO.VERSION);
+
+			MyAlertBox.create(this, text, title, getString(android.R.string.ok)).show();
+			return true;
+		case R.id.menu_update_db:
+			if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
+				Log.d(TAG, "^ SD card not available.");
+				uB.showToast(getString(R.string.sd_not_available), Toast.LENGTH_SHORT, Gravity.TOP,0,0);
+				return true;
+			}
+
+			if (!uB.createDirectories(usbDbDirectory)){return true;}
+			if (!uB.createDirectories(companyDbDirectory)){return true;}
+			if (!uB.createDirectories(companyLogoZipDirectory)){return true;}
+
+			if (!uB.isOnline()){  // If we are not online, cancel everything
+				uB.ShowAlert(
+						getString(R.string.text_device_offline), 
+						getString(R.string.text_device_offline_instructions), 
+						getString(android.R.string.ok));
+				return true;
+			}
+
+			AlertDialog.Builder builder = new AlertDialog.Builder(this);
+			builder.setMessage(getString(R.string.alert_update_db))
+			.setPositiveButton(getString(android.R.string.yes), new DialogInterface.OnClickListener(){
+				@Override
+				public void onClick(DialogInterface dialog, int which) {
+					showDialog(DIALOGUE_UPDATE_DB);
+
+					String[][] files = {
+							{getString(R.string.url_usb_db), 			usbDbFullPath},
+							{getString(R.string.url_company_db),		companyDbFullPath},
+							{getString(R.string.url_company_logo_zip), 	companyLogoZipFullPath}
+					};
+					new DownloadFile().execute(files);
+				}
+
+			})
+			.setNegativeButton(getString(android.R.string.no), null).show();
+			return true;
+		case R.id.menu_refresh:
+			refreshUsbDevices();
+			return true;
+		}
+		return false;
+	}
+
+	@Override
+	protected Dialog onCreateDialog(int id) {
+		switch (id) {
+		case DIALOGUE_UPDATE_DB:
+			dlProgressDialog = new ProgressDialog(this);
+			dlProgressDialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+			dlProgressDialog.setCancelable(false);
+			dlProgressDialog.setTitle(getString(R.string.text_downloading_files));
+			dlProgressDialog.setMax(100);
+
+			return dlProgressDialog;
+		default:
+			return null;
+		}
+	}
+
+	@Override
+	protected void onPrepareDialog(int id, Dialog dialog) {
+		switch (id) {
+		case DIALOGUE_UPDATE_DB:
+			dlProgressDialog.setTitle(getString(R.string.text_downloading_files));
+			dlProgressDialog.setProgress(0);
+		}
+	}
+
+	private class DownloadFile extends AsyncTask<String[][], Integer, Boolean>{
+		// This is the message which will be shown on the progress bar
+		MessageFormat form = new MessageFormat("Downloading file: {0} of {1}...");
+
+		@Override
+		protected Boolean doInBackground(String[][]... list) {
+			int count;
+
+			URL url;
+			String filePath = "";
+			URLConnection conection;
+			InputStream is;
+			OutputStream os;
+			Boolean bOK = true;
+
+			String[][] pair = list[0];
+			for(int i = 0; i < list[0].length; i++){
+				try {
+					url = new URL(pair[i][0]);
+					filePath = pair[i][1];
+
+					Log.d(TAG, "^ Downloading: " + url);
+					Log.d(TAG, "^ To         : " + filePath);
+
+					conection = url.openConnection();
+					conection.connect();
+					int lenghtOfFile = conection.getContentLength();
+
+					// download the file
+					is = new BufferedInputStream(url.openStream());
+					os = new FileOutputStream(filePath);
+
+					byte data[] = new byte[1024];
+
+					long total = 0;
+
+					while ((count = is.read(data)) != -1) {
+						total += count;
+						// The first number is the current file
+						// The second is the total number of files to download
+						// The third is the current progress
+						publishProgress(i+1, list[0].length, (int)(total*100/lenghtOfFile));
+						os.write(data, 0, count);
+					}
+
+					os.flush();
+					os.close();
+					is.close();
+				} catch (Exception e) {
+					Log.e(TAG, "^ Error while downloading.", e);
+					bOK = false;
+					e.printStackTrace();
+				}
+			}
+			return bOK;
+		}
+
+		@Override
+		protected void onPostExecute(Boolean result) {
+
+			if(result){ // The download is ok.
+				Toast.makeText(Act_UsbDeviceEnumerator.this, getString(R.string.download_ok), Toast.LENGTH_SHORT).show();
+			}else{     // There was an error.
+				Toast.makeText(Act_UsbDeviceEnumerator.this, getString(R.string.download_error), Toast.LENGTH_SHORT).show();
+			}
+
+			Log.d(TAG, "^ Dismissing dialogue");
+			dismissDialog(DIALOGUE_UPDATE_DB);
+		}
+
+		@Override
+		public void onProgressUpdate(Integer... args){
+			Object[] testArgs = {args[0],args[1]};
+
+			dlProgressDialog.setTitle(form.format(testArgs));
+			dlProgressDialog.setProgress(args[2]);
+		}
+	}
+}
+
+    Identify any of these issues:
+    NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UnclosedCloseable, LeakingInnerClass, HeavyAsyncTask, DataTransmissionWithoutCompression, InefficientSQLQuery, BitmapFormatUsage, LifecycleContainment, EarlyResourceBinding

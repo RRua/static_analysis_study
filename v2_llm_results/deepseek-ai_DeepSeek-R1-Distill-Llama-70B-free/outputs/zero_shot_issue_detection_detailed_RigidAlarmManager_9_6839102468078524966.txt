@@ -1,0 +1,268 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2012 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.android.deskclock;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.SharedPreferences.OnSharedPreferenceChangeListener;
+import android.os.Bundle;
+import android.os.Handler;
+import android.preference.PreferenceManager;
+import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.View.OnTouchListener;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+import android.view.animation.AnimationUtils;
+import android.widget.ListView;
+
+import com.android.deskclock.worldclock.WorldClockAdapter;
+
+/**
+ * Fragment that shows  the clock (analog or digital), the next alarm info and the world clock.
+ */
+
+public class ClockFragment extends DeskClockFragment implements OnSharedPreferenceChangeListener {
+
+    private static final String BUTTONS_HIDDEN_KEY = "buttons_hidden";
+    private final static String TAG = "ClockFragment";
+
+    private View mButtons;
+    private boolean mButtonsHidden = false;
+    private View mDigitalClock, mAnalogClock, mClockFrame;
+    private WorldClockAdapter mAdapter;
+    private ListView mList;
+    private SharedPreferences mPrefs;
+    private String mDateFormat;
+    private String mDateFormatForAccessibility;
+    private String mDefaultClockStyle;
+    private String mClockStyle;
+
+    private PendingIntent mQuarterlyIntent;
+    private final BroadcastReceiver mIntentReceiver = new BroadcastReceiver() {
+            @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            boolean changed = action.equals(Intent.ACTION_TIME_CHANGED)
+                    || action.equals(Intent.ACTION_TIMEZONE_CHANGED)
+                    || action.equals(Intent.ACTION_LOCALE_CHANGED);
+            if (changed || action.equals(Utils.ACTION_ON_QUARTER_HOUR)) {
+                Utils.updateDate(mDateFormat, mDateFormatForAccessibility,mClockFrame);
+                if (mAdapter != null) {
+                    // *CHANGED may modify the need for showing the Home City
+                    if (changed && (mAdapter.hasHomeCity() != mAdapter.needHomeCity())) {
+                        mAdapter.reloadData(context);
+                    } else {
+                        mAdapter.notifyDataSetChanged();
+                    }
+                    // Reloading the cities list with new localized names
+                    if (action.equals(Intent.ACTION_LOCALE_CHANGED)) {
+                        mAdapter.loadCitiesDb(context);
+                        mAdapter.notifyDataSetChanged();
+                    }
+                }
+            }
+            if (changed || action.equals(Alarms.ALARM_DONE_ACTION)
+                    || action.equals(Alarms.ALARM_SNOOZE_CANCELLED)) {
+                Utils.refreshAlarm(getActivity(), mClockFrame);
+            }
+        }
+    };
+
+    private final Handler mHandler = new Handler();
+
+    public ClockFragment() {
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container,
+                             Bundle icicle) {
+        // Inflate the layout for this fragment
+        View v = inflater.inflate(R.layout.clock_fragment, container, false);
+        mButtons = v.findViewById(R.id.clock_buttons);
+        if (icicle != null) {
+            mButtonsHidden = icicle.getBoolean(BUTTONS_HIDDEN_KEY, false);
+        }
+        mList = (ListView)v.findViewById(R.id.cities);
+        mList.setDivider(null);
+        View headerView = inflater.inflate(R.layout.blank_header_view, mList, false);
+        mList.addHeaderView(headerView);
+        mClockFrame = inflater.inflate(R.layout.main_clock_frame, mList, false);
+        mDigitalClock = mClockFrame.findViewById(R.id.digital_clock);
+        mAnalogClock = mClockFrame.findViewById(R.id.analog_clock);
+        mList.addHeaderView(mClockFrame, null, false);
+        View footerView = inflater.inflate(R.layout.blank_footer_view, mList, false);
+        footerView.setBackgroundResource(R.color.blackish);
+        mList.addFooterView(footerView);
+        mAdapter = new WorldClockAdapter(getActivity());
+        mList.setAdapter(mAdapter);
+        mList.setOnTouchListener(new OnTouchListener() {
+            private final float MAX_MOVEMENT_ALLOWED = 20;
+            private float mLastTouchX, mLastTouchY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case (MotionEvent.ACTION_DOWN):
+                        long time = Utils.getTimeNow();
+                        mHandler.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                startActivity(new Intent(getActivity(), ScreensaverActivity.class));
+                            }
+                        }, ViewConfiguration.getLongPressTimeout());
+                        mLastTouchX = event.getX();
+                        mLastTouchY = event.getY();
+                        break;
+                    case (MotionEvent.ACTION_MOVE):
+                        float xDiff = Math.abs(event.getX()-mLastTouchX);
+                        float yDiff = Math.abs(event.getY()-mLastTouchY);
+                        if (xDiff >= MAX_MOVEMENT_ALLOWED || yDiff >= MAX_MOVEMENT_ALLOWED) {
+                            mHandler.removeCallbacksAndMessages(null);
+                        }
+                        break;
+                    default:
+                        mHandler.removeCallbacksAndMessages(null);
+                }
+                return false;
+            }
+        });
+        mPrefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
+        mDefaultClockStyle = getActivity().getResources().getString(R.string.default_clock_style);
+        return v;
+    }
+
+    @Override
+    public void onResume () {
+        super.onResume();
+        mPrefs.registerOnSharedPreferenceChangeListener(this);
+        mDateFormat = getString(R.string.abbrev_wday_month_day_no_year);
+        mDateFormatForAccessibility = getString(R.string.full_wday_month_day_no_year);
+
+        long alarmOnQuarterHour = Utils.getAlarmOnQuarterHour();
+        mQuarterlyIntent = PendingIntent.getBroadcast(
+                getActivity(), 0, new Intent(Utils.ACTION_ON_QUARTER_HOUR), 0);
+        ((AlarmManager) getActivity().getSystemService(Context.ALARM_SERVICE)).setRepeating(
+                AlarmManager.RTC, alarmOnQuarterHour, AlarmManager.INTERVAL_FIFTEEN_MINUTES,
+                mQuarterlyIntent);
+        // Besides monitoring when quarter-hour changes, monitor other actions that
+        // effect clock time
+        IntentFilter filter = new IntentFilter(Utils.ACTION_ON_QUARTER_HOUR);
+        filter.addAction(Alarms.ALARM_DONE_ACTION);
+        filter.addAction(Alarms.ALARM_SNOOZE_CANCELLED);
+        filter.addAction(Intent.ACTION_TIME_CHANGED);
+        filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        filter.addAction(Intent.ACTION_LOCALE_CHANGED);
+        getActivity().registerReceiver(mIntentReceiver, filter);
+
+        mButtons.setAlpha(mButtonsHidden ? 0 : 1);
+
+        // Resume can invoked after changing the cities list or a change in locale
+        if (mAdapter != null) {
+            mAdapter.loadCitiesDb(getActivity());
+            mAdapter.reloadData(getActivity());
+        }
+        // Resume can invoked after changing the clock style.
+        View clockView = Utils.setClockStyle(getActivity(), mDigitalClock, mAnalogClock,
+                SettingsActivity.KEY_CLOCK_STYLE);
+        mClockStyle = (clockView == mDigitalClock ?
+                Utils.CLOCK_TYPE_DIGITAL : Utils.CLOCK_TYPE_ANALOG);
+        mAdapter.notifyDataSetChanged();
+
+        Utils.updateDate(mDateFormat, mDateFormatForAccessibility,mClockFrame);
+        Utils.refreshAlarm(getActivity(), mClockFrame);
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        mPrefs.unregisterOnSharedPreferenceChangeListener(this);
+        ((AlarmManager) getActivity().getSystemService(Context.ALARM_SERVICE)).cancel(
+                mQuarterlyIntent);
+        getActivity().unregisterReceiver(mIntentReceiver);
+    }
+
+    @Override
+    public void onSaveInstanceState (Bundle outState) {
+        outState.putBoolean(BUTTONS_HIDDEN_KEY, mButtonsHidden);
+        super.onSaveInstanceState(outState);
+    }
+
+    public void showButtons(boolean show) {
+        if (mButtons == null) {
+            return;
+        }
+        if (show && mButtonsHidden) {
+            mButtons.startAnimation(
+                    AnimationUtils.loadAnimation(getActivity(), R.anim.unhide));
+            mButtonsHidden = false;
+        } else if (!show && !mButtonsHidden) {
+            mButtons.startAnimation(
+                    AnimationUtils.loadAnimation(getActivity(), R.anim.hide));
+            mButtonsHidden = true;
+        }
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+        if (key == SettingsActivity.KEY_CLOCK_STYLE) {
+            mClockStyle = prefs.getString(SettingsActivity.KEY_CLOCK_STYLE, mDefaultClockStyle);
+            mAdapter.notifyDataSetChanged();
+        }
+    }
+ }
+
+
+    Identify any of these issues:
+    ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+this doesn't apply.  21. **CollectionOfViews**: There's no collection of views being stored, so this isn't relevant.  22. **StaticBitmap**: No static bitmaps are declared, so this doesn't apply.  23. **StaticContext**: There's a static `Handler` but no static `Context` fields, so this isn't an issue.  24. **StaticView**: No static views are held, so this doesn't apply.  25. **StaticFieldLeak**: There are no static fields that could cause leaks, so this isn't relevant.  After reviewing each potential issue, the ones that apply to the provided code are:  - **ImmortalityBug**: Due to starting an activity from a background operation. - **RigidAlarmManager**: Using `setRepeating` instead of `setInexactRepeating`. - **InfoWarningFCM**: Using polling with `AlarmManager` where FCM might be more efficient. - **CheckMetadata**: Lack of caching in the `BroadcastReceiver`.  These are the issues that can be statically detected from the given code.   ImmortalityBug, RigidAlarmManager, InfoWarningFCM, CheckMetadata

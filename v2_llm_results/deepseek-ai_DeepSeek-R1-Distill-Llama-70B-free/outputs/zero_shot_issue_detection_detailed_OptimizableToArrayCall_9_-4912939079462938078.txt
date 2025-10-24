@@ -1,0 +1,314 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.mendhak.gpslogger.senders.customurl;
+
+import android.location.Location;
+import android.os.Bundle;
+
+import com.birbit.android.jobqueue.JobManager;
+import com.mendhak.gpslogger.common.AppSettings;
+import com.mendhak.gpslogger.common.BundleConstants;
+import com.mendhak.gpslogger.common.PreferenceHelper;
+import com.mendhak.gpslogger.common.SerializableLocation;
+import com.mendhak.gpslogger.common.Strings;
+import com.mendhak.gpslogger.common.Systems;
+import com.mendhak.gpslogger.common.events.UploadEvents;
+import com.mendhak.gpslogger.common.slf4j.Logs;
+import com.mendhak.gpslogger.loggers.csv.CSVFileLogger;
+import com.mendhak.gpslogger.loggers.customurl.CustomUrlJob;
+import com.mendhak.gpslogger.loggers.customurl.CustomUrlRequest;
+import com.mendhak.gpslogger.senders.FileSender;
+import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVRecord;
+import org.slf4j.Logger;
+import java.io.File;
+import java.io.FileReader;
+import java.io.Reader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class CustomUrlManager extends FileSender {
+
+    private final PreferenceHelper preferenceHelper;
+    private static final Logger LOG = Logs.of(CustomUrlManager.class);
+
+    public CustomUrlManager(PreferenceHelper preferenceHelper){
+        this.preferenceHelper = preferenceHelper;
+    }
+
+    @Override
+    public void uploadFile(List<File> files) {
+        boolean foundFileToSend = false;
+        for (File f : files) {
+            if (f.getName().endsWith(".csv")) {
+                foundFileToSend = true;
+                List<SerializableLocation> locations = getLocationsFromCSV(f);
+                LOG.debug(locations.size() + " points were read from " + f.getName());
+                sendLocations(locations.toArray(new SerializableLocation[locations.size()]), f);
+            }
+        }
+
+        if(!foundFileToSend){
+            LOG.warn("Custom URL auto sender requires a CSV file to be present.");
+        }
+    }
+
+    private List<SerializableLocation> getLocationsFromCSV(File f) {
+        List<SerializableLocation> locations = new ArrayList<>();
+        try {
+            Reader in = new FileReader(f);
+            CSVFormat header = CSVFormat.DEFAULT.builder().setHeader(
+                    CSVFileLogger.getCSVFileHeaders())
+                    .setDelimiter(preferenceHelper.getCSVDelimiter())
+                    .setSkipHeaderRecord(true)
+                    .build();
+
+            Iterable<CSVRecord> records = header.parse(in);
+            for(CSVRecord record : records){
+                Location csvLoc = new Location(record.get(CSVFileLogger.FIELDS.PROVIDER));
+                csvLoc.setTime(Long.parseLong(record.get(CSVFileLogger.FIELDS.TIMESTAMP_MILLIS)));
+                csvLoc.setLatitude(Double.parseDouble( unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.LAT)) ));
+                csvLoc.setLongitude(Double.parseDouble( unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.LON)) ));
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.ELEVATION))){
+                    csvLoc.setAltitude(Double.parseDouble( unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.ELEVATION))));
+                }
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.ACCURACY))){
+                    csvLoc.setAccuracy(Float.parseFloat( unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.ACCURACY))));
+                }
+
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.BEARING))){
+                    csvLoc.setBearing(Float.parseFloat( unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.BEARING))));
+                }
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.SPEED))){
+                    csvLoc.setSpeed(Float.parseFloat(unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.SPEED))));
+                }
+
+                Bundle b = new Bundle();
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.SATELLITES))){
+                    b.putInt(BundleConstants.SATELLITES_FIX, Integer.parseInt(record.get(CSVFileLogger.FIELDS.SATELLITES)));
+                }
+
+                b.putString(BundleConstants.HDOP, unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.HDOP)));
+                b.putString(BundleConstants.VDOP, unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.VDOP)));
+                b.putString(BundleConstants.PDOP, unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.PDOP)));
+
+                b.putString(BundleConstants.GEOIDHEIGHT, unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.GEOID_HEIGHT)));
+                b.putString(BundleConstants.AGEOFDGPSDATA, record.get(CSVFileLogger.FIELDS.AGE_OF_DGPS_DATA));
+                b.putString(BundleConstants.DGPSID, record.get(CSVFileLogger.FIELDS.DGPS_ID));
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.BATTERY))){
+                    b.putInt(BundleConstants.BATTERY_LEVEL, Integer.parseInt(record.get(CSVFileLogger.FIELDS.BATTERY)));
+                }
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.BATTERY_CHARGING))){
+                    b.putBoolean(BundleConstants.BATTERY_CHARGING, Boolean.parseBoolean(record.get(CSVFileLogger.FIELDS.BATTERY_CHARGING)));
+                }
+
+                b.putString(BundleConstants.ANNOTATION, record.get(CSVFileLogger.FIELDS.ANNOTATION));
+                b.putString(BundleConstants.TIME_WITH_OFFSET, record.get(CSVFileLogger.FIELDS.TIME_WITH_OFFSET));
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.DISTANCE))){
+                    b.putDouble(BundleConstants.DISTANCE, Double.parseDouble(unApplyDecimalComma(record.get(CSVFileLogger.FIELDS.DISTANCE))));
+                }
+
+                if(!Strings.isNullOrEmpty(record.get(CSVFileLogger.FIELDS.START_TIMESTAMP_MILLIS))){
+                    b.putLong(BundleConstants.STARTTIMESTAMP, Long.parseLong(record.get(CSVFileLogger.FIELDS.START_TIMESTAMP_MILLIS)));
+                }
+
+                b.putString(BundleConstants.PROFILE_NAME, record.get(CSVFileLogger.FIELDS.PROFILE_NAME));
+                b.putString(BundleConstants.FILE_NAME, f.getName().replace(".csv",""));
+
+                csvLoc.setExtras(b);
+
+                SerializableLocation sLoc = new SerializableLocation(csvLoc);
+                locations.add(sLoc);
+            }
+
+        } catch (Exception e) {
+            LOG.error("Could not read locations from CSV file", e);
+        }
+        return locations;
+    }
+
+    /**
+     * Replace commas with points, in case the CSV contained decimal commas.
+     * This is necessary as all the subsequent processing expects decimals
+     */
+    private String unApplyDecimalComma(String recordValue) {
+        return recordValue.replace(",",".");
+    }
+
+    private void sendLocations(SerializableLocation[] locations, File csvFile){
+        if(locations.length > 0){
+
+            ArrayList<CustomUrlRequest> requests = new ArrayList<>();
+            String customLoggingUrl = preferenceHelper.getCustomLoggingUrl();
+            String httpBody = preferenceHelper.getCustomLoggingHTTPBody();
+            String httpHeaders = preferenceHelper.getCustomLoggingHTTPHeaders();
+            String httpMethod = preferenceHelper.getCustomLoggingHTTPMethod();
+
+            for(SerializableLocation loc: locations){
+                try {
+                    String finalUrl = getFormattedTextblock(customLoggingUrl, loc);
+                    String finalBody = getFormattedTextblock(httpBody, loc);
+                    String finalHeaders = getFormattedTextblock(httpHeaders, loc);
+
+                    requests.add(new CustomUrlRequest(finalUrl, httpMethod,
+                            finalBody, finalHeaders, preferenceHelper.getCustomLoggingBasicAuthUsername(),
+                            preferenceHelper.getCustomLoggingBasicAuthPassword()));
+                } catch (Exception e) {
+                    LOG.error("Could not build the Custom URL to send", e);
+                }
+            }
+
+            JobManager jobManager = AppSettings.getJobManager();
+            jobManager.addJobInBackground(
+                    new CustomUrlJob(
+                            requests,
+                            csvFile,
+                            new UploadEvents.CustomUrl()));
+        }
+
+    }
+
+    public void sendByHttp(String url, String method, String body, String headers, String username, String password){
+        JobManager jobManager = AppSettings.getJobManager();
+        CustomUrlRequest request = new CustomUrlRequest(url, method,
+                body, headers, username, password);
+        ArrayList<CustomUrlRequest> requests = new ArrayList<>(Arrays.asList(request));
+        jobManager.addJobInBackground(new CustomUrlJob(requests, null, new UploadEvents.CustomUrl()));
+    }
+
+    private String getFormattedTextblock(String textToFormat, SerializableLocation loc) throws Exception {
+        return getFormattedTextblock(textToFormat, loc, loc.getDescription(), Systems.getAndroidId(),
+                loc.getBatteryLevel(), loc.getBatteryCharging(), Strings.getBuildSerial(),
+                loc.getStartTimeStamp(), loc.getFileName(), loc.getProfileName(), loc.getDistance());
+    }
+
+    public String getFormattedTextblock(String customLoggingUrl,
+                                        SerializableLocation sLoc,
+                                        String description,
+                                        String androidId,
+                                        float batteryLevel,
+                                        boolean isCharging,
+                                        String buildSerial,
+                                        long sessionStartTimeStamp,
+                                        String fileName,
+                                        String profileName,
+                                        double distance)
+            throws Exception {
+
+        String logUrl = customLoggingUrl;
+
+        Map<String, String> replacements = new LinkedHashMap<String, String>();
+        replacements.put("lat", String.valueOf(sLoc.getLatitude()));
+        replacements.put("lon", String.valueOf(sLoc.getLongitude()));
+        replacements.put("sat", String.valueOf(sLoc.getSatelliteCount()));
+        replacements.put("desc", String.valueOf(Strings.getUrlEncodedString(Strings.htmlDecode(description))));
+        replacements.put("alt", String.valueOf(sLoc.getAltitude()));
+        replacements.put("acc", String.valueOf(sLoc.getAccuracy()));
+        replacements.put("dir", String.valueOf(sLoc.getBearing()));
+        replacements.put("prov", String.valueOf(sLoc.getProvider()));
+        replacements.put("spd", String.valueOf(sLoc.getSpeed()));
+        replacements.put("timestamp", String.valueOf(sLoc.getTime()/1000));
+
+        if(!Strings.isNullOrEmpty(sLoc.getTimeWithOffset())){
+            replacements.put("timeoffset", Strings.getUrlEncodedString(sLoc.getTimeWithOffset()));
+        }
+        else {
+            replacements.put("timeoffset", Strings.getUrlEncodedString(Strings.getIsoDateTimeWithOffset(new Date(sLoc.getTime()))));
+        }
+
+        replacements.put("time", String.valueOf(Strings.getUrlEncodedString(Strings.getIsoDateTime(new Date(sLoc.getTime())))));
+        replacements.put("starttimestamp", String.valueOf(sessionStartTimeStamp/1000));
+        replacements.put("date", String.valueOf(Strings.getIsoCalendarDate(new Date(sLoc.getTime()))));
+        replacements.put("batt", String.valueOf(batteryLevel));
+        replacements.put("ischarging", String.valueOf(isCharging));
+        replacements.put("aid", String.valueOf(androidId));
+        replacements.put("ser", String.valueOf(buildSerial));
+        replacements.put("act", ""); //Activity detection was removed, but keeping this here for backward compatibility.
+        replacements.put("filename", fileName);
+        replacements.put("profile", Strings.getUrlEncodedString(profileName));
+        replacements.put("hdop", sLoc.getHDOP());
+        replacements.put("vdop", sLoc.getVDOP());
+        replacements.put("pdop", sLoc.getPDOP());
+        replacements.put("dist", String.valueOf((int)distance));
+
+        if(customLoggingUrl.toUpperCase().contains("%ALL")){
+            StringBuilder sbAll = new StringBuilder();
+            for (String q : replacements.keySet()){
+                sbAll.append(q + "=%" + q + "&");
+            }
+            logUrl = logUrl.replaceAll("(?i)%ALL", sbAll.toString());
+        }
+
+        for (String m : replacements.keySet()) {
+            logUrl = logUrl.replaceAll("(?i)%"+m, replacements.get(m));
+        }
+
+        return logUrl;
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return !Strings.isNullOrEmpty(preferenceHelper.getCustomLoggingUrl()) &&
+                !Strings.isNullOrEmpty(preferenceHelper.getCustomLoggingHTTPMethod());
+    }
+
+    @Override
+    public boolean hasUserAllowedAutoSending() {
+        return preferenceHelper.isCustomURLAutoSendEnabled();
+    }
+
+    @Override
+    public String getName() {
+        return SenderNames.CUSTOMURL;
+    }
+
+    @Override
+    public boolean accept(File dir, String name) {
+        return name.toLowerCase().contains(".csv");
+    }
+}
+
+
+    Identify any of these issues:
+    InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+No issues detected

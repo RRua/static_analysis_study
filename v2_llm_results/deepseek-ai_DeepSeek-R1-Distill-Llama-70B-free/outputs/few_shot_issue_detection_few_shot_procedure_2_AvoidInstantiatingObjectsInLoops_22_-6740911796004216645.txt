@@ -1,0 +1,317 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+Example 2:
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    And the following code to be analyzed:
+    
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.asynchronous.services.ftp;
+
+import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.Writer;
+import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketException;
+import java.security.SecureRandom;
+
+import org.apache.commons.compress.utils.IOUtils;
+import org.apache.commons.net.ftp.FTP;
+import org.apache.commons.net.ftp.FTPClient;
+import org.apache.commons.net.ftp.FTPFile;
+import org.apache.commons.net.ftp.FTPSClient;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import android.app.Application;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Environment;
+import android.os.IBinder;
+import android.preference.PreferenceManager;
+import android.util.Base64;
+
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+@RunWith(AndroidJUnit4.class)
+public class FtpServiceEspressoTest {
+
+  private FtpService service;
+
+  @Before
+  public void setUp() throws ReflectiveOperationException {
+    service = create();
+  }
+
+  @After
+  public void shutDown() {
+    service.onDestroy();
+  }
+
+  @Test
+  public void testFtpService() throws IOException {
+    PreferenceManager.getDefaultSharedPreferences(service)
+        .edit()
+        .putBoolean(FtpService.KEY_PREFERENCE_SECURE, false)
+        .commit();
+    service.onStartCommand(
+        new Intent(FtpService.ACTION_START_FTPSERVER)
+            .putExtra(FtpService.TAG_STARTED_BY_TILE, false),
+        0,
+        0);
+    assertTrue(FtpService.isRunning());
+    waitForServer();
+
+    FTPClient ftpClient = new FTPClient();
+    loginAndVerifyWith(ftpClient);
+    testUploadWith(ftpClient);
+    testDownloadWith(ftpClient);
+  }
+
+  @Test
+  public void testSecureFtpService() throws IOException {
+    PreferenceManager.getDefaultSharedPreferences(service)
+        .edit()
+        .putBoolean(FtpService.KEY_PREFERENCE_SECURE, true)
+        .commit();
+    service.onStartCommand(
+        new Intent(FtpService.ACTION_START_FTPSERVER)
+            .putExtra(FtpService.TAG_STARTED_BY_TILE, false),
+        0,
+        0);
+    assertTrue(FtpService.isRunning());
+    waitForServer();
+
+    FTPSClient ftpClient = new FTPSClient(true);
+    loginAndVerifyWith(ftpClient);
+    testUploadWith(ftpClient);
+    testDownloadWith(ftpClient);
+  }
+
+  private void loginAndVerifyWith(FTPClient ftpClient) throws IOException {
+    ftpClient.connect("localhost", FtpService.DEFAULT_PORT);
+    ftpClient.login("anonymous", "test@example.com");
+    ftpClient.changeWorkingDirectory("/");
+    FTPFile[] files = ftpClient.listFiles();
+    assertNotNull(files);
+    assertTrue(
+        "No files found on device? It is also possible that app doesn't have permission to access storage, which may occur on broken Android emulators",
+        files.length > 0);
+    boolean downloadFolderExists = false;
+    for (FTPFile f : files) {
+      if (f.getName().equalsIgnoreCase("download")) downloadFolderExists = true;
+    }
+    ftpClient.logout();
+    ftpClient.disconnect();
+
+    assertTrue(
+        "Download folder not found on device. Either storage is not available, or something is really wrong with FtpService. Check logcat.",
+        downloadFolderExists);
+  }
+
+  private void testUploadWith(FTPClient ftpClient) throws IOException {
+    byte[] bytes1 = new byte[32], bytes2 = new byte[32];
+    SecureRandom sr = new SecureRandom();
+    sr.setSeed(System.currentTimeMillis());
+    sr.nextBytes(bytes1);
+    sr.nextBytes(bytes2);
+
+    String randomString = Base64.encodeToString(bytes1, Base64.DEFAULT);
+
+    ftpClient.connect("localhost", FtpService.DEFAULT_PORT);
+    ftpClient.login("anonymous", "test@example.com");
+    ftpClient.changeWorkingDirectory("/");
+    ftpClient.enterLocalPassiveMode();
+    ftpClient.setFileType(FTP.ASCII_FILE_TYPE);
+    InputStream in = new ByteArrayInputStream(randomString.getBytes("utf-8"));
+    ftpClient.storeFile("test.txt", in);
+    in.close();
+    in = new ByteArrayInputStream(bytes2);
+    ftpClient.setFileType(FTP.BINARY_FILE_TYPE);
+    ftpClient.storeFile("test.bin", in);
+    in.close();
+    ftpClient.logout();
+    ftpClient.disconnect();
+
+    File verify = new File(Environment.getExternalStorageDirectory(), "test.txt");
+    assertTrue(verify.exists());
+    ByteArrayOutputStream verifyContent = new ByteArrayOutputStream();
+    IOUtils.copy(new FileInputStream(verify), verifyContent);
+    assertEquals(randomString, verifyContent.toString("utf-8"));
+    verify.delete();
+    verify = new File(Environment.getExternalStorageDirectory(), "test.bin");
+    assertTrue(verify.exists());
+    verifyContent = new ByteArrayOutputStream();
+    IOUtils.copy(new FileInputStream(verify), verifyContent);
+    assertArrayEquals(bytes2, verifyContent.toByteArray());
+    verify.delete();
+  }
+
+  private void testDownloadWith(FTPClient ftpClient) throws IOException {
+    File testFile1 = new File(Environment.getExternalStorageDirectory(), "test.txt");
+    File testFile2 = new File(Environment.getExternalStorageDirectory(), "test.bin");
+
+    byte[] bytes1 = new byte[32], bytes2 = new byte[32];
+    SecureRandom sr = new SecureRandom();
+    sr.setSeed(System.currentTimeMillis());
+    sr.nextBytes(bytes1);
+    sr.nextBytes(bytes2);
+
+    String randomString = Base64.encodeToString(bytes1, Base64.DEFAULT);
+
+    Writer writer = new FileWriter(testFile1);
+    writer.write(randomString);
+    writer.close();
+
+    OutputStream out = new FileOutputStream(testFile2);
+    out.write(bytes2, 0, bytes2.length);
+    out.close();
+
+    ftpClient.connect("localhost", FtpService.DEFAULT_PORT);
+    ftpClient.login("anonymous", "test@example.com");
+    ftpClient.changeWorkingDirectory("/");
+    ftpClient.enterLocalPassiveMode();
+    ftpClient.setFileType(FTP.ASCII_FILE_TYPE);
+    ByteArrayOutputStream verify = new ByteArrayOutputStream();
+    ftpClient.retrieveFile("test.txt", verify);
+    verify.close();
+    assertEquals(randomString, verify.toString("utf-8"));
+
+    ftpClient.setFileType(FTP.BINARY_FILE_TYPE);
+    verify = new ByteArrayOutputStream();
+    ftpClient.retrieveFile("test.bin", verify);
+    verify.close();
+    assertArrayEquals(bytes2, verify.toByteArray());
+
+    ftpClient.logout();
+    ftpClient.disconnect();
+
+    testFile1.delete();
+    testFile2.delete();
+  }
+
+  private FtpService create() throws ReflectiveOperationException {
+    FtpService service = new FtpService();
+    // Trick borrowed from org.robolectric.android.controller.ServiceController
+    Class activityThreadClazz = Class.forName("android.app.ActivityThread");
+    Method attach =
+        Service.class.getDeclaredMethod(
+            "attach",
+            Context.class,
+            activityThreadClazz,
+            String.class,
+            IBinder.class,
+            Application.class,
+            Object.class);
+    attach.invoke(
+        service,
+        InstrumentationRegistry.getInstrumentation().getTargetContext(),
+        null,
+        service.getClass().getSimpleName(),
+        null,
+        null,
+        null);
+    return service;
+  }
+
+  private void waitForServer() throws IOException {
+    boolean available = false;
+    while (!available) {
+      Socket socket = new Socket();
+      try {
+        socket.connect(new InetSocketAddress(InetAddress.getLocalHost(), FtpService.DEFAULT_PORT));
+        socket.close();
+        available = true;
+      } catch (SocketException e) {
+        available = false;
+      }
+    }
+  }
+}
+
+    
+    Analyze the code above and evaluate if the AvoidInstantiatingObjectsInLoops issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the given code has the AvoidInstantiatingObjectsInLoops issue. From what I understand, this issue is about creating new objects inside loops when they could be created outside and reused instead. This is important because creating objects can be expensive in terms of memory and performance, especially in loops that run many times.  Looking at the code provided, I see that it's a test class for an FTP service in an Android application. There are several test methods like testFtpService, testSecureFtpService, loginAndVerifyWith, testUploadWith, and testDownloadWith. I need to check if any of these methods have loops where new objects are being created unnecessarily.  Starting with the testFtpService method, it sets up some preferences, starts the service, and then calls loginAndVerifyWith, testUploadWith, and testDownloadWith. I don't see any loops in this method, so nothing to worry about here.  Next, the testSecureFtpService method is similar. It sets a different preference for secure FTP and then does the same steps as testFtpService. Again, no loops here.  Moving on to loginAndVerifyWith, this method connects to the FTP server, logs in, changes the directory, and lists the files. There's a for-each loop that iterates over the FTPFile array to check if a specific folder exists. Inside this loop, I don't see any new objects being created. The loop is just checking the file names, so no issue here.  The testUploadWith method is a bit more involved. It generates some random bytes, connects to the FTP server, and uploads two files. I don't see any loops in this method either. It's all sequential operations without any iteration that would create objects inside a loop.  Now, looking at testDownloadWith, it creates two test files, writes data to them, and then downloads them via FTP to verify the contents. Again, no loops are present in this method. The operations are straightforward without any repeated object creation inside loops.  The create method is a helper that initializes the FtpService using reflection. No loops here either.  Finally, the waitForServer method is interesting. It has a while loop that tries to connect to the FTP server to check if it's available. Inside the loop, it creates a new Socket object each time it tries to connect. This could be a potential issue because each iteration creates a new Socket. If the server takes a while to become available, this loop could create many Socket objects, which might be unnecessary.  Wait, but in the waitForServer method, the loop is trying to connect, and if it fails, it retries. Each time, it creates a new Socket. Creating a Socket inside the loop could be considered as instantiating an object within a loop. However, in this specific case, the loop is for waiting and might not run many times, especially if the server starts quickly. But technically, it's still creating a new object each iteration, which could be avoided by reusing the same Socket instance if possible.  But looking closer, each Socket is used once and then closed. So, reusing the same Socket might not be feasible because once a Socket is closed, it can't be reused. Therefore, creating a new Socket each time might be necessary in this case. So, maybe this isn't an issue after all because reusing the Socket isn't an option.  Other than that, I don't see any other loops in the code where objects are being created inside the loop. All the loops I found either don't create objects or do so in a way that's necessary and can't be avoided.  So, after reviewing all the methods, I don't see any instances where objects are being created inside loops that could be moved outside and reused. Therefore, the AvoidInstantiatingObjectsInLoops issue does not exist in this code.   Does not exist.

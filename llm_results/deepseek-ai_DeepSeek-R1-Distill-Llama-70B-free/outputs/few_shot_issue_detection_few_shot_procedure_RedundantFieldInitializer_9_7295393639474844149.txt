@@ -1,0 +1,270 @@
+
+    Given the following performance issue:
+    RedundantFieldInitializer
+    Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+boolean b   = false;   
+byte by     = 0;
+short s     = 0;
+char c      = 0;
+int i       = 0;
+long l      = 0;
+
+
+
+
+Expected fix:
+
+
+boolean b;
+byte by;
+short s;
+char c;
+int i;
+long l;
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package cn.rbc.termuc;
+import android.net.Uri;
+import android.content.*;
+import java.net.*;
+import java.io.*;
+import org.json.JSONObject;
+import java.util.*;
+import android.util.Log;
+import android.app.*;
+import java.nio.charset.StandardCharsets;
+import android.os.*;
+import cn.rbc.codeeditor.util.*;
+import android.widget.*;
+import android.util.JsonReader;
+
+public class Lsp {
+	//final static String METHOD = "method";
+	//final static String PARAMS = "params";
+	final static int INITIALIZE = 0, INITIALIZED = 1,
+	OPEN = 2, CLOSE = 3,
+	COMPLETION = 4, FIX = 5, CHANGE = 6, SAVE = 7, NOTI = 8;
+	private final static String TAG = "LSP";
+	//private static int idx;
+	private int tp;
+	int id = 0;
+	private Socket sk;
+	private char[] compTrigs = {};
+	private static SendThread mLastSend;
+
+	public void start(final Context c, final Handler read) {
+		Utils.run(c, "/system/bin/nc", new String[]{"-l", "-s", "127.0.0.1", "-p", "48455", "clangd", "--header-insertion-decorators=0", "--log=verbose"}, Environment.getExternalStorageDirectory().getAbsolutePath(), true);
+		sk = new Socket();
+		new HandlerThread("read"){
+			public void run() {
+				try{
+					int i=0;
+					for (; !sk.isConnected() && i<20; i++) {
+						Thread.sleep(100L);
+						try {
+							sk.connect(new InetSocketAddress("127.0.0.1", 48455));
+						}catch(SocketException s){}
+					}
+					if (i==20)
+						throw new IOException("Connection failed");
+					InputStream is = sk.getInputStream();
+					final int L = 2048;
+					byte[] b = new byte[L];
+			OUTER:	while (true) {
+						for (i=0;i<16;i++) {
+							int t = is.read();
+							if (t==-1)
+								break OUTER;
+							b[i] = (byte)t;
+						}
+						if (new String(b, 0, 14).equals("Content-Length")) {
+							int len = 0;
+							while (Character.isDigit(i = is.read()))
+								len = len * 10 + i - 48;
+							is.skip(3L);
+							StringBuilder sb = new StringBuilder();
+							while (len > L) {
+								int rl = is.read(b);
+								len -= rl;
+								String s = new String(b, 0, rl, StandardCharsets.UTF_8);
+								sb.append(s);
+							}
+							for (i=0; i<len; i++)
+								b[i] = (byte)is.read();
+							String s = sb.append(new String(b,0,len,StandardCharsets.UTF_8)).toString();
+							JsonReader limitInput = new JsonReader(new CharSeqReader(s));
+							Message msg = new Message();
+							msg.what = tp;
+							msg.obj = limitInput;
+							read.sendMessage(msg);
+							//tp = NOTI;
+						}
+					}
+					is.close();
+				} catch (Exception ioe) {
+					Log.e(TAG, ioe.getMessage());
+					// HelperUtils.show(Toast.makeText(c, ioe.getMessage(), 1));
+				}
+			}
+		}.start();
+	}
+
+	private static String wrap(String m, Object p, boolean req) {
+		StringBuilder s = new StringBuilder("{\"jsonrpc\":\"2.0\"");
+		if (req)
+			s.append(",\"id\":0");
+		return s.append(",\"method\":\"").append(m)
+		.append("\",\"params\":").append(JSONObject.wrap(p))
+		.append("}").toString();
+	}
+
+	public void initialize() {
+		tp = INITIALIZE;
+		StringBuilder sb = new StringBuilder("{\"processId\":")
+		.append(android.os.Process.myPid())
+		.append(",\"initializationOptions\":{\"fallbackFlags\":[\"-Wall\"]}}");
+		new SendThread("initialize", sb.toString(), true).start();
+	}
+
+	public void setCompTrigs(char[] c) {
+		compTrigs = c;
+	}
+
+	public byte isCompTrig(char c) {
+		if (Character.isJavaIdentifierPart(c))
+			return 1;
+		for (int i=0,l=compTrigs.length; i<l; i++)
+			if (compTrigs[i] == c)
+				return 2;
+		return 0;
+	}
+
+	public void initialized() {
+		tp = INITIALIZED;
+		new SendThread("initialized", new HashMap(), false).start();
+	}
+
+	public void didClose(File f) {
+		HashMap<String,String> m = new HashMap<>();
+		m.put("uri", Uri.fromFile(f).toString());
+		HashMap<String,HashMap> k = new HashMap<>();
+		k.put("textDocument", m);
+		tp = CLOSE;
+		new SendThread("textDocument/didClose", k, false).start();
+	}
+
+	public void didOpen(File f, String lang, String ct) {
+		StringBuilder m = new StringBuilder("{\"textDocument\":{\"uri\":")
+		.append(JSONObject.quote(Uri.fromFile(f).toString()))
+		.append(",\"languageId\":\"").append(lang)
+		.append("\",\"version\":0,\"text\":")
+		.append(JSONObject.quote(ct))
+		.append("}}");
+		//tp = OPEN;
+		new SendThread("textDocument/didOpen", m.toString(), false).start();
+	}
+
+	public void didSave(File f) {
+		String s = new StringBuilder("{\"textDocument\":{\"uri\":")
+		.append(JSONObject.quote(Uri.fromFile(f).toString()))
+		.append("}}").toString();
+		//tp = SAVE;
+		new SendThread("textDocument/didSave", s, false).start();
+	}
+
+	public synchronized void didChange(File f, int version, List<Range> chs) {
+		StringBuilder sb = new StringBuilder("{\"textDocument\":{\"uri\":")
+		.append(JSONObject.quote(Uri.fromFile(f).toString()))
+		.append(",\"version\":")
+		.append(version)
+		.append("},\"contentChanges\":[");
+		for (int i=0,j=chs.size(); i<j; i++) {
+			Range c = chs.get(i);
+			sb.append("{\"range\":{\"start\":{\"line\":")
+			.append(c.stl)
+			.append(",\"character\":")
+			.append(c.stc)
+			.append("},\"end\":{\"line\":")
+			.append(c.enl)
+			.append(",\"character\":")
+			.append(c.enc)
+			.append("}},\"text\":")
+			.append(JSONObject.quote(c.msg))
+			.append("},");
+		}
+		sb.setCharAt(sb.length()-1, ']');
+		sb.append('}');
+		Log.d(TAG, sb.toString());
+		//tp = CHANGE;
+		Thread td = new SendThread("textDocument/didChange", sb.toString(), false);
+		td.start();
+		/*try{
+			td.join();
+		}catch(InterruptedException ie){}*/
+	}
+
+	public synchronized boolean completionTry(File f, int l, int c, char tgc) {
+		byte b = isCompTrig(tgc);
+		if (b==0)
+			return false;
+		StringBuilder sb = new StringBuilder("{\"textDocument\":{\"uri\":")
+		.append(JSONObject.quote(Uri.fromFile(f).toString()))
+		.append("},\"position\":{\"line\":")
+		.append(l)
+		.append(",\"character\":")
+		.append(c)
+		.append("},\"context\":{\"triggerKind\":")
+		.append(b);
+		if (b==2)
+			sb.append(",\"triggerCharacter\":\"")
+			.append(tgc)
+			.append('"');
+		sb.append("}}");
+		tp = COMPLETION;
+		Log.d(TAG, sb.toString());
+		new SendThread("textDocument/completion", sb.toString(), true).start();
+		return true;
+	}
+
+	public boolean isConnected() {
+		return sk.isConnected();
+	}
+
+	class SendThread extends Thread {
+		private byte[] s;
+
+		public SendThread(String cmd, Object hm, boolean req) {
+			super();
+			s = wrap(cmd, hm, req).getBytes(StandardCharsets.UTF_8);
+		}
+
+		public void run() {
+			try {
+				if (mLastSend!=null && mLastSend.isAlive())
+					try {
+						mLastSend.join();
+					} catch (InterruptedException ie) {
+						ie.printStackTrace();
+					}
+				mLastSend = this;
+				if (sk==null || sk.isClosed())
+					sk = new Socket("127.0.0.1", 48455);
+				else if (!sk.isConnected())
+					sk.connect(new InetSocketAddress("127.0.0.1", 48455));
+				OutputStream ow = sk.getOutputStream();
+				ow.write(new StringBuilder("Content-Length: ").append(s.length).append("\r\n\r\n").toString().getBytes());
+				ow.write(s);
+				ow.flush();
+			} catch(IOException e) {
+				e.printStackTrace();
+			}
+		}
+	}
+}
+
+Okay, so I'm trying to figure out if the given Java code has the RedundantFieldInitializer performance issue. From what I understand, this issue happens when a field is explicitly initialized with its default value, which is redundant because Java does that automatically. For example, initializing an int to 0 when it's a member variable because Java already sets it to 0 by default.  Looking at the code provided, I need to check all the fields to see if any are being initialized with their default values. Let's go through the code step by step.  First, I see the class Lsp has several fields declared. Let's list them out:  - private final static String TAG = "LSP"; - private static int tp; - int id = 0; - private Socket sk; - private char[] compTrigs = {}; - private static SendThread mLastSend;  Now, I'll analyze each one:  1. **private final static String TAG = "LSP";**      This is a String, and it's being initialized to "LSP". Since the default value for a String is null, initializing it to a non-default value isn't redundant. So, no issue here.  2. **private static int tp;**      This is an int, and it's declared without an explicit initial value. Java will default it to 0, which is correct and not redundant.  3. **int id = 0;**      Here's an int being set to 0. Since the default for int is 0, this is redundant. The field could be declared without the "= 0" part, and it would still be 0 by default.  4. **private Socket sk;**      This is an object reference, and it's not initialized here. The default for object references is null, which is fine. No redundancy.  5. **private char[] compTrigs = {};**      This initializes an empty char array. The default for an object is null, so initializing it to an empty array is not redundant because it's setting it to a non-default value (an empty array vs. null). So, this is okay.  6. **private static SendThread mLastSend;**      Another object reference without an explicit initial value, so it defaults to null. No issue here.  So, the only field that's redundantly initialized is **int id = 0;**. All other fields are either initialized to non-default values or are correctly left to their default values without redundancy.  Therefore, the performance issue RedundantFieldInitializer exists in this code because of the int id = 0; line.   Exists

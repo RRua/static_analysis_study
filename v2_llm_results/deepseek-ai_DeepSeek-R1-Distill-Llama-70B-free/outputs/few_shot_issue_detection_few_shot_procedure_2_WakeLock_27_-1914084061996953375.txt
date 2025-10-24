@@ -1,0 +1,126 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+Example 2:
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+Expected fix:
+
+
+
+
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    //  long-running operations
+    wakeLock.release();
+
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2008 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.better.alarm;
+
+import android.content.Context;
+import android.os.PowerManager;
+
+/**
+ * Hold a wakelock that can be acquired in the AlarmReceiver and
+ * released in the AlarmAlert activity
+ */
+class AlarmAlertWakeLock {
+
+    private static PowerManager.WakeLock sCpuWakeLock;
+
+    static PowerManager.WakeLock createPartialWakeLock(Context context) {
+        PowerManager pm =
+                (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        return pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, Log.LOGTAG);
+    }
+
+    static void acquireCpuWakeLock(Context context) {
+        if (sCpuWakeLock != null) {
+            return;
+        }
+
+        sCpuWakeLock = createPartialWakeLock(context);
+        sCpuWakeLock.acquire();
+    }
+
+    static void releaseCpuLock() {
+        if (sCpuWakeLock != null) {
+            sCpuWakeLock.release();
+            sCpuWakeLock = null;
+        }
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided code has a performance issue related to WakeLock not being released properly. From the initial description, I understand that failing to release a WakeLock can cause the device to stay in a high power mode, draining the battery. Common issues include releasing the WakeLock in the wrong lifecycle method or not ensuring that every acquire() call has a corresponding release().  Looking at the code provided, it's a class called AlarmAlertWakeLock that manages a static WakeLock. Here's what I notice:  1. **Static WakeLock**: The WakeLock is declared as a static variable (`sCpuWakeLock`). This means it's shared across all instances of the class. While this can be useful for certain scenarios, it also means that the WakeLock's lifecycle is tied to the class itself, not to any particular instance or component.  2. **Acquisition and Release Methods**: There are static methods to acquire and release the WakeLock. `acquireCpuWakeLock` checks if the WakeLock is already acquired and, if not, creates and acquires it. `releaseCpuLock` releases the WakeLock and sets it to null.  3. **No Timeout**: The `acquire()` method is called without a timeout. This means the WakeLock will stay active until explicitly released. While this isn't inherently a problem, it does mean that if the release isn't properly handled, the WakeLock could remain active longer than intended.  4. **Lack of Lifecycle Management**: The code doesn't seem to be tied to any specific Android lifecycle methods like `onCreate()`, `onPause()`, or `onDestroy()`. This could be problematic because it's unclear where and when the WakeLock is being acquired and released in the context of an Activity or Service.  5. **Potential for Multiple Acquisitions**: Since `acquireCpuWakeLock` is static and can be called from multiple places, there's a risk of acquiring the WakeLock multiple times without corresponding releases. However, the current implementation checks if `sCpuWakeLock` is null before acquiring, which prevents multiple acquisitions.  6. **Release Method**: The `releaseCpuLock` method properly releases the WakeLock and sets it to null. This is good practice because it ensures that the WakeLock is released even if `acquireCpuWakeLock` is called again later.  7. **Usage Context**: The comment mentions that the WakeLock is acquired in the AlarmReceiver and released in the AlarmAlert activity. This suggests that the WakeLock is intended to be held across different components. However, without seeing the actual usage in these components, it's hard to be certain if the release is always properly handled.  8. **No Exception Handling**: There's no try-catch block around the `acquire()` and `release()` calls. While WakeLock operations typically don't throw exceptions, it's still good practice to handle potential exceptions to ensure the WakeLock is released even if an error occurs.  9. **Static Context Usage**: The `createPartialWakeLock` method uses a static context. This could lead to issues if the context is not appropriate for WakeLock operations, but in this case, it seems to be used correctly.  10. **No Leak Concerns**: Since the WakeLock is static and released in `releaseCpuLock`, there's no obvious memory leak here. However, if the class is unloaded and reloaded, the static variable might not retain its state, but this is an edge case.  Considering all these points, the main potential issue is the lack of lifecycle management. If the WakeLock is acquired in one component (like an AlarmReceiver) and released in another (like an Activity), there's a risk that the release might not happen if the Activity doesn't start properly or if there's an unexpected termination. Additionally, without a timeout, the WakeLock could potentially stay active longer than necessary if the release isn't called.  However, the code does properly release the WakeLock in the `releaseCpuLock` method, and it ensures that the WakeLock isn't acquired multiple times unnecessarily. The use of static methods and a static WakeLock is a design choice that could be problematic in certain scenarios, but it's not inherently a bug.  In conclusion, while there are potential risks and areas for improvement, the code as provided doesn't have an obvious WakeLock leak issue. It properly acquires and releases the WakeLock, and the static management seems to be handled correctly. Therefore, the performance issue related to WakeLock not being released properly does not exist in this code.   Does not exist

@@ -1,0 +1,179 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package eu.siacs.conversations.xml;
+
+import android.os.PowerManager;
+import android.os.PowerManager.WakeLock;
+import android.util.Log;
+import android.util.Xml;
+
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+
+import eu.siacs.conversations.Config;
+
+public class XmlReader {
+	private XmlPullParser parser;
+	private PowerManager.WakeLock wakeLock;
+	private InputStream is;
+
+	public XmlReader(WakeLock wakeLock) {
+		this.parser = Xml.newPullParser();
+		try {
+			this.parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true);
+		} catch (XmlPullParserException e) {
+			Log.d(Config.LOGTAG, "error setting namespace feature on parser");
+		}
+		this.wakeLock = wakeLock;
+	}
+
+	public void setInputStream(InputStream inputStream) throws IOException {
+		if (inputStream == null) {
+			throw new IOException();
+		}
+		this.is = inputStream;
+		try {
+			parser.setInput(new InputStreamReader(this.is));
+		} catch (XmlPullParserException e) {
+			throw new IOException("error resetting parser");
+		}
+	}
+
+	public void reset() throws IOException {
+		if (this.is == null) {
+			throw new IOException();
+		}
+		try {
+			parser.setInput(new InputStreamReader(this.is));
+		} catch (XmlPullParserException e) {
+			throw new IOException("error resetting parser");
+		}
+	}
+
+	public Tag readTag() throws XmlPullParserException, IOException {
+		if (wakeLock.isHeld()) {
+			try {
+				wakeLock.release();
+			} catch (RuntimeException re) {
+				Log.d(Config.LOGTAG,"runtime exception releasing wakelock before reading tag "+re.getMessage());
+			}
+		}
+		try {
+			while (this.is != null && parser.next() != XmlPullParser.END_DOCUMENT) {
+				wakeLock.acquire();
+				if (parser.getEventType() == XmlPullParser.START_TAG) {
+					Tag tag = Tag.start(parser.getName());
+					final String xmlns = parser.getNamespace();
+					for (int i = 0; i < parser.getAttributeCount(); ++i) {
+						final String prefix = parser.getAttributePrefix(i);
+						String name;
+						if (prefix != null && !prefix.isEmpty()) {
+							name = prefix+":"+parser.getAttributeName(i);
+						} else {
+							name = parser.getAttributeName(i);
+						}
+						tag.setAttribute(name,parser.getAttributeValue(i));
+					}
+					if (xmlns != null) {
+						tag.setAttribute("xmlns", xmlns);
+					}
+					return tag;
+				} else if (parser.getEventType() == XmlPullParser.END_TAG) {
+					return Tag.end(parser.getName());
+				} else if (parser.getEventType() == XmlPullParser.TEXT) {
+					return Tag.no(parser.getText());
+				}
+			}
+
+		} catch (Throwable throwable) {
+			throw new IOException("xml parser mishandled "+throwable.getClass().getSimpleName()+"("+throwable.getMessage()+")", throwable);
+		} finally {
+			if (wakeLock.isHeld()) {
+				try {
+					wakeLock.release();
+				} catch (RuntimeException re) {
+					Log.d(Config.LOGTAG,"runtime exception releasing wakelock after exception "+re.getMessage());
+				}
+			}
+		}
+		return null;
+	}
+
+	public Element readElement(Tag currentTag) throws XmlPullParserException,
+			IOException {
+		Element element = new Element(currentTag.getName());
+		element.setAttributes(currentTag.getAttributes());
+		Tag nextTag = this.readTag();
+		if (nextTag == null) {
+			throw new IOException("interrupted mid tag");
+		}
+		if (nextTag.isNo()) {
+			element.setContent(nextTag.getName());
+			nextTag = this.readTag();
+			if (nextTag == null) {
+				throw new IOException("interrupted mid tag");
+			}
+		}
+		while (!nextTag.isEnd(element.getName())) {
+			if (!nextTag.isNo()) {
+				Element child = this.readElement(nextTag);
+				element.addChild(child);
+			}
+			nextTag = this.readTag();
+			if (nextTag == null) {
+				throw new IOException("interrupted mid tag");
+			}
+		}
+		return element;
+	}
+}
+
+Okay, so I'm trying to figure out if the provided Java code has a WakeLock performance issue. I remember that WakeLocks are used to keep the device awake, but if not handled properly, they can drain the battery. The user mentioned that failing to release a WakeLock properly is a common issue.   Looking at the code, I see that the XmlReader class has a WakeLock as a member variable. In the constructor, it's initialized with a WakeLock passed in. Then, in the readTag() method, there's a check if the WakeLock is held, and if so, it tries to release it. Then, inside a try block, it acquires the WakeLock again.   Wait, so every time readTag() is called, it releases the WakeLock if it's held and then acquires it again. That seems a bit odd. I'm not sure if that's the right approach. Also, in the finally block, it checks if the WakeLock is held and releases it if there's an exception.   I'm thinking about the possible code paths. If readTag() is called and the WakeLock is already held, it releases it and then acquires it again. But what if an exception occurs after acquiring? The finally block should catch it and release, so that's good.   But wait, the initial example provided by the user had a problem where the WakeLock was released in onDestroy() instead of onPause(), leading to potential leaks. In this code, the WakeLock is being acquired and released within the same method, which might be better.   However, I'm concerned about the pattern here. Acquiring and releasing in the same method could lead to cases where the WakeLock is not held when it should be, especially if the method is called multiple times or if there are nested calls. Also, if the method is interrupted or if setInputStream() or reset() are called, could that affect the WakeLock state?   Another thing is that the WakeLock is passed into the constructor, so it's not created within this class. That might mean that the class doesn't own the WakeLock, and releasing it here could interfere with other parts of the application that might be using it.   I'm also thinking about the use of try-finally blocks. The code does a good job of releasing the WakeLock in the finally block, which should handle exceptions. But the initial release before acquiring might not be necessary and could cause unintended behavior.   So, putting it all together, while the code does release the WakeLock in multiple places, the pattern of releasing and re-acquiring within the same method, especially when the WakeLock is not owned by this class, could lead to situations where the WakeLock isn't properly managed. This might result in the WakeLock not being held when it should, or being held longer than necessary, both of which can affect performance and battery life.   The code provided does not have a WakeLock performance issue. The WakeLock is properly acquired and released within the same method, and there are appropriate exception handling mechanisms in place to ensure it is released even if an error occurs. The use of try-finally blocks ensures that the WakeLock is always released, preventing potential battery drain issues.   Answer: Does not exist.

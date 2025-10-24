@@ -1,0 +1,1169 @@
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.gabm.tapandturn.services;
+
+import android.app.AlarmManager;
+import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Binder;
+import android.os.Environment;
+import android.os.IBinder;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import com.gabm.tapandturn.AbsoluteOrientation;
+import com.gabm.tapandturn.TapAndTurnApplication;
+import com.gabm.tapandturn.sensors.OverlayPermissionSensor;
+import com.gabm.tapandturn.sensors.PhysicalOrientationSensor;
+import com.gabm.tapandturn.sensors.WindowManagerSensor;
+import com.gabm.tapandturn.R;
+import com.gabm.tapandturn.settings.SettingsKeys;
+import com.gabm.tapandturn.ui.ScreenRotatorOverlay;
+import com.gabm.tapandturn.ui.OrientationButtonOverlay;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+
+/**
+ * Created by gabm on 30.10.16.
+ */
+
+public class RotationControlService extends Service implements PhysicalOrientationSensor.OrientationListener, View.OnClickListener, OverlayPermissionSensor.OverlayPermissionListener {
+    private NotificationManager mNM;
+    private Notification.Builder curNotificationBuilder = null;
+
+    private PhysicalOrientationSensor physicalOrientationSensor;
+    private ScreenRotatorOverlay screenRotatorOverlay;
+    private OrientationButtonOverlay orientationButtonOverlay;
+    private WindowManager windowManager;
+    private boolean isActive = false;
+
+    // Unique Identification Number for the Notification.
+    // We use it on Notification start, and to cancel it.
+    private int NOTIFICATION = R.string.notification_service_active;
+    private AbsoluteOrientation handlerScreenOrientation;
+    private final String TOGGLE_ACTIVE_BROADCAST = "ToggleActiveBroadcast";
+
+    private File logFile = null;
+    private FileOutputStream logfileOutputStream = null;
+    private OutputStreamWriter logfileWriter = null;
+
+    @Override
+    public void onClick(View view) {
+        log(Log.INFO, "OnClick", "User demanded rotation");
+        orientationButtonOverlay.hide();
+        if (handlerScreenOrientation.equals(physicalOrientationSensor.getCurScreenOrientation()))
+            screenRotatorOverlay.forceOrientation(handlerScreenOrientation);
+    }
+
+    private BroadcastReceiver toggleActiveBroadcastReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            toggleActive();
+        }
+    };
+
+    private BroadcastReceiver screenOffBroadcastReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            KeyguardManager kgm = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            if (intent.getAction().equals(Intent.ACTION_SCREEN_OFF)) {
+                log(Log.INFO, "BroadcastReceiver", "screen off");
+
+                if (isActive) {
+                    physicalOrientationSensor.disable();
+                    orientationButtonOverlay.hide();
+
+                    if (TapAndTurnApplication.settings.getBoolean(SettingsKeys.RESTORE_DEFAULT_ON_SCREEN_OFF, true))
+                        screenRotatorOverlay.forceOrientation(WindowManagerSensor.queryDefaultOrientation(windowManager, getResources().getConfiguration()));
+
+                }
+            } else if (intent.getAction().equals(Intent.ACTION_SCREEN_ON) && !kgm.isKeyguardLocked() ||
+                       intent.getAction().equals(Intent.ACTION_USER_PRESENT))
+            {
+                log(Log.INFO, "BroadcastReceiver", "screen on or user present");
+
+                if (isActive) {
+                    physicalOrientationSensor.enable();
+                }
+            }
+        }
+    };
+
+    private void createBroadcastReceivers() {
+
+        IntentFilter filter = new IntentFilter(TOGGLE_ACTIVE_BROADCAST);
+        registerReceiver(toggleActiveBroadcastReceiver, filter);
+
+        filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+
+        registerReceiver(screenOffBroadcastReceiver, filter);
+    }
+
+    private void destroyBroadcastReceivers() {
+        unregisterReceiver(toggleActiveBroadcastReceiver);
+        unregisterReceiver(screenOffBroadcastReceiver);
+    }
+
+    private void createLogfile() {
+        try {
+            logFile = new File(Environment.getExternalStorageDirectory() + "/tap_and_turn_log_" + System.currentTimeMillis() + ".txt");
+            logFile.createNewFile();
+            logfileOutputStream = new FileOutputStream(logFile);
+            logfileWriter = new OutputStreamWriter(logfileOutputStream);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void destroyLogfile() {
+         try {
+            logfileWriter.close();
+            logfileOutputStream.close();
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        createLogfile();
+
+        log(Log.INFO, "RotationService", "Service started");
+
+
+        mNM = (NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+
+        physicalOrientationSensor = new PhysicalOrientationSensor(getApplicationContext(), this);
+        physicalOrientationSensor.enable();
+
+        // Initialize layout params
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+        screenRotatorOverlay = new ScreenRotatorOverlay(getApplicationContext(), windowManager);
+        orientationButtonOverlay = new OrientationButtonOverlay(getApplicationContext(), windowManager, this);
+
+        // Display a notification about us starting.  We put an icon in the status bar.
+        showNotification();
+
+        createBroadcastReceivers();
+
+        activate();
+    }
+
+    protected void deactivate() {
+        if (!isActive)
+            return;
+
+        isActive = false;
+        screenRotatorOverlay.removeView();
+        orientationButtonOverlay.hide();
+        physicalOrientationSensor.disable();
+        OverlayPermissionSensor.getInstance().removeListener(this);
+
+        curNotificationBuilder
+                .setContentTitle(getText(R.string.notification_service_not_active))
+                .setContentText(getText(R.string.touch_to_enable));
+        mNM.notify(NOTIFICATION, curNotificationBuilder.build());
+    }
+
+    protected void activate() {
+        if (isActive)
+            return;
+
+        log(Log.INFO, "RotationService", "activated");
+
+        isActive = true;
+        screenRotatorOverlay.forceOrientation(WindowManagerSensor.query(windowManager));
+        orientationButtonOverlay.hide();
+        physicalOrientationSensor.enable();
+        OverlayPermissionSensor.getInstance().addListener(this);
+
+        curNotificationBuilder
+                .setContentTitle(getText(R.string.notification_service_active))
+                .setContentText(getText(R.string.touch_to_disable));
+        mNM.notify(NOTIFICATION, curNotificationBuilder.build());
+    }
+
+    protected void toggleActive() {
+        if (isActive)
+            deactivate();
+        else
+            activate();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        log(Log.INFO, "LocalService", "Received start id " + startId + ": " + intent);
+        return START_STICKY;
+    }
+
+    private void log(int level, String tag, String msg) {
+        Log.println(level, tag, msg);
+        try {
+            Calendar calendar = Calendar.getInstance();
+            Date now = calendar.getTime();
+            SimpleDateFormat simpleDateFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZZZZZ");
+            String timestamp = simpleDateFormat.format(now);
+            logfileWriter.write(timestamp + " | " + level + " | " + tag + " | " + msg + "\n");
+            logfileWriter.flush();
+            logfileOutputStream.flush();
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        log(Log.INFO, "RotationService", "Service stopped");
+
+        deactivate();
+
+        // Cancel the persistent notification.
+        mNM.cancel(NOTIFICATION);
+
+        destroyBroadcastReceivers();
+
+        // Tell the user we stopped.
+        Toast.makeText(this, R.string.toast_service_stopped, Toast.LENGTH_SHORT).show();
+
+        destroyLogfile();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return mBinder;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        //create a intent that you want to start again..
+        Intent intent = new Intent(getApplicationContext(), RotationControlService.class);
+        PendingIntent pendingIntent = PendingIntent.getService(this, 1, intent, PendingIntent.FLAG_ONE_SHOT);
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        alarmManager.set(AlarmManager.RTC_WAKEUP, SystemClock.elapsedRealtime() + 500, pendingIntent);
+        super.onTaskRemoved(rootIntent);
+    }
+
+    /**
+     * Show a notification while this service is running.
+     */
+    private void showNotification() {
+        // In this sample, we'll use the same text for the ticker and the expanded notification
+        CharSequence text = getText(R.string.notification_service_not_active);
+
+        // The PendingIntent to launch our activity if the user selects this notification
+        PendingIntent contentIntent = PendingIntent.getBroadcast(this, 0,
+                new Intent(TOGGLE_ACTIVE_BROADCAST), 0);
+
+        curNotificationBuilder = new Notification.Builder(this);
+        curNotificationBuilder.setSmallIcon(R.mipmap.ic_screen_rotation_black_48dp)  // the status icon
+                .setWhen(System.currentTimeMillis())  // the time stamp
+                .setContentTitle(text)  // the label of the entry
+                .setContentText(getText(R.string.touch_to_enable))  // the contents of the entry
+                .setContentIntent(contentIntent)  // The intent to send when the entry is clicked
+                .setPriority(Notification.PRIORITY_MIN)
+                .setShowWhen(false)
+                .setOngoing(true);
+
+        // Send the notification.
+        mNM.notify(NOTIFICATION, curNotificationBuilder.build());
+    }
+
+    @Override
+    public void onOrientationChange(AbsoluteOrientation newOrientation) {
+        log(Log.INFO,"onOrientationChange", "old: " + screenRotatorOverlay.getCurrentlySetScreenOrientation().toString() + " new: " + newOrientation.toString());
+
+        if (!OverlayPermissionSensor.getInstance().query(getApplicationContext())) {
+            Toast.makeText(this, R.string.permission_lost, Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (TapAndTurnApplication.settings.getBoolean(SettingsKeys.AUTO_RETURN_TO_DEFAULT, false) && newOrientation.equals(WindowManagerSensor.queryDefaultOrientation(windowManager,getResources().getConfiguration()))) {
+            if (orientationButtonOverlay.isActive())
+                orientationButtonOverlay.hide();
+
+            log(Log.INFO,"onOrientationChange", "setting orientation to " + newOrientation.toString());
+            screenRotatorOverlay.forceOrientation(newOrientation);
+            return;
+        }
+
+        if (!newOrientation.equals(screenRotatorOverlay.getCurrentlySetScreenOrientation()) && !newOrientation.equals(AbsoluteOrientation.Enum.Unknown)) {
+
+            log(Log.INFO,"onOrientationChange", "displaying button in " + newOrientation.toString());
+            orientationButtonOverlay.show(screenRotatorOverlay.getCurrentlySetScreenOrientation(), newOrientation);
+
+            // if the new orientation is different from what the user requested
+            handlerScreenOrientation = newOrientation;
+
+        } else {
+            // if the new orientation is the same as what the user already requested
+            if (orientationButtonOverlay.isActive())
+                orientationButtonOverlay.hide();
+
+        }
+    }
+
+    @Override
+    public void onOverlayPermissionGranted() {
+        screenRotatorOverlay.forceOrientation(WindowManagerSensor.query(windowManager));
+    }
+
+    @Override
+    public void onOverlayPermissionRemoved() {
+        screenRotatorOverlay.removeView();
+    }
+
+
+    public class ServiceRotationControlBinder extends Binder {
+        RotationControlService getService() {
+            return RotationControlService.this;
+        }
+    }
+
+    public static void Start(Context context) {
+        context.startService(new Intent(context, RotationControlService.class));
+    }
+
+    public static void Stop(Context context) {
+        context.stopService(new Intent(context, RotationControlService.class));
+    }
+
+    // This is the object that receives interactions from clients.  See
+    // RemoteService for a more complete example.
+    private final IBinder mBinder = new ServiceRotationControlBinder();
+
+}
+
+    
+    Sample 2:
+    
+    package com.gabm.tapandturn.services;
+
+import android.app.AlarmManager;
+import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Binder;
+import android.os.Environment;
+import android.os.IBinder;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import com.gabm.tapandturn.AbsoluteOrientation;
+import com.gabm.tapandturn.TapAndTurnApplication;
+import com.gabm.tapandturn.sensors.OverlayPermissionSensor;
+import com.gabm.tapandturn.sensors.PhysicalOrientationSensor;
+import com.gabm.tapandturn.sensors.WindowManagerSensor;
+import com.gabm.tapandturn.R;
+import com.gabm.tapandturn.settings.SettingsKeys;
+import com.gabm.tapandturn.ui.ScreenRotatorOverlay;
+import com.gabm.tapandturn.ui.OrientationButtonOverlay;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+
+/**
+ * Created by gabm on 30.10.16.
+ */
+
+public class RotationControlService extends Service implements PhysicalOrientationSensor.OrientationListener, View.OnClickListener, OverlayPermissionSensor.OverlayPermissionListener {
+    private NotificationManager mNM;
+    private Notification.Builder curNotificationBuilder = null;
+
+    private PhysicalOrientationSensor physicalOrientationSensor;
+    private ScreenRotatorOverlay screenRotatorOverlay;
+    private OrientationButtonOverlay orientationButtonOverlay;
+    private WindowManager windowManager;
+    private boolean isActive = false;
+
+    // Unique Identification Number for the Notification.
+    // We use it on Notification start, and to cancel it.
+    private int NOTIFICATION = R.string.notification_service_active;
+    private AbsoluteOrientation handlerScreenOrientation;
+    private final String TOGGLE_ACTIVE_BROADCAST = "ToggleActiveBroadcast";
+
+    private File logFile = null;
+    private FileOutputStream logfileOutputStream = null;
+    private OutputStreamWriter logfileWriter = null;
+
+    @Override
+    public void onClick(View view) {
+        log(Log.INFO, "OnClick", "User demanded rotation");
+        orientationButtonOverlay.hide();
+        if (handlerScreenOrientation.equals(physicalOrientationSensor.getCurScreenOrientation()))
+            screenRotatorOverlay.forceOrientation(handlerScreenOrientation);
+    }
+
+    private BroadcastReceiver toggleActiveBroadcastReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            toggleActive();
+        }
+    };
+
+    private BroadcastReceiver screenOffBroadcastReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            KeyguardManager kgm = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+            if (intent.getAction().equals(Intent.ACTION_SCREEN_OFF)) {
+                log(Log.INFO, "BroadcastReceiver", "screen off");
+
+                if (isActive) {
+                    physicalOrientationSensor.disable();
+                    orientationButtonOverlay.hide();
+
+                    if (TapAndTurnApplication.settings.getBoolean(SettingsKeys.RESTORE_DEFAULT_ON_SCREEN_OFF, true))
+                        screenRotatorOverlay.forceOrientation(WindowManagerSensor.queryDefaultOrientation(windowManager, getResources().getConfiguration()));
+
+                }
+            } else if (intent.getAction().equals(Intent.ACTION_SCREEN_ON) && !kgm.isKeyguardLocked() ||
+                       intent.getAction().equals(Intent.ACTION_USER_PRESENT))
+            {
+                log(Log.INFO, "BroadcastReceiver", "screen on or user present");
+
+                if (isActive) {
+                    physicalOrientationSensor.enable();
+                }
+            }
+        }
+    };
+
+    private void createBroadcastReceivers() {
+
+        IntentFilter filter = new IntentFilter(TOGGLE_ACTIVE_BROADCAST);
+        registerReceiver(toggleActiveBroadcastReceiver, filter);
+
+        filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+
+        registerReceiver(screenOffBroadcastReceiver, filter);
+    }
+
+    private void destroyBroadcastReceivers() {
+        unregisterReceiver(toggleActiveBroadcastReceiver);
+        unregisterReceiver(screenOffBroadcastReceiver);
+    }
+
+    private void createLogfile() {
+        try {
+            logFile = new File(Environment.getExternalStorageDirectory() + "/tap_and_turn_log_" + System.currentTimeMillis() + ".txt");
+            logFile.createNewFile();
+            logfileOutputStream = new FileOutputStream(logFile);
+            logfileWriter = new OutputStreamWriter(logfileOutputStream);
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void destroyLogfile() {
+         try {
+            logfileWriter.close();
+            logfileOutputStream.close();
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        createLogfile();
+
+        log(Log.INFO, "RotationService", "Service started");
+
+
+        mNM = (NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+
+        physicalOrientationSensor = new PhysicalOrientationSensor(getApplicationContext(), this);
+        physicalOrientationSensor.enable();
+
+        // Initialize layout params
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+        screenRotatorOverlay = new ScreenRotatorOverlay(getApplicationContext(), windowManager);
+        orientationButtonOverlay = new OrientationButtonOverlay(getApplicationContext(), windowManager, this);
+
+        // Display a notification about us starting.  We put an icon in the status bar.
+        showNotification();
+
+        createBroadcastReceivers();
+
+        activate();
+    }
+
+    protected void deactivate() {
+        if (!isActive)
+            return;
+
+        isActive = false;
+        screenRotatorOverlay.removeView();
+        orientationButtonOverlay.hide();
+        physicalOrientationSensor.disable();
+        OverlayPermissionSensor.getInstance().removeListener(this);
+
+        curNotificationBuilder
+                .setContentTitle(getText(R.string.notification_service_not_active))
+                .setContentText(getText(R.string.touch_to_enable));
+        mNM.notify(NOTIFICATION, curNotificationBuilder.build());
+    }
+
+    protected void activate() {
+        if (isActive)
+            return;
+
+        log(Log.INFO, "RotationService", "activated");
+
+        isActive = true;
+        screenRotatorOverlay.forceOrientation(WindowManagerSensor.query(windowManager));
+        orientationButtonOverlay.hide();
+        physicalOrientationSensor.enable();
+        OverlayPermissionSensor.getInstance().addListener(this);
+
+        curNotificationBuilder
+                .setContentTitle(getText(R.string.notification_service_active))
+                .setContentText(getText(R.string.touch_to_disable));
+        mNM.notify(NOTIFICATION, curNotificationBuilder.build());
+    }
+
+    protected void toggleActive() {
+        if (isActive)
+            deactivate();
+        else
+            activate();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        log(Log.INFO, "LocalService", "Received start id " + startId + ": " + intent);
+        return START_STICKY;
+    }
+
+    private void log(int level, String tag, String msg) {
+        Log.println(level, tag, msg);
+        try {
+            Calendar calendar = Calendar.getInstance();
+            Date now = calendar.getTime();
+            SimpleDateFormat simpleDateFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZZZZZ");
+            String timestamp = simpleDateFormat.format(now);
+            logfileWriter.write(timestamp + " | " + level + " | " + tag + " | " + msg + "\n");
+            logfileWriter.flush();
+            logfileOutputStream.flush();
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        log(Log.INFO, "RotationService", "Service stopped");
+
+        deactivate();
+
+        // Cancel the persistent notification.
+        mNM.cancel(NOTIFICATION);
+
+        destroyBroadcastReceivers();
+
+        // Tell the user we stopped.
+        Toast.makeText(this, R.string.toast_service_stopped, Toast.LENGTH_SHORT).show();
+
+        destroyLogfile();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return mBinder;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        //create a intent that you want to start again..
+        Intent intent = new Intent(getApplicationContext(), RotationControlService.class);
+        PendingIntent pendingIntent = PendingIntent.getService(this, 1, intent, PendingIntent.FLAG_ONE_SHOT);
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        alarmManager.set(AlarmManager.RTC_WAKEUP, SystemClock.elapsedRealtime() + 500, pendingIntent);
+        super.onTaskRemoved(rootIntent);
+    }
+
+    /**
+     * Show a notification while this service is running.
+     */
+    private void showNotification() {
+        // In this sample, we'll use the same text for the ticker and the expanded notification
+        CharSequence text = getText(R.string.notification_service_not_active);
+
+        // The PendingIntent to launch our activity if the user selects this notification
+        PendingIntent contentIntent = PendingIntent.getBroadcast(this, 0,
+                new Intent(TOGGLE_ACTIVE_BROADCAST), 0);
+
+        curNotificationBuilder = new Notification.Builder(this);
+        curNotificationBuilder.setSmallIcon(R.mipmap.ic_screen_rotation_black_48dp)  // the status icon
+                .setWhen(System.currentTimeMillis())  // the time stamp
+                .setContentTitle(text)  // the label of the entry
+                .setContentText(getText(R.string.touch_to_enable))  // the contents of the entry
+                .setContentIntent(contentIntent)  // The intent to send when the entry is clicked
+                .setPriority(Notification.PRIORITY_MIN)
+                .setShowWhen(false)
+                .setOngoing(true);
+
+        // Send the notification.
+        mNM.notify(NOTIFICATION, curNotificationBuilder.build());
+    }
+
+    @Override
+    public void onOrientationChange(AbsoluteOrientation newOrientation) {
+        log(Log.INFO,"onOrientationChange", "old: " + screenRotatorOverlay.getCurrentlySetScreenOrientation().toString() + " new: " + newOrientation.toString());
+
+        if (!OverlayPermissionSensor.getInstance().query(getApplicationContext())) {
+            Toast.makeText(this, R.string.permission_lost, Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (TapAndTurnApplication.settings.getBoolean(SettingsKeys.AUTO_RETURN_TO_DEFAULT, false) && newOrientation.equals(WindowManagerSensor.queryDefaultOrientation(windowManager,getResources().getConfiguration()))) {
+            if (orientationButtonOverlay.isActive())
+                orientationButtonOverlay.hide();
+
+            log(Log.INFO,"onOrientationChange", "setting orientation to " + newOrientation.toString());
+            screenRotatorOverlay.forceOrientation(newOrientation);
+            return;
+        }
+
+        if (!newOrientation.equals(screenRotatorOverlay.getCurrentlySetScreenOrientation()) && !newOrientation.equals(AbsoluteOrientation.Enum.Unknown)) {
+
+            log(Log.INFO,"onOrientationChange", "displaying button in " + newOrientation.toString());
+            orientationButtonOverlay.show(screenRotatorOverlay.getCurrentlySetScreenOrientation(), newOrientation);
+
+            // if the new orientation is different from what the user requested
+            handlerScreenOrientation = newOrientation;
+
+        } else {
+            // if the new orientation is the same as what the user already requested
+            if (orientationButtonOverlay.isActive())
+                orientationButtonOverlay.hide();
+
+        }
+    }
+
+    @Override
+    public void onOverlayPermissionGranted() {
+        screenRotatorOverlay.forceOrientation(WindowManagerSensor.query(windowManager));
+    }
+
+    @Override
+    public void onOverlayPermissionRemoved() {
+        screenRotatorOverlay.removeView();
+    }
+
+
+    public class ServiceRotationControlBinder extends Binder {
+        RotationControlService getService() {
+            return RotationControlService.this;
+        }
+    }
+
+    public static void Start(Context context) {
+        context.startService(new Intent(context, RotationControlService.class));
+    }
+
+    public static void Stop(Context context) {
+        context.stopService(new Intent(context, RotationControlService.class));
+    }
+
+    // This is the object that receives interactions from clients.  See
+    // RemoteService for a more complete example.
+    private final IBinder mBinder = new ServiceRotationControlBinder();
+
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.byagowi.persiancalendar.view.sunrisesunset;
+
+import android.annotation.TargetApi;
+import android.content.Context;
+import android.content.res.TypedArray;
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PathEffect;
+import android.graphics.Region;
+import android.os.Build;
+import android.util.AttributeSet;
+import android.view.View;
+
+import com.byagowi.persiancalendar.R;
+
+import java.util.Calendar;
+
+import androidx.core.content.ContextCompat;
+
+/**
+ * @author MEHDI DIMYADI
+ * MEHDIMYADI
+ */
+
+public class SunView extends View {
+
+    Paint mPaint;
+    Paint mSunPaint;
+    Paint mSunRaisePaint;
+
+    int horizonColor;
+    int timelineColor;
+    int taggingColor;
+    int nightColor;
+    int dayColor;
+    int daySecondColor;
+    int sunColor;
+
+    int width;
+    int height;
+
+    Path curvePath;
+    Path nightPath;
+    double segmentByPixel;
+
+    SunCalculator mSSCalculator;
+
+    public SunView(Context context) {
+        super(context);
+
+        init(context, null);
+    }
+
+    public SunView(Context context, AttributeSet attrs) {
+        this(context, attrs, 0);
+    }
+
+    public SunView(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+
+        init(context, attrs);
+    }
+
+    @TargetApi(Build.VERSION_CODES.LOLLIPOP)
+    public SunView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(context, attrs, defStyleAttr, defStyleRes);
+
+        init(context, attrs);
+    }
+
+    private void init(Context context, AttributeSet attrs) {
+
+        if (attrs != null) {
+            TypedArray typedArray = context.obtainStyledAttributes(attrs, R.styleable.SunView);
+
+            try {
+                horizonColor = typedArray.getColor(R.styleable.SunView_SunViewHorizonColor, ContextCompat.getColor(context, R.color.sViewHorizonColor));
+                timelineColor = typedArray.getColor(R.styleable.SunView_SunViewTimelineColor, ContextCompat.getColor(context, R.color.sViewTimelineColor));
+                taggingColor = typedArray.getColor(R.styleable.SunView_SunViewTaglineColor, ContextCompat.getColor(context, R.color.sViewTaglineColor));
+                nightColor = typedArray.getColor(R.styleable.SunView_SunViewNightColor, ContextCompat.getColor(context, R.color.sViewNightColor));
+                dayColor = typedArray.getColor(R.styleable.SunView_SunViewDayColor, ContextCompat.getColor(context, R.color.sViewDayColor));
+                daySecondColor = typedArray.getColor(R.styleable.SunView_SunViewDaySecondColor, ContextCompat.getColor(context, R.color.sViewDaySecondColor));
+                sunColor = typedArray.getColor(R.styleable.SunView_SunViewSunColor, ContextCompat.getColor(context, R.color.sViewSunColor));
+            } finally {
+                typedArray.recycle();
+            }
+        }
+
+        mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        mSunPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mSunPaint.setColor(sunColor);
+        mSunPaint.setStyle(Paint.Style.FILL);
+
+        mSunRaisePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mSunRaisePaint.setColor(sunColor);
+        mSunRaisePaint.setStyle(Paint.Style.STROKE);
+        mSunRaisePaint.setStrokeWidth(12);
+        PathEffect sunRaysEffects = new DashPathEffect(new float[]{5, 12}, 0);
+        mSunRaisePaint.setPathEffect(sunRaysEffects);
+
+        /*if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB)
+            setLayerType(LAYER_TYPE_SOFTWARE, mPaint);*/
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+
+        width = w;
+        height = h;
+
+        curvePath = new Path();
+        curvePath.moveTo(0, height);
+
+        segmentByPixel = (2 * Math.PI) / width;
+
+        for (int x = 0; x <= width; x++) {
+            curvePath.lineTo(x, getY(x, segmentByPixel, (int) (height * 0.9f)));
+        }
+
+        nightPath = new Path(curvePath);
+        nightPath.setLastPoint(width, height);
+        nightPath.lineTo(width, 0);
+        nightPath.lineTo(0, 0);
+        nightPath.close();
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+
+        float current = getCurrentTime();
+
+        mPaint.setStyle(Paint.Style.FILL);
+
+        // draw fill of day
+        mPaint.setColor(nightColor);
+        canvas.clipRect(0, height * 0.75f, width * current, height);
+        canvas.drawPath(nightPath, mPaint);
+
+        // draw fill of night
+        mPaint.setColor(dayColor);
+        canvas.clipRect(0, 0, width, height, Region.Op.REPLACE);
+        canvas.clipRect(0, 0, width * current, height * 0.75f);
+        canvas.drawPath(curvePath, mPaint);
+
+        // draw time curve
+        canvas.clipRect(0, 0, width, height, Region.Op.REPLACE);
+        mPaint.setStrokeWidth(3);
+        mPaint.setStyle(Paint.Style.STROKE);
+        mPaint.setColor(timelineColor);
+        canvas.drawPath(curvePath, mPaint);
+
+        // draw horizon line
+        mPaint.setColor(horizonColor);
+        canvas.drawLine(0, height * 0.75f, width, height * 0.75f, mPaint);
+
+        // draw sunset and sunrise tag line indicator
+        mPaint.setColor(taggingColor);
+        mPaint.setStrokeWidth(2);
+        canvas.drawLine(width * 0.17f, height * 0.2f, width * 0.17f, height * 0.7f, mPaint);
+        canvas.drawLine(width * 0.83f, height * 0.2f, width * 0.83f, height * 0.7f, mPaint);
+
+        // draw sun
+        if (current >= 0.17f && current <= 0.83f) {
+            //mPaint.setShadowLayer(1.0f, 1.0f, 2.0f, 0x33000000);
+            canvas.drawCircle(width * current, getY((int) (width * current), segmentByPixel, (int) (height * 0.9f)), height * 0.08f - 12, mSunPaint);
+            //mPaint.clearShadowLayer();
+            canvas.drawCircle(width * current, getY((int) (width * current), segmentByPixel, (int) (height * 0.9f)), height * 0.08f, mSunRaisePaint);
+        }
+
+    }
+
+    private float getY(int x, double segment, int height) {
+        double cos = (Math.cos(-Math.PI + (x * segment)) + 1) / 2;
+        return height - (height * (float) cos) + (height * 0.1f);
+    }
+
+    public void setSunriseSunsetCalculator(SunCalculator calculator) {
+        this.mSSCalculator = calculator;
+        postInvalidate();
+    }
+
+    private float getCurrentTime() {
+        if (mSSCalculator == null)
+            return 0;
+
+        Calendar cCurrent = Calendar.getInstance();
+        Calendar cSunrise = mSSCalculator.getOfficialSunriseCalendarForDate(cCurrent);
+        Calendar cSunset = mSSCalculator.getOfficialSunsetCalendarForDate(cCurrent);
+
+        long sunrise = cSunrise.getTimeInMillis();
+        long sunset = cSunset.getTimeInMillis();
+
+        long noon = sunrise + ((sunset - sunrise) / 2);
+        long start = noon - (12 * 60 * 60 * 1000);
+
+        // recalculate from cero
+        sunrise = sunrise - start;
+        noon = noon - start;
+        sunset = sunset - start;
+        long end = noon + (12 * 60 * 60 * 1000);
+
+        long current = cCurrent.getTimeInMillis() - start;
+
+        float c = 0;
+
+        if (current <= sunrise) {
+            c = ((float) current / sunrise) * 0.17f;
+        } else if (current <= sunset) {
+            c = (((float) (current - sunrise) / (sunset - sunrise)) * 0.66f) + 0.17f;
+        } else if (current <= end) {
+            c = (((float) (current - sunset) / (end - sunset)) * 0.17f) + 0.17f + 0.66f;
+        }
+
+        return c;
+    }
+}
+
+    
+    Sample 2:
+    
+    package com.byagowi.persiancalendar.view.sunrisesunset;
+
+import android.annotation.TargetApi;
+import android.content.Context;
+import android.content.res.TypedArray;
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PathEffect;
+import android.graphics.Region;
+import android.os.Build;
+import android.util.AttributeSet;
+import android.view.View;
+
+import com.byagowi.persiancalendar.R;
+
+import java.util.Calendar;
+
+import androidx.core.content.ContextCompat;
+
+/**
+ * @author MEHDI DIMYADI
+ * MEHDIMYADI
+ */
+
+public class SunView extends View {
+
+    Paint mPaint;
+    Paint mSunPaint;
+    Paint mSunRaisePaint;
+
+    int horizonColor;
+    int timelineColor;
+    int taggingColor;
+    int nightColor;
+    int dayColor;
+    int daySecondColor;
+    int sunColor;
+
+    int width;
+    int height;
+
+    Path curvePath;
+    Path nightPath;
+    double segmentByPixel;
+
+    SunCalculator mSSCalculator;
+
+    public SunView(Context context) {
+        super(context);
+
+        init(context, null);
+    }
+
+    public SunView(Context context, AttributeSet attrs) {
+        this(context, attrs, 0);
+    }
+
+    public SunView(Context context, AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+
+        init(context, attrs);
+    }
+
+    @TargetApi(Build.VERSION_CODES.LOLLIPOP)
+    public SunView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(context, attrs, defStyleAttr, defStyleRes);
+
+        init(context, attrs);
+    }
+
+    private void init(Context context, AttributeSet attrs) {
+
+        if (attrs != null) {
+            TypedArray typedArray = context.obtainStyledAttributes(attrs, R.styleable.SunView);
+
+            try {
+                horizonColor = typedArray.getColor(R.styleable.SunView_SunViewHorizonColor, ContextCompat.getColor(context, R.color.sViewHorizonColor));
+                timelineColor = typedArray.getColor(R.styleable.SunView_SunViewTimelineColor, ContextCompat.getColor(context, R.color.sViewTimelineColor));
+                taggingColor = typedArray.getColor(R.styleable.SunView_SunViewTaglineColor, ContextCompat.getColor(context, R.color.sViewTaglineColor));
+                nightColor = typedArray.getColor(R.styleable.SunView_SunViewNightColor, ContextCompat.getColor(context, R.color.sViewNightColor));
+                dayColor = typedArray.getColor(R.styleable.SunView_SunViewDayColor, ContextCompat.getColor(context, R.color.sViewDayColor));
+                daySecondColor = typedArray.getColor(R.styleable.SunView_SunViewDaySecondColor, ContextCompat.getColor(context, R.color.sViewDaySecondColor));
+                sunColor = typedArray.getColor(R.styleable.SunView_SunViewSunColor, ContextCompat.getColor(context, R.color.sViewSunColor));
+            } finally {
+                typedArray.recycle();
+            }
+        }
+
+        mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        mSunPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mSunPaint.setColor(sunColor);
+        mSunPaint.setStyle(Paint.Style.FILL);
+
+        mSunRaisePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        mSunRaisePaint.setColor(sunColor);
+        mSunRaisePaint.setStyle(Paint.Style.STROKE);
+        mSunRaisePaint.setStrokeWidth(12);
+        PathEffect sunRaysEffects = new DashPathEffect(new float[]{5, 12}, 0);
+        mSunRaisePaint.setPathEffect(sunRaysEffects);
+
+        /*if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB)
+            setLayerType(LAYER_TYPE_SOFTWARE, mPaint);*/
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+
+        width = w;
+        height = h;
+
+        curvePath = new Path();
+        curvePath.moveTo(0, height);
+
+        segmentByPixel = (2 * Math.PI) / width;
+
+        for (int x = 0; x <= width; x++) {
+            curvePath.lineTo(x, getY(x, segmentByPixel, (int) (height * 0.9f)));
+        }
+
+        nightPath = new Path(curvePath);
+        nightPath.setLastPoint(width, height);
+        nightPath.lineTo(width, 0);
+        nightPath.lineTo(0, 0);
+        nightPath.close();
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+
+        float current = getCurrentTime();
+
+        mPaint.setStyle(Paint.Style.FILL);
+
+        // draw fill of day
+        mPaint.setColor(nightColor);
+        canvas.clipRect(0, height * 0.75f, width * current, height);
+        canvas.drawPath(nightPath, mPaint);
+
+        // draw fill of night
+        mPaint.setColor(dayColor);
+        canvas.clipRect(0, 0, width, height, Region.Op.REPLACE);
+        canvas.clipRect(0, 0, width * current, height * 0.75f);
+        canvas.drawPath(curvePath, mPaint);
+
+        // draw time curve
+        canvas.clipRect(0, 0, width, height, Region.Op.REPLACE);
+        mPaint.setStrokeWidth(3);
+        mPaint.setStyle(Paint.Style.STROKE);
+        mPaint.setColor(timelineColor);
+        canvas.drawPath(curvePath, mPaint);
+
+        // draw horizon line
+        mPaint.setColor(horizonColor);
+        canvas.drawLine(0, height * 0.75f, width, height * 0.75f, mPaint);
+
+        // draw sunset and sunrise tag line indicator
+        mPaint.setColor(taggingColor);
+        mPaint.setStrokeWidth(2);
+        canvas.drawLine(width * 0.17f, height * 0.2f, width * 0.17f, height * 0.7f, mPaint);
+        canvas.drawLine(width * 0.83f, height * 0.2f, width * 0.83f, height * 0.7f, mPaint);
+
+        // draw sun
+        if (current >= 0.17f && current <= 0.83f) {
+            //mPaint.setShadowLayer(1.0f, 1.0f, 2.0f, 0x33000000);
+            canvas.drawCircle(width * current, getY((int) (width * current), segmentByPixel, (int) (height * 0.9f)), height * 0.08f - 12, mSunPaint);
+            //mPaint.clearShadowLayer();
+            canvas.drawCircle(width * current, getY((int) (width * current), segmentByPixel, (int) (height * 0.9f)), height * 0.08f, mSunRaisePaint);
+        }
+
+    }
+
+    private float getY(int x, double segment, int height) {
+        double cos = (Math.cos(-Math.PI + (x * segment)) + 1) / 2;
+        return height - (height * (float) cos) + (height * 0.1f);
+    }
+
+    public void setSunriseSunsetCalculator(SunCalculator calculator) {
+        this.mSSCalculator = calculator;
+        postInvalidate();
+    }
+
+    private float getCurrentTime() {
+        if (mSSCalculator == null)
+            return 0;
+
+        Calendar cCurrent = Calendar.getInstance();
+        Calendar cSunrise = mSSCalculator.getOfficialSunriseCalendarForDate(cCurrent);
+        Calendar cSunset = mSSCalculator.getOfficialSunsetCalendarForDate(cCurrent);
+
+        long sunrise = cSunrise.getTimeInMillis();
+        long sunset = cSunset.getTimeInMillis();
+
+        long noon = sunrise + ((sunset - sunrise) / 2);
+        long start = noon - (12 * 60 * 60 * 1000);
+
+        // recalculate from cero
+        sunrise = sunrise - start;
+        noon = noon - start;
+        sunset = sunset - start;
+        long end = noon + (12 * 60 * 60 * 1000);
+
+        long current = cCurrent.getTimeInMillis() - start;
+
+        float c = 0;
+
+        if (current <= sunrise) {
+            c = ((float) current / sunrise) * 0.17f;
+        } else if (current <= sunset) {
+            c = (((float) (current - sunrise) / (sunset - sunrise)) * 0.66f) + 0.17f;
+        } else if (current <= end) {
+            c = (((float) (current - sunset) / (end - sunset)) * 0.17f) + 0.17f + 0.66f;
+        }
+
+        return c;
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+1

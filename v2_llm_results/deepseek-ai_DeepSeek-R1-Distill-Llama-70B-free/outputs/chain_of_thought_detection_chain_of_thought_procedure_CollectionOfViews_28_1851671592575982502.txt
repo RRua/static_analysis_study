@@ -1,0 +1,207 @@
+
+    Given the following performance issue:
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Manual management of recycled views
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+Expected fix:
+
+
+// Efficient: Using RecyclerView for efficient view recycling
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+// Inefficient: Stores strong references to views, potentially causing memory leaks
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+// Efficient: Uses WeakReferences to allow garbage collection of views
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.innodroid.mongobrowser.ui;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.os.Bundle;
+import android.support.v4.app.ListFragment;
+import android.support.v4.app.LoaderManager.LoaderCallbacks;
+import android.support.v4.content.CursorLoader;
+import android.support.v4.content.Loader;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoBrowserProvider;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.data.MongoConnectionAdapter;
+
+import butterknife.Bind;
+import butterknife.OnItemClick;
+import de.greenrobot.event.EventBus;
+
+public class ConnectionListFragment extends BaseFragment implements LoaderCallbacks<Cursor> {
+    @Bind(android.R.id.list) ListView mList;
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private MongoConnectionAdapter mAdapter;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+    private long mSelectAfterLoad;
+
+    public ConnectionListFragment() {
+    }
+
+    @NonNull
+    public static ConnectionListFragment newInstance(boolean activateOnClick) {
+        Bundle args = new Bundle();
+        ConnectionListFragment fragment = new ConnectionListFragment();
+        args.putBoolean(Constants.ARG_ACTIVATE_ON_CLICK, activateOnClick);
+        fragment.setArguments(args);
+        return fragment;
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		if (savedInstanceState != null) {
+            mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+        }
+
+		setHasOptionsMenu(true);
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        View view = super.onCreateView(R.layout.fragment_generic_list, inflater, container, savedInstanceState);
+
+        if (mAdapter == null) {
+            mAdapter = new MongoConnectionAdapter(getActivity(), null, true);
+            getLoaderManager().initLoader(0, null, this);
+        }
+
+        mList.setAdapter(mAdapter);
+
+        mList.setChoiceMode(getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK)
+                ? ListView.CHOICE_MODE_SINGLE
+                : ListView.CHOICE_MODE_NONE);
+
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            setActivatedPosition(mActivatedPosition);
+        }
+
+        return view;
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.connection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_connection_list_add:
+                Events.postAddConnection();
+                return true;
+            case R.id.menu_connection_list_configure:
+            	Intent intent = new Intent(getActivity(), PreferencesActivity.class);
+            	startActivity(intent);
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+
+    @OnItemClick(android.R.id.list)
+    public void onItemClick(int position) {
+        setActivatedPosition(position);
+
+        Events.postConnectionSelected(mAdapter.getItemId(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            mList.setItemChecked(mActivatedPosition, false);
+        } else {
+            mList.setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+    
+	public Loader<Cursor> onCreateLoader(int id, Bundle params) {
+	    return new CursorLoader(getActivity(), MongoBrowserProvider.CONNECTION_URI, null, null, null, MongoBrowserProvider.NAME_CONNECTION_NAME);
+	}
+
+	public void onLoadFinished(Loader<Cursor> loader, Cursor cursor) {
+		mAdapter.swapCursor(cursor);
+		
+		if (mSelectAfterLoad > 0)
+			selectItem(cursor, mSelectAfterLoad);
+		else
+			setActivatedPosition(mActivatedPosition);
+		
+		mSelectAfterLoad = 0;
+	}
+
+	public void onLoaderReset(Loader<Cursor> loader) {
+		mAdapter.swapCursor(null);
+	}
+
+	private void selectItem(Cursor cursor, long id) {
+		int pos = 0;
+		int original = cursor.getPosition();
+		if (!cursor.moveToFirst())
+			return;
+
+		do {
+			if (cursor.getLong(MongoBrowserProvider.INDEX_CONNECTION_ID) == id)
+				break;
+			pos++;
+		} while (cursor.moveToNext());
+		
+		cursor.moveToPosition(original);
+		
+		setActivatedPosition(pos);
+	}
+
+	public void reloadAndSelect(long id) {
+		mSelectAfterLoad = id;
+		getLoaderManager().initLoader(0, null, this);		
+	}
+
+	public int getConnectionCount() {
+		return mAdapter.getCount();
+	}
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Android code has a specific performance issue related to the collection of views being resource-intensive and whether it should be avoided. The examples given in the problem statement highlight two main issues: manually managing recycled views and storing strong references to views, which can lead to memory leaks.  First, I'll look at the code provided. It's a `ConnectionListFragment` that extends `BaseFragment` and implements `LoaderCallbacks<Cursor>`. The fragment uses a `ListView` with an adapter of type `MongoConnectionAdapter`. The adapter is initialized in the `onCreateView` method, and the list is set up with choice modes based on arguments passed to the fragment.  I'll start by examining how views are managed in this fragment. The `ListView` is using an adapter that presumably creates and manages its view items. In the `onCreateView` method, the adapter is set on the list, and the list's choice mode is configured. There's no explicit management of recycled views here, which is a good sign because manual management can be error-prone and inefficient.  Next, I'll check for any strong references to views that might cause memory leaks. The code uses `@Bind` annotations from ButterKnife to bind the `ListView` to the fragment. This is efficient and doesn't store a strong reference unnecessarily. Additionally, the adapter is only referenced within the fragment, and there's no static list of views being stored, which aligns with the efficient practices shown in the examples.  Looking at the `onLoadFinished` method, the adapter swaps the cursor with the new data, which is appropriate for a `CursorLoader`. There's no indication of holding onto views beyond their lifecycle, which would be a sign of a memory leak.  The `selectItem` method iterates through the cursor to find a specific item and sets the activated position. This doesn't involve any view recycling or strong references to views, so it doesn't seem problematic in this context.  In the `reloadAndSelect` method, the loader is reinitialized, which triggers a reload of the data. This is standard practice and doesn't indicate any issues with view management.  Considering the examples provided in the problem statement, the first example's inefficiency comes from manually managing a list of recycled views, which isn't present here. The second example's issue is with storing strong references to views in a static list, which also isn't the case in this code.  Therefore, based on the analysis, the code doesn't exhibit the performance issue described. It uses efficient view management through the `RecyclerView` (or `ListView` in this case) and avoids storing strong references to views that could lead to memory leaks.   Does not exist

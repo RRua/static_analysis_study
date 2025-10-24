@@ -1,0 +1,197 @@
+
+    Given the following performance issue:
+    UselessStringValueOf
+    No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+public String convert(int i) {
+    String s;
+    s = "a" + String.valueOf(i);    // not required
+    return s;
+}
+
+
+
+Expected fix:
+
+
+
+public String convert(int i) {
+    String s;
+    s = "a" + i;                    // preferred approach,  // no need to use valueOf
+    return s;
+}
+
+Example 2:
+// Inefficient: uses String.valueOf when concatenating strings
+public String ageOfJoeAndBob(int i, double j) {
+    String s;
+    s =  "Joe is " + String.valueOf(j) +  " years old and Bob is " + String.valueOf(i) + " years old";    // not required
+}
+    return s;
+
+
+
+Expected fix:
+
+
+// Efficient: Avoids the need of String.valueOf while concatenating strings
+public String ageOfJoeAndBob(int i, double j) {
+    String s;
+    s = "Joe is " + j +  " years old and Bob is " + i + " years old";    // no need to use valueOf
+    return s;
+}
+
+    And the following code to be analyzed:
+    
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2013-2021 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.routines;
+
+import android.content.Context;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+import ch.threema.app.R;
+import ch.threema.app.services.UserService;
+import ch.threema.app.utils.LogUtil;
+
+// TODO: Remove unused class?
+public class LinkWithMobileNumberRoutine implements Runnable {
+	private static final Logger logger = LoggerFactory.getLogger(LinkWithMobileNumberRoutine.class);
+	final ScheduledExecutorService scheduleTaskExecutor = Executors.newScheduledThreadPool(5);
+
+	public interface ExceptionHandler {
+		void handle(Exception x);
+	}
+
+	public interface OnFinished {
+		void finished(boolean success);
+	}
+
+	public interface OnStateUpdate {
+		void update(float percent, String text);
+	}
+
+	private static int CHECK_SMS_EFFORT = 20;
+
+	private final Context context;
+	private final UserService userService;
+	private final String mobileNumber;
+
+	private ExceptionHandler exceptionHandler;
+	private OnFinished onFinished;
+	private OnStateUpdate onStateUpdate;
+	private int steps = CHECK_SMS_EFFORT + 1;
+	private int currentStep = 0;
+
+	volatile int a = 0;
+
+	public LinkWithMobileNumberRoutine(Context context, UserService userService, String mobileNumber) {
+		this.context = context;
+		this.userService = userService;
+		this.mobileNumber = mobileNumber;
+	}
+
+	public void setExceptionHandler(ExceptionHandler h) {
+		this.exceptionHandler = h;
+	}
+
+	public void setOnFinished(OnFinished f) {
+		this.onFinished = f;
+	}
+
+	public void setOnStateUpdate(OnStateUpdate onStateUpdate) {
+		this.onStateUpdate = onStateUpdate;
+	}
+
+	private void handleException(Exception x) {
+		if (this.exceptionHandler != null) {
+			this.exceptionHandler.handle(x);
+		} else {
+			logger.error("Exception", x);
+		}
+	}
+
+	private void stepUp(String text) {
+		if (this.onStateUpdate != null) {
+			this.onStateUpdate.update(100 / this.steps * (this.currentStep + 1), text);
+		}
+
+		this.currentStep++;
+	}
+
+	@Override
+	public void run() {
+		//linkBallot
+		this.currentStep = 0;
+
+		try {
+			this.stepUp(context.getString(R.string.menu_mobile_linking));
+			userService.linkWithMobileNumber(mobileNumber);
+
+			if (onFinished != null) {
+
+				//check every 5 seconds for a auto verification
+				scheduleTaskExecutor.scheduleAtFixedRate(new Runnable() {
+					public void run() {
+						stepUp(context.getString(R.string.check_incoming_sms) + " " + String.valueOf(a) + "/" + String.valueOf(CHECK_SMS_EFFORT));
+						if (a > CHECK_SMS_EFFORT || Thread.currentThread().isInterrupted()) {
+							onFinished.finished(false);
+							scheduleTaskExecutor.shutdown();
+						}
+
+						if (userService.getMobileLinkingState() == UserService.LinkingState_LINKED) {
+							onFinished.finished(true);
+							scheduleTaskExecutor.shutdown();
+						}
+						a++;
+					}
+				}, 0, 3, TimeUnit.SECONDS);
+			}
+		} catch (Exception e) {
+			this.handleException(e);
+			if (this.onFinished != null) {
+				this.onFinished.finished(false);
+			}
+		}
+	}
+
+	public void abort() {
+		if (!scheduleTaskExecutor.isShutdown()) {
+			scheduleTaskExecutor.shutdown();
+		}
+
+		if (this.onFinished != null) {
+			this.onFinished.finished(false);
+		}
+	}
+}
+
+    
+    Analyze the code above and evaluate if the UselessStringValueOf issue exists. Answer only with "Exists" or "Does not exist".
+Okay, so I'm trying to figure out if the UselessStringValueOf issue exists in the provided code. Let me start by understanding what the issue is. From the examples given, it seems that the problem is when someone uses String.valueOf() unnecessarily when appending values to a string. The examples show that instead of using "a" + String.valueOf(i), it's better to just use "a" + i because the + operator automatically converts the integer to a string.  Now, looking at the code provided, I need to check if there are any instances where String.valueOf() is used in a string concatenation where it's not needed. Let me go through the code step by step.  First, I see that the code is a Java class called LinkWithMobileNumberRoutine. It's a Runnable, so it's meant to be executed in a thread. There's a ScheduledExecutorService being used to schedule tasks, which makes sense for periodic checks.  In the run() method, there's a try-catch block. Inside the try, there's a call to stepUp() with a string from the context resources. Then, userService.linkWithMobileNumber(mobileNumber) is called. After that, there's an if statement checking if onFinished is not null. Inside that, a Runnable is scheduled using scheduleTaskExecutor.scheduleAtFixedRate().  Looking at the Runnable inside the scheduleAtFixedRate(), there's a stepUp() call with a string that's built using context.getString(), then concatenated with " " + String.valueOf(a) + "/" + String.valueOf(CHECK_SMS_EFFORT). Here, a is an int, and CHECK_SMS_EFFORT is a static int. So, the code is using String.valueOf() on both a and CHECK_SMS_EFFORT.  Wait a minute, in the examples, using String.valueOf() in string concatenation was considered unnecessary because the + operator can handle the conversion automatically. So, in this case, the code is using String.valueOf(a) and String.valueOf(CHECK_SMS_EFFORT) when it could just use a and CHECK_SMS_EFFORT directly.  So, the line in question is: stepUp(context.getString(R.string.check_incoming_sms) + " " + String.valueOf(a) + "/" + String.valueOf(CHECK_SMS_EFFORT));  This seems to fit the UselessStringValueOf issue because a and CHECK_SMS_EFFORT are ints, and using String.valueOf() here is redundant. The + operator would handle the conversion to strings without needing explicit String.valueOf() calls.  I should check if there are any other instances of this in the code. Scanning through, I don't see any other String.valueOf() usages in string concatenations elsewhere in the provided code. It's only in this specific Runnable.  Therefore, the code does have the UselessStringValueOf issue in that particular line where a and CHECK_SMS_EFFORT are converted to strings using String.valueOf() unnecessarily.   The code contains the UselessStringValueOf issue in the line where `String.valueOf(a)` and `String.valueOf(CHECK_SMS_EFFORT)` are used. These can be simplified to `a` and `CHECK_SMS_EFFORT` respectively, as the `+` operator handles the conversion automatically.  **Step-by-step Explanation:**  1. **Identify the Issue:** The UselessStringValueOf issue occurs when `String.valueOf()` is unnecessarily used in string concatenation. The `+` operator in Java automatically converts non-string types to strings, making `String.valueOf()` redundant in such contexts.  2. **Locate the Problematic Code:** In the provided code, within the `run()` method of `LinkWithMobileNumberRoutine`, there's a scheduled task that runs a `Runnable`. Inside this `Runnable`, the `stepUp()` method is called with a string that includes `String.valueOf(a)` and `String.valueOf(CHECK_SMS_EFFORT)`.  3. **Analyze the Code:**    - The line in question is:      ```java      stepUp(context.getString(R.string.check_incoming_sms) + " " + String.valueOf(a) + "/" + String.valueOf(CHECK_SMS_EFFORT));      ```    - Here, `a` and `CHECK_SMS_EFFORT` are integers. Using `String.valueOf()` on them in this context is unnecessary because the `+` operator will implicitly convert them to strings.  4. **Conclusion:** The code exhibits the UselessStringValueOf issue in the specified line. Removing the `String.valueOf()` calls and using `a` and `CHECK_SMS_EFFORT` directly would be more efficient and cleaner.  **Answer:** Exists

@@ -1,0 +1,106 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.foobnix.android.utils;
+
+import android.graphics.Bitmap;
+import android.view.View;
+import android.widget.ImageView;
+
+import androidx.annotation.Nullable;
+
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.Priority;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.SimpleTarget;
+import com.bumptech.glide.request.target.Target;
+
+import org.ebookdroid.LibreraApp;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+public class Safe {
+
+    public static final String TXT_SAFE_RUN = "file://SAFE_RUN-";
+    public static List<Target> targets = new ArrayList<>();
+    public static List<ImageView> targets2 = new ArrayList<>();
+    static Random r = new Random();
+    static int counter;
+
+    public static void run(final Runnable action) {
+        clearAll(null);
+
+
+        Glide.with(LibreraApp.context)
+                .asBitmap().load(TXT_SAFE_RUN)
+                .skipMemoryCache(true)
+                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .priority(Priority.HIGH)
+                .listener(new RequestListener<Bitmap>() {
+                    @Override
+                    public boolean onLoadFailed(@Nullable GlideException e, Object model, Target<Bitmap> target, boolean isFirstResource) {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean onResourceReady(Bitmap resource, Object model, Target<Bitmap> target, DataSource dataSource, boolean isFirstResource) {
+                        clearAll(target);
+                        if (action != null) {
+                            action.run();
+                        }
+                        return false;
+                    }
+                }).submit();
+
+
+    }
+
+    public static void clearAll() {
+        clearAll(null);
+    }
+    public static void clearAll(Target exlude) {
+
+        for (Target t : targets) {
+            if (exlude != null && exlude.equals(t)) {
+                continue;
+            }
+            Glide.with(LibreraApp.context).clear(t);
+        }
+        for (View v : targets2) {
+            Glide.with(LibreraApp.context).clear(v);
+        }
+
+    }
+
+    public static SimpleTarget<Bitmap> target(SimpleTarget<Bitmap> add) {
+        targets.add(add);
+        return add;
+    }
+
+    public static ImageView targetView(ImageView view) {
+        targets2.add(view);
+        return view;
+    }
+
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **`TXT_SAFE_RUN` Loading Inefficiently:** Loading a dummy bitmap from `TXT_SAFE_RUN` (which appears to be a file URI) using Glide with disk caching disabled and memory cache skipped is an unusual and likely inefficient way to trigger a `Runnable`. This forces Glide to go through the entire loading pipeline for no real purpose.
+
+2.  **`clearAll` Called Before Glide Executes:** `clearAll(null)` is called at the beginning of `run()`. This is problematic because `targets` and `targets2` are likely to be empty at this point.  It doesn't achieve much and adds unnecessary overhead.
+
+3.  **Potential Memory Leak with `targets` and `targets2`:** The `targets` and `targets2` lists are static and never cleared after the application lifecycle ends. If `target()` and `targetView()` are called frequently, and the references added to these lists are not properly managed or removed, this can lead to a memory leak, as Glide targets or ImageViews might not be garbage collected. Furthermore, `clearAll` only removes the drawables inside views managed by Glide but keeps the references of `ImageView` objects.
+
+4.  **Unnecessary Clearing in `onResourceReady`:**  `clearAll(target)` inside `onResourceReady` will attempt to clear the very Glide target that just successfully loaded the dummy bitmap. This isn't necessary and could potentially cause problems if other parts of the application rely on that target.
+
+5.  **`Glide.with(LibreraApp.context)` Repeatedly:**  The code repeatedly calls `Glide.with(LibreraApp.context)`. It's generally better to cache the Glide context within the class, especially if it's being used repeatedly, to avoid potential overhead.
+
+6.  **Random Number Generation Not Used:** The `Random r` and `counter` fields are declared but never used, indicating potentially removed or incomplete functionality.
+
+7.  **Exception Handling in `onLoadFailed`:** The `onLoadFailed` method returns `false`. This indicates that the error is not handled, and Glide will re-throw the exception or proceed with a fallback if one is configured.  While it may be intentional to let Glide handle the error, explicitly considering the implications and potentially logging or handling specific error cases might be better.

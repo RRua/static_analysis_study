@@ -1,0 +1,402 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.example.halftough.webcomreader.activities.ReadChapter;
+
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.support.annotation.Nullable;
+import android.util.AttributeSet;
+import android.util.Log;
+import android.view.MotionEvent;
+import android.view.SurfaceView;
+
+import com.squareup.picasso.Picasso;
+import com.squareup.picasso.Target;
+
+import static android.view.MotionEvent.ACTION_DOWN;
+import static android.view.MotionEvent.ACTION_MOVE;
+import static android.view.MotionEvent.ACTION_POINTER_DOWN;
+import static android.view.MotionEvent.ACTION_POINTER_UP;
+import static android.view.MotionEvent.ACTION_UP;
+
+public class ComicPageView extends SurfaceView implements Runnable, Target {
+    private enum TouchState { EMPTY, DOWN, ZOOM, SWIPE, MOVE }
+
+    private ReadChapterActivity readChapterActivity;
+    private Paint paint;
+    private Bitmap pageImg;
+
+    private Thread thread;
+    private boolean running;
+    private ValueAnimator slideAnimator, xAnimator, yAnimator, wAnimator, hAnimator;
+
+    private TouchState touchState = TouchState.EMPTY;
+    private boolean zoomed = false;
+    private float startX1, startY1, startX2, startY2;
+    private float x1f, y1f, x2f, y2f;
+    private int imgWidth, imgHeight, padX, padY, sPadX, sPadY;
+    private int slide;
+    private int slideOffset;
+    private float currentZoom;
+
+    private static final long SLIDE_BACK_SPEED = 300;
+    private static final long SLIDE_NEXT_SPEED = 400;
+    private static final long FIX_ZOOM_SPEED = 80;
+    private static final float MAX_ZOOM_MOD = 2.5f;
+    private static final float MIN_ZOOM_MOD = 0.8f;
+    private float maxZoom, minZoom, noZoom;
+
+
+    public ComicPageView(Context context) {
+        super(context);
+        init(context);
+    }
+    public ComicPageView(Context context, @Nullable AttributeSet attrs) {
+        super(context, attrs);
+        init(context);
+    }
+    public ComicPageView(Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
+        super(context, attrs, defStyleAttr);
+        init(context);
+    }
+
+    private void init(Context context){
+        readChapterActivity = (ReadChapterActivity)context;
+        paint = new Paint();
+        slideOffset = (int) (getResources().getDisplayMetrics().density*10);
+        slideAnimator = ValueAnimator.ofInt(0, 0);
+    }
+
+    @Override
+    public void onBitmapLoaded(Bitmap bitmap, Picasso.LoadedFrom from) {
+        pageImg = bitmap;
+        calcImgSize();
+    }
+
+    @Override
+    public void onBitmapFailed(Exception e, Drawable errorDrawable) {
+
+    }
+
+    @Override
+    public void onPrepareLoad(Drawable placeHolderDrawable) {
+
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        super.onTouchEvent(event);
+        switch(event.getAction()& MotionEvent.ACTION_MASK){
+            case ACTION_DOWN:
+                saveStartPoint1(event.getX(), event.getY());
+                if(zoomed)
+                    touchState = TouchState.MOVE;
+                else
+                    touchState = TouchState.DOWN;
+                break;
+            case ACTION_UP:
+                if(touchState == TouchState.SWIPE){
+                    swipeEnd(event.getX());
+                }
+                if(zoomed){
+//                  // TODO
+                    zoomed = false;
+                }
+                touchState = TouchState.EMPTY;
+                return false;
+            case ACTION_POINTER_DOWN:
+                if(touchState==TouchState.DOWN || touchState==TouchState.MOVE){
+                    saveStartPoint2(event.getX(1), event.getY(1));
+                    touchState = TouchState.ZOOM;
+                }
+                break;
+            case ACTION_POINTER_UP:
+                endZoom();
+                break;
+            case ACTION_MOVE:
+                switch(touchState){
+                    case MOVE:
+                        // TODO
+                        break;
+                    case DOWN:
+                        if( Math.abs(event.getX()- startX1) > slideOffset ){
+                            touchState = TouchState.SWIPE;
+                        }
+                        break;
+                    case SWIPE:
+                        slide = Math.round(event.getX()- startX1);
+                        break;
+                    case ZOOM:
+                        changeZoom(event.getX(), event.getY(), event.getX(1), event.getY(1));
+                        break;
+                }
+                break;
+        }
+        return true;
+    }
+
+    private void endZoom() {
+        if(currentZoom < noZoom){
+            int newW = Math.round(pageImg.getWidth()*noZoom);
+            int newH = Math.round(pageImg.getHeight()*noZoom);
+            int newX = sPadX;
+            int newY = sPadY;
+
+            animateZoom(newX, newY, newW, newH, (long)((noZoom-currentZoom)/(noZoom-minZoom)*FIX_ZOOM_SPEED));
+            currentZoom = noZoom;
+        }
+        touchState = TouchState.MOVE;
+    }
+
+    private void saveStartPoint1(float x, float y) {
+        startX1 = x;
+        startY1 = y;
+    }
+
+    private void saveStartPoint2(float x, float y) {
+        startX2 = x;
+        startY2 = y;
+
+        // see where we touched on the image, not view (0-begin, 1-end)
+        x1f = (startX1-padX)/imgWidth;
+        y1f = (startY1-padY)/imgHeight;
+        x2f = (x-padX)/imgWidth;
+        y2f = (y-padY)/imgHeight;
+    }
+
+    private void changeZoom(float x1, float y1, float x2, float y2) {
+        // We find position/size such that fxs,fys move to new position
+        float w = (x1-x2)/(x1f-x2f);
+        float h = (y1-y2)/(y1f-y2f);
+        float x = -(x1f*w-x1);
+        float y = -(y1f*h-y1);
+
+        // Fixing aspect ratio
+        // Calculate how much both are being zoomed and take average
+        float zx = w/pageImg.getWidth();
+        float zy = h/pageImg.getHeight();
+        currentZoom = (zx+zy)/2;
+        currentZoom = Math.min(currentZoom, maxZoom); // don't let zoom be bigger than maxZoom
+        currentZoom = Math.max(currentZoom, minZoom); // or smaller than minEditZoom
+
+        imgWidth = Math.round(pageImg.getWidth()*currentZoom);
+        imgHeight = Math.round(pageImg.getHeight()*currentZoom);
+
+        //x,y are calculated for initial transformation, so we need to fix them as well
+        padX = Math.round(x+(w-imgWidth)/2);
+        padY = Math.round(y+(h-imgHeight)/2);
+        adjustPadding();
+    }
+
+    private void adjustPadding() {
+        if(currentZoom<noZoom){
+            padX = (getWidth()-imgWidth)/2;
+            padY = (getHeight()-imgHeight)/2;
+        }
+        else {
+            if(imgWidth < getWidth()){
+                padX = padX = (getWidth()-imgWidth)/2;
+            }
+            else {
+                padX = Math.max(padX, getWidth() - imgWidth);
+                padX = Math.min(padX, 0);
+            }
+            if(imgHeight < getHeight()){
+                padY = (getHeight()-imgHeight)/2;
+            }
+            else {
+                padY = Math.max(padY, getHeight() - imgHeight);
+                padY = Math.min(padY, 0);
+            }
+        }
+    }
+
+    private void swipeEnd(float x) {
+        slide = Math.round(x- startX1);
+        int a = Math.abs((getWidth()-Math.abs(slide)));
+        final int sign = (int) Math.signum(x - startX1);
+        if(Math.abs(slide) > getWidth()/2){
+            animateSlide(sign * getWidth(), (a* SLIDE_NEXT_SPEED)/getWidth(), new AnimationObserver() {
+                @Override
+                public void onEnd() {
+                    pageImg = null;
+                    slide = 0;
+                    if(sign<0){
+                        readChapterActivity.nextPage();
+                    }
+                    else{
+                        readChapterActivity.previousPage();
+                    }
+                }
+            });
+        }
+        else {
+            animateSlide(0, Math.abs(slide* SLIDE_BACK_SPEED)/getWidth());
+        }
+    }
+
+    private void animateSlide(final int end, long duration){ animateSlide(end, duration, null); }
+
+    private void animateSlide(final int end, long duration, final AnimationObserver observer) {
+        slideAnimator = ValueAnimator.ofInt(slide, end);
+        slideAnimator.setDuration(duration);
+        slideAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                slide = (int)animation.getAnimatedValue();
+                if(slide == end && observer!=null){
+                    observer.onEnd();
+                }
+            }
+        });
+        slideAnimator.start();
+    }
+
+    private void animateZoom(int x, int y, int w, int h, long duration){
+        xAnimator = ValueAnimator.ofInt(padX, x);
+        yAnimator = ValueAnimator.ofInt(padY, y);
+        wAnimator = ValueAnimator.ofInt(imgWidth, w);
+        hAnimator = ValueAnimator.ofInt(imgHeight, h);
+
+        xAnimator.setDuration(duration);
+        yAnimator.setDuration(duration);
+        wAnimator.setDuration(duration);
+        hAnimator.setDuration(duration);
+
+        xAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                padX = (int)animation.getAnimatedValue();
+            }
+        });
+        yAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                padY = (int)animation.getAnimatedValue();
+            }
+        });
+        wAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                imgWidth = (int)animation.getAnimatedValue();
+            }
+        });
+        hAnimator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                imgHeight = (int)animation.getAnimatedValue();
+            }
+        });
+
+        xAnimator.start();
+        yAnimator.start();
+        wAnimator.start();
+        hAnimator.start();
+    }
+
+    @Override
+    public void run() {
+        Canvas canvas;
+        running = true;
+        while(running){
+            if(getHolder().getSurface().isValid()){
+                try {
+                    canvas = getHolder().lockCanvas();
+                    canvas.save();
+                    canvas.drawColor(Color.WHITE);
+                    if (pageImg != null) {
+                        //Rect src = new Rect(0,0, pageImg.getWidth(),pageImg.getHeight());
+                        RectF des = new RectF(padX+slide, padY, imgWidth+padX+slide, imgHeight+padY);
+                        canvas.drawBitmap(pageImg, null, des, paint);
+                    }
+                    getHolder().unlockCanvasAndPost(canvas);
+                }
+                catch(IllegalArgumentException e){
+                }
+            }
+        }
+    }
+
+    public void start(){
+        calcImgSize();
+        thread = new Thread(this);
+        thread.start();
+    }
+
+    public void stop(){
+        running = false;
+        try{
+            thread.join();
+        }
+        catch (InterruptedException e){}
+    }
+
+    private void calcImgSize(){
+        if(pageImg != null){
+            float imgRatio = (float)(pageImg.getWidth()/pageImg.getHeight());
+            float screenRatio = (float)(getWidth()/getHeight());
+            if( imgRatio > screenRatio ){
+                imgWidth = getWidth();
+                noZoom = (float)imgWidth/pageImg.getWidth();
+                imgHeight = (int)(pageImg.getHeight()*noZoom);
+                padX = 0;
+                padY = (getHeight()-imgHeight)/2;
+            }
+            else{
+                imgHeight = getHeight();
+                noZoom = (float)imgHeight/pageImg.getHeight();
+                imgWidth = (int)(pageImg.getWidth()*noZoom);
+                padX = (getWidth()-imgWidth)/2;
+                padY = 0;
+            }
+            sPadX = padX;
+            sPadY = padY;
+            maxZoom = MAX_ZOOM_MOD*noZoom;
+            minZoom = MIN_ZOOM_MOD*noZoom;
+        }
+    }
+
+    interface AnimationObserver{
+        void onEnd();
+    }
+
+}
+
+
+    Identify any of these issues:
+    OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+isn't relevant.  20. **InefficientWeight**: This is a layout issue related to `LinearLayout` and weights, which isn't applicable here.  21. **DisableBaselineAlignment**: Another layout-related issue that doesn't apply to the provided code.  22. **MergeRootFrame**: Pertains to layout hierarchies, not relevant to the `SurfaceView` subclass.  23. **DevModeObsolete**: This is about Gradle configurations, which isn't part of the provided code.  24. **LifecycleAnnotationProcessorWithJava8**: Related to lifecycle annotations and Java 8 features, not applicable here.  25. **AnnotationProcessorOnCompilePath**: This is about Gradle dependencies, which isn't part of the code provided.  After reviewing each potential issue against the code, it seems that none of the listed performance issues are present in the provided `ComicPageView` class. The code appears to be well-structured in terms of the issues outlined, and there are no obvious static performance problems based on the given criteria.   No issues detected

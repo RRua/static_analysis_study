@@ -1,0 +1,156 @@
+
+    Given the following performance issue:
+    SyntheticAccessor
+    A private inner class which is accessed from the outer class will force the compiler to insert a synthetic accessor. this means that you are causing extra overhead. This is not important in small projects, but is important for large apps running up against the 64K method handle limit, and especially for libraries where you want to make sure your library is as small as possible for the cases where your library is used in an app running up against the 64K limit.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class OuterClass {
+    private int outerField;
+
+    public class InnerClass {
+        public void accessOuterField() {
+            outerField = 10;
+        }
+    }
+
+    public void createInner() {
+        InnerClass inner = new InnerClass();
+        inner.accessOuterField();
+    }
+}
+
+
+
+Expected fix:
+
+
+public class OuterClass {
+    protected int outerField;
+
+    public class InnerClass {
+        public void accessOuterField() {
+            outerField = 10;
+        }
+    }
+
+    public void createInner() {
+        InnerClass inner = new InnerClass();
+        inner.accessOuterField();
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    package com.josuigoa.zerozabor;
+
+import com.josuigoa.zerozabor.adapters.HondakinZerrendaAdapter;
+import com.josuigoa.zerozabor.model.DataBaseObject;
+import com.josuigoa.zerozabor.utils.DataBaseController;
+import com.josuigoa.zerozabor.utils.Settings;
+
+import android.app.ListActivity;
+import android.app.ProgressDialog;
+import android.content.Intent;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Message;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.Log;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.EditText;
+
+public class HondakinZerrendaActivity extends ListActivity implements OnItemClickListener, TextWatcher
+{
+	private HondakinZerrendaAdapter _zaborAdapter;
+	private EditText _bilaketaTxt;
+	private ProgressDialog _progressDialog;
+	static final int HONDAKINAK_LORTUAK = 0;
+	
+    /** Called when the activity is first created. */
+    @Override
+    public void onCreate(Bundle savedInstanceState)
+    {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.zerrenda);
+        
+    	Runnable lortuHondakinak = new Runnable()
+	    {
+	    	public void run()
+	    	{
+	    		DataBaseController dbc = new DataBaseController(HondakinZerrendaActivity.this);
+	            dbc.open();
+	            _zaborAdapter = new HondakinZerrendaAdapter(HondakinZerrendaActivity.this, dbc.getHondakinak());
+	            dbc.close();
+
+	    	    Message msg = new Message();
+	    	    msg.what = HONDAKINAK_LORTUAK;
+	    	    myHandler.sendMessageDelayed(msg, HONDAKINAK_LORTUAK);
+	    	}
+	    };
+	    
+		_bilaketaTxt = (EditText)findViewById(R.id.txt_bilaketa);
+	    _bilaketaTxt.setTypeface(Typeface.createFromAsset(getAssets(), Settings.FONT_URL));
+        _bilaketaTxt.addTextChangedListener(HondakinZerrendaActivity.this);
+        
+        Thread thread =  new Thread(null, lortuHondakinak, "MagentoBackground");
+        thread.start();
+
+        _progressDialog = ProgressDialog.show(HondakinZerrendaActivity.this, getString(R.string.espetu), getString(R.string.hondakinak_kargatze), true, false);
+    }
+	
+	private Handler myHandler = new Handler()
+	{
+		@Override
+		public void handleMessage(Message msg)
+		{
+			switch (msg.what)
+			{
+				case HONDAKINAK_LORTUAK:
+					setListAdapter(_zaborAdapter);
+			        getListView().setOnItemClickListener(HondakinZerrendaActivity.this);
+
+		            _progressDialog.dismiss();
+					break;
+			}
+		}
+	};
+
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id)
+	{
+		DataBaseObject zaborra = _zaborAdapter.getItem(position);
+		Intent intent = new Intent(HondakinZerrendaActivity.this, HondakinDetailActivity.class);
+		intent.putExtra("zaborID", zaborra.getID());
+		
+		startActivity(intent);
+	}
+
+	public void afterTextChanged(Editable s)
+	{
+	}
+
+	public void beforeTextChanged(CharSequence s, int start, int count, int after)
+	{
+	}
+
+	public void onTextChanged(CharSequence s, int start, int before, int count)
+	{
+		//_zaborAdapter.setFilter(s.toString());
+		_zaborAdapter.getFilter().filter(s);
+	}
+	
+	@Override
+	protected void onDestroy()
+	{
+	    _bilaketaTxt.removeTextChangedListener(this);
+	    super.onDestroy();
+	}
+}
+    
+    Analyze the code above and evaluate if the SyntheticAccessor issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, I'm trying to figure out whether the provided Android code has the SyntheticAccessor issue. From what I understand, this issue happens when an inner class accesses a private member of the outer class, forcing the compiler to create a synthetic accessor method. This can cause problems in large apps, especially those approaching the 64K method limit.  Looking at the code, I see that `HondakinZerrendaActivity` is the outer class. Inside it, there's an anonymous `Runnable` and a `Handler` subclass. The `Runnable` is defined within the `onCreate` method and uses `_zaborAdapter`, `_progressDialog`, and other outer class fields.  I need to check if any private fields or methods of `HondakinZerrendaActivity` are accessed within these inner classes. The fields like `_zaborAdapter` and `_progressDialog` are private, and the inner classes are accessing them. Since these inner classes are non-static, they hold a reference to the outer class, which might lead to the creation of synthetic accessors.  In the `Runnable`, `dbc.getHondakinak()` is called, and `_zaborAdapter` is assigned. Then, a `Message` is sent to `myHandler`, which is an inner class. The `Handler` updates the UI by setting the list adapter and dismissing the progress dialog, both of which involve accessing outer class fields.  The `onItemClick` method is part of the outer class and doesn't seem to access any private members from an inner class context. The `TextWatcher` methods are also part of the outer class.  Since the inner `Runnable` and `Handler` are accessing private fields of the outer class, this likely triggers the creation of synthetic accessors. This could cause issues in large applications or libraries where method count is a concern.  So, the code does have the SyntheticAccessor issue because the inner classes are accessing private members of the outer class, leading to the generation of synthetic methods.   The code provided does exhibit the SyntheticAccessor issue. The inner `Runnable` and `Handler` classes access private fields of the outer `HondakinZerrendaActivity` class, prompting the compiler to generate synthetic accessor methods. This can increase the method count, potentially causing problems in large applications or those nearing the 64K method limit.  **Answer:** Exists

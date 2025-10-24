@@ -1,0 +1,114 @@
+
+    Given the following performance issue:
+    AvoidCalendarDateCreation
+    java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+ private Date getTime() {
+    return Calendar.getInstance().getTime(); // now
+}
+
+
+
+Expected fix:
+
+
+private Date getTime() {
+    return new Date(); // now
+}
+
+Example 2:
+ private long getTime() {
+        return Calendar.getInstance().getTimeInMillis();
+    }
+
+
+
+
+Expected fix:
+
+
+private long getTime() {
+    return System.currentTimeMillis();
+}
+
+    And the following code to be analyzed:
+    
+    package allen.town.podcast.core.pref;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import androidx.annotation.NonNull;
+
+import java.util.Calendar;
+
+/**
+ * Collects statistics about the app usage. The statistics are used to allow on-demand configuration:
+ * "Looks like you stream a lot. Do you want to toggle the 'Prefer streaming' setting?".
+ * The data is only stored locally on the device. It is NOT used for analytics/tracking.
+ * A private instance of this class must first be instantiated via
+ * init() or otherwise every public method will throw an Exception
+ * when called.
+ */
+public class UsageStatistics {
+    private UsageStatistics() {
+
+    }
+
+    private static final String PREF_DB_NAME = "UsageStatistics";
+    private static final float MOVING_AVERAGE_WEIGHT = 0.8f;
+    private static final float MOVING_AVERAGE_BIAS_THRESHOLD = 0.1f;
+    private static final long ASK_AGAIN_LATER_DELAY = 1000 * 3600 * 24 * 10; // 10 days
+    private static final String SUFFIX_HIDDEN_UNTIL = "_hiddenUntil";
+    private static SharedPreferences prefs;
+
+    public static final StatsAction ACTION_STREAM = new StatsAction("downloadVsStream", 0);
+    public static final StatsAction ACTION_DOWNLOAD = new StatsAction("downloadVsStream", 1);
+
+    /**
+     * Sets up the UsageStatistics class.
+     *
+     * @throws IllegalArgumentException if context is null
+     */
+    public static void init(@NonNull Context context) {
+        prefs = context.getSharedPreferences(PREF_DB_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static void logAction(StatsAction action) {
+        int numExecutions = prefs.getInt(action.type + action.value, 0);
+        float movingAverage = prefs.getFloat(action.type, 0.5f);
+        prefs.edit()
+                .putInt(action.type + action.value, numExecutions + 1)
+                .putFloat(action.type, MOVING_AVERAGE_WEIGHT * movingAverage
+                        + (1 - MOVING_AVERAGE_WEIGHT) * action.value)
+                .apply();
+    }
+
+    public static boolean hasSignificantBiasTo(StatsAction action) {
+        final float movingAverage = prefs.getFloat(action.type, 0.5f);
+        final long askAfter = prefs.getLong(action.type + SUFFIX_HIDDEN_UNTIL, 0);
+        return Math.abs(action.value - movingAverage) < MOVING_AVERAGE_BIAS_THRESHOLD
+                && Calendar.getInstance().getTimeInMillis() > askAfter;
+    }
+
+    public static void askAgainLater(StatsAction action) {
+        prefs.edit().putLong(action.type + SUFFIX_HIDDEN_UNTIL,
+                Calendar.getInstance().getTimeInMillis() + ASK_AGAIN_LATER_DELAY)
+                .apply();
+    }
+
+    public static final class StatsAction {
+        public final String type;
+        public final int value;
+
+        public StatsAction(String type, int value) {
+            this.type = type;
+            this.value = value;
+        }
+    }
+}
+
+    
+    Analyze the code above and evaluate if the AvoidCalendarDateCreation issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the given code has the AvoidCalendarDateCreation issue. From what I understand, this issue is about using java.util.Calendar when it's not necessary, especially when you just need the current time. Calendar is a heavyweight object, so creating it multiple times can be inefficient.  Looking at the code, I see that the UsageStatistics class uses Calendar in a couple of places. Specifically, in the hasSignificantBiasTo method and the askAgainLater method. Both of these methods call Calendar.getInstance().getTimeInMillis().   In the first example provided, the user replaced Calendar.getInstance().getTime() with new Date(), which is more efficient. Similarly, in the second example, they replaced Calendar.getInstance().getTimeInMillis() with System.currentTimeMillis(). So, the idea is to avoid creating a Calendar instance if you only need the current time in milliseconds.  In the hasSignificantBiasTo method, the code checks if the current time is after a certain threshold. It uses Calendar.getInstance().getTimeInMillis() to get the current time. Since this is just to get the current time, using System.currentTimeMillis() would be more efficient and avoid creating the Calendar object unnecessarily.  Similarly, in the askAgainLater method, the code calculates a future time by adding a delay to the current time. Again, it uses Calendar.getInstance().getTimeInMillis(). Replacing this with System.currentTimeMillis() would be better for performance.  So, both instances where Calendar is used to get the current time in milliseconds can be replaced with System.currentTimeMillis(). This would address the AvoidCalendarDateCreation issue by reducing unnecessary object creation and improving efficiency.  I should also check if there are any other places where Calendar is used. Scanning through the code, I don't see any other Calendar usages beyond those two methods. So, the issue exists in these two specific areas, and replacing them would fix the problem.   Exists

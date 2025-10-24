@@ -1,0 +1,100 @@
+
+    Given the following performance issue:
+    AvoidFileStream
+    The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+    and these Android code samples containing such issue:
+    Example 1:
+FileInputStream fis = new FileInputStream("file.txt");
+
+
+
+
+
+Example 2:
+FileInputStream fis = new FileInputStream(fileName);
+FileOutputStream fos = new FileOutputStream(fileName);
+FileReader fr = new FileReader(fileName);
+FileWriter fw = new FileWriter(fileName);
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package agersant.polaris.api;
+
+import android.media.MediaDataSource;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+
+/**
+ * Created by agersant on 12/26/2016.
+ */
+
+class StreamingMediaDataSource extends MediaDataSource {
+
+	private File tempFile;
+	private boolean completed;
+
+	StreamingMediaDataSource(File tempFile) {
+		super();
+		this.tempFile = tempFile;
+		completed = false;
+	}
+
+	void markAsComplete() {
+		completed = true;
+	}
+
+	@Override
+	public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
+		FileInputStream input = null;
+		try {
+
+			input = new FileInputStream(tempFile);
+
+			int skipped = 0;
+			while (skipped < position) {
+				skipped += input.skip(position);
+			}
+
+			int read = 0;
+			while (read < size) {
+				int bytes = input.read(buffer, offset, size);
+				if (bytes > 0) {
+					size -= bytes;
+					read += bytes;
+					offset += bytes;
+				}
+				if (bytes < 0 && completed) {
+					break;
+				}
+			}
+
+			input.close();
+			return read;
+
+		} catch (IOException e) {
+			System.out.println("Streaming error: " + e);
+		}
+
+		if (input != null) {
+			input.close();
+		}
+
+		// TODO can only get here from exception. should reach from file end
+		return -1;
+	}
+
+	@Override
+	public long getSize() throws IOException {
+		return -1;
+	}
+
+	@Override
+	public void close() throws IOException {
+	}
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to using certain file input/output classes. The issue mentioned is about using FileInputStream, FileOutputStream, FileReader, and FileWriter because they have finalizer methods that can cause garbage collection pauses. The recommendation is to switch to using java.nio's Files.newInputStream, Files.newOutputStream, etc., instead.  Looking at the code provided, I see that in the readAt method, there's a line where a new FileInputStream is created: input = new FileInputStream(tempFile);. That's a red flag because it directly uses FileInputStream, which is one of the classes mentioned in the performance issue.   I should check if the code uses any of the other problematic classes. Scanning through, I don't see FileOutputStream, FileReader, or FileWriter being used here. So the issue is specifically with FileInputStream in this case.  The problem arises because the finalizer method in FileInputStream can cause pauses in the garbage collection, which can be bad for performance, especially in applications where smooth operation is crucial, like media streaming. The code in question is part of a MediaDataSource, which is likely used for streaming media, so any performance hiccups could affect playback.  The solution would be to replace new FileInputStream(tempFile) with Files.newInputStream(Paths.get(tempFile.getAbsolutePath())). This way, we avoid the finalizer issue. Also, I need to be aware that using the nio methods might throw a NoSuchFileException instead of FileNotFoundException, so any exception handling should be adjusted accordingly, but since both are subclasses of IOException, catching that should suffice.  So, in this code, the use of FileInputStream is present, which means the performance issue exists.   The code uses `FileInputStream`, which has a finalizer that can cause garbage collection pauses. To fix this, replace it with `Files.newInputStream`.  Exists

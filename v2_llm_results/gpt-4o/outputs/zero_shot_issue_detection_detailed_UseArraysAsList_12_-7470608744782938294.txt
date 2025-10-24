@@ -1,0 +1,486 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ Copyright (c) 2020 David Allison <davidallisongithub@gmail.com>
+
+ This program is free software; you can redistribute it and/or modify it under
+ the terms of the GNU General Public License as published by the Free Software
+ Foundation; either version 3 of the License, or (at your option) any later
+ version.
+
+ This program is distributed in the hope that it will be useful, but WITHOUT ANY
+ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+ PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License along with
+ this program.  If not, see <http://www.gnu.org/licenses/>.
+
+ This file incorporates work covered by the following copyright and permission notice.
+ Please see the file LICENSE in this directory for full details
+
+ Ported from https://github.com/python/cpython/blob/a74eea238f5baba15797e2e8b570d153bc8690a7/Lib/csv.py#L159
+
+ */
+
+package com.ichi2.libanki.importer.python;
+
+import android.annotation.SuppressLint;
+import android.os.Build;
+
+import com.ichi2.libanki.importer.CsvException;
+import com.ichi2.utils.HashUtil;
+
+import java.util.AbstractMap;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+
+@SuppressLint("NonPublicNonStaticFieldName")
+@RequiresApi(Build.VERSION_CODES.O) // Regex group(str)
+public class CsvSniffer {
+
+
+    private final char[] preferred;
+
+
+    public CsvSniffer() {
+        // in case there is more than one possible delimiter
+        preferred = new char[] {',', '\t', ';', ' ', ':'};
+    }
+
+
+
+    public CsvDialect sniff(String sample, char[] delimiters) {
+
+        List<Character> delimiterList = toList(delimiters);
+        GuessQuoteAndDelimiter result = _guess_quote_and_delimiter(sample, delimiterList);
+        char quotechar = result.quotechar;
+        boolean doublequote = result.doublequote;
+        char delimiter = result.delimiter;
+        boolean skipinitialspace = result.skipinitialspace;
+
+        if (delimiter == '\0') {
+            Guess g = _guess_delimiter(sample, delimiterList);
+            delimiter = g.delimiter;
+            skipinitialspace = g.skipinitialspace;
+        }
+
+        if (delimiter == '\0') {
+            throw new CsvException("Could not determine delimiter");
+        }
+
+        CsvDialect dialect = new CsvDialect("sniffed");
+
+        dialect.mDoublequote = doublequote;
+        dialect.mDelimiter = delimiter;
+        // _csv.reader won't accept a quotechar of ''
+        dialect.mQuotechar = quotechar == '\0' ? '"' : quotechar;
+        dialect.mSkipInitialSpace = skipinitialspace;
+
+        return dialect;
+    }
+
+
+    private List<Character> toList(@Nullable char[] delimiters) {
+        if (delimiters == null) {
+            return new ArrayList<>(0);
+        }
+        ArrayList<Character> ret = new ArrayList<>(delimiters.length);
+        for (char delimiter : delimiters) {
+            ret.add(delimiter);
+        }
+        return ret;
+    }
+
+
+    /**
+     *  Looks for text enclosed between two identical quotes
+     *  (the probable quotechar) which are preceded and followed
+     *  by the same character (the probable delimiter).
+     *  For example:
+     *                   ,'some text',
+     *  The quote with the most wins, same with the delimiter.
+     *  If there is no quotechar the delimiter can't be determined
+     *  this way.
+     */
+    private GuessQuoteAndDelimiter _guess_quote_and_delimiter(String data, List<Character> delimiters) {
+        ArrayList<String> regexes = new ArrayList<>(4);
+        regexes.add("(?<delim>[^\\w\\n\"'])(?<space> ?)(?<quote>[\"']).*?\\k<quote>\\k<delim>"); // ,".*?",
+        regexes.add("(?:^|\\n)(?<quote>[\"']).*?\\k<quote>(?<delim>[^\\w\\n\"'])(?<space> ?)");  //  ".*?",
+        regexes.add("(?<delim>[^\\w\\n\"'])(?<space> ?)(?<quote>[\"']).*?\\k<quote>(?:$|\\n)");  // ,".*?"
+        regexes.add("(?:^|\\n)(?<quote>[\"']).*?\\k<quote>(?:$|\\n)");                           //  ".*?" (no delim, no space)
+
+
+        List<Group> matches = new ArrayList<>();
+
+        for(String regex : regexes) {
+            Pattern p = Pattern.compile(regex, Pattern.MULTILINE | Pattern.DOTALL);
+            Matcher m = p.matcher(data);
+            while (m.find()) {
+                Group g = new Group();
+                g.delim = getCharOrNull(m, "delim");
+                g.quote = getCharOrNull(m, "quote");
+                g.space = m.group("space");
+                matches.add(g);
+            }
+            if (!matches.isEmpty()) {
+                break;
+            }
+        }
+        if (matches.isEmpty()) {
+            return new GuessQuoteAndDelimiter('\0', false, '\0', false);
+        }
+
+
+        Map<Character, Integer> quotes = HashUtil.HashMapInit(matches.size());
+        Map<Character, Integer> delims = new HashMap<>();
+        int spaces = 0;
+        for (Group m : matches) {
+            char key = m.quote;
+            if (key != '\0') {
+                quotes.put(key, quotes.getOrDefault(key, 0) + 1);
+            }
+
+            key = m.delim;
+
+            if (key != '\0' && (delimiters == null || delimiters.isEmpty() || delimiters.contains(key))) {
+                delims.put(key, delims.getOrDefault(key, 0) + 1);
+            }
+
+            if (m.space != null && m.space.length() > 0) {
+                spaces += 1;
+            }
+        }
+
+        Character quotechar = max(quotes);
+
+        Character delim;
+        boolean skipinitialspace;
+        if (!delims.isEmpty()) {
+            delim = max(delims);
+            skipinitialspace = delims.get(delim) == spaces;
+            if (delim == '\n') { // most likely a file with a single column
+                delim = '\0';
+            }
+        } else {
+            // there is *no* delimiter, it's a single column of quoted data
+            delim = '\0';
+            skipinitialspace = false;
+        }
+
+
+        // if we see an extra quote between delimiters, we've got a
+        // double quoted format
+        String regex = String.format("((%s)|^)\\W*%s[^%s\\n]*%s[^%s\\n]*%s\\W*((%s)|$)", delim, quotechar, delim, quotechar, delim, quotechar, delim);
+        Pattern dq_regexp = Pattern.compile(regex, Pattern.MULTILINE);
+
+
+        boolean doublequote = dq_regexp.matcher(data).find();
+
+        return new GuessQuoteAndDelimiter(quotechar, doublequote, delim, skipinitialspace);
+    }
+
+
+    private char getCharOrNull(Matcher m, String delim) {
+        String group = m.group(delim);
+        if (group == null || group.length() == 0) {
+            return '\0';
+        }
+        return group.charAt(0);
+    }
+
+
+    /**
+     * The delimiter /should/ occur the same number of times on
+     * each row. However, due to malformed data, it may not. We don't want
+     * an all or nothing approach, so we allow for small variations in this
+     * number.
+     *   1) build a table of the frequency of each character on every line.
+     *   2) build a table of frequencies of this frequency (meta-frequency?),
+     *      e.g.  'x occurred 5 times in 10 rows, 6 times in 1000 rows,
+     *      7 times in 2 rows'
+     *   3) use the mode of the meta-frequency to determine the /expected/
+     *      frequency for that character
+     *   4) find out how often the character actually meets that goal
+     *   5) the character that best meets its goal is the delimiter
+     * For performance reasons, the data is evaluated in chunks, so it can
+     * try and evaluate the smallest portion of the data possible, evaluating
+     * additional chunks as necessary.
+     */
+    private Guess _guess_delimiter(String input, List<Character> delimiters) {
+
+        // remove falsey values
+        String[] samples = input.split("\n");
+        List<String> data = new ArrayList<>(samples.length);
+        for (String s : samples) {
+            if (s == null || s.length() == 0) {
+                continue;
+            }
+            data.add(s);
+        }
+
+        char[] ascii = new char[128]; // 7-bit ASCII
+        for(char i = 0; i < 128; i++) {
+            ascii[i] = i;
+        }
+
+        // build frequency tables
+        int chunkLength = Math.min(10, data.size());
+        int iteration = 0;
+        Map<Character, Map<Integer, Integer>> charFrequency = new HashMap<>();
+        Map<Character, Tuple> modes = new HashMap<>();
+        Map<Character, Tuple> delims = new HashMap<>();
+        int start = 0;
+        int end = chunkLength;
+
+        while (start < data.size()) {
+            iteration++;
+            for (String line : data.subList(start, end)) {
+                for (char c : ascii) {
+                    Map<Integer, Integer> metaFrequency = charFrequency.getOrDefault(c, new HashMap<>());
+                    // must count even if frequency is 0
+                    int freq = countInString(line, c);
+                    // value is the mode
+                    metaFrequency.put(freq, metaFrequency.getOrDefault(freq, 0) + 1);
+                    charFrequency.put(c, metaFrequency);
+                }
+            }
+            for (Map.Entry<Character, Map<Integer, Integer>> e : charFrequency.entrySet()) {
+                char c = e.getKey();
+                Set<Map.Entry<Integer, Integer>> bareList = e.getValue().entrySet();
+
+                List<Tuple> items = new ArrayList<>(bareList.size());
+
+                for (Map.Entry<Integer, Integer> entry : bareList) {
+                    items.add(new Tuple(entry));
+                }
+
+                if (items.size() == 1 && items.get(0).second == 0) {
+                    continue;
+                }
+
+                // get the mode of the frequencies
+                if (items.size() > 1) {
+                    modes.put(c, maxSecond(items));
+                    // adjust the mode - subtract the sum of all
+                    // other frequencies
+                    Tuple toRemove = modes.get(c);
+                    items.remove(toRemove);
+                    modes.put(c, new Tuple(toRemove.first, toRemove.second - sumSecond(items)));
+                } else {
+                    modes.put(c, items.get(0));
+                }
+            }
+
+            // build a list of possible delimiters
+            Set<Map.Entry<Character, Tuple>> modeList = modes.entrySet();
+            float total = Math.min(chunkLength * iteration, data.size());
+            // (rows of consistent data) / (number of rows) = 100%
+            double consistency = 1.0;
+            // minimum consistency threshold
+            double threshold = 0.9;
+            while (delims.isEmpty() && consistency >= threshold) {
+                for (Map.Entry<Character, Tuple> entry : modeList) {
+                    Tuple value = entry.getValue();
+                    if (value.first > 0 && value.second > 0) {
+                        if (((double) value.second / total) >= consistency && (delimiters == null || delimiters.contains(entry.getKey()))) {
+                            delims.put(entry.getKey(), value);
+                        }
+                    }
+                }
+                consistency -= 0.01;
+            }
+
+            if (delims.size() == 1) {
+                Character delim = new ArrayList<>(delims.keySet()).get(0);
+                boolean skipinitialspace = countInString(data.get(0), delim) == countInString(data.get(0), delim + " ");
+                return new Guess(delim, skipinitialspace);
+            }
+            // analyze another chunkLength lines
+            start = end;
+            end += chunkLength;
+        }
+
+        if (delims.isEmpty()) {
+            return new Guess('\0', false);
+        }
+
+        // if there's more than one, fall back to a 'preferred' list
+        if (delims.size() > 1) {
+            for (char d : preferred) {
+                if (delims.containsKey(d)) {
+                    boolean skipinitialspace = countInString(data.get(0), d) == countInString(data.get(0), d + " ");
+                    return new Guess(d, skipinitialspace);
+                }
+            }
+        }
+
+        // nothing else indicates a preference, pick the character that
+        // dominates(?)
+        ArrayList<Map.Entry<Tuple, Character>> items = new ArrayList<>(delims.size());
+        for(Map.Entry<Character, Tuple> i : delims.entrySet()) {
+            items.add(new AbstractMap.SimpleEntry<>(i.getValue(), i.getKey()));
+        }
+        items.sort((o1, o2) -> {
+            int compare = Integer.compare(o1.getKey().first, o2.getKey().first);
+            if (compare != 0) {
+                return compare;
+            }
+            return Integer.compare(o1.getKey().second, o2.getKey().second);
+        });
+        char delim = items.get(items.size() - 1).getValue();
+
+        boolean skipinitialspace = countInString(data.get(0), delim) == countInString(data.get(0), delim + " ");
+        return new Guess(delim, skipinitialspace);
+
+    }
+
+
+    private int sumSecond(List<Tuple> items) {
+        int total = 0;
+        for (Tuple item : items) {
+            total += item.second;
+        }
+        return total;
+    }
+
+
+    private <T> T max(Map<T, Integer> histogram) {
+        T max = null;
+        int maximum = 0;
+        for (Map.Entry<T, Integer> entry : histogram.entrySet()) {
+            if (entry.getValue() > maximum) {
+                maximum = entry.getValue();
+                max = entry.getKey();
+            }
+        }
+        return max;
+    }
+
+
+    /** max(items, key = lambda x:x[1]) */
+    private Tuple maxSecond(List<Tuple> items) {
+        // items = [(1,1), (2,1)]
+        // pp(max(items, key = lambda x:x[1]))
+        // (1,1) - the first is picked, so use > max
+        int max = 0;
+        Tuple bestMax = null;
+        for (Tuple item : items) {
+            if (item.second > max) {
+                bestMax = item;
+                max = item.second;
+            }
+        }
+        return bestMax;
+    }
+
+
+    private static class Tuple {
+        public final int first;
+        public final int second;
+
+
+        public Tuple(Integer key, Integer value) {
+            first = key;
+            second = value;
+        }
+
+
+        public Tuple(Map.Entry<Integer, Integer> entry) {
+            this(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static int countInString(String s, char c) {
+        int count = 0;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) == c) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int countInString(String haystack, String needle) {
+        int idx = 0;
+        int count = 0;
+
+        while (idx != -1) {
+            idx = haystack.indexOf(needle, idx);
+            if (idx != -1) {
+                count++;
+                idx += needle.length();
+            }
+        }
+        return count;
+    }
+
+    protected static class GuessQuoteAndDelimiter extends Guess {
+        public final char quotechar;
+        public final boolean doublequote;
+
+
+        public GuessQuoteAndDelimiter(char quotechar, boolean doublequote, char delimiter, boolean skipinitialspace) {
+            super(delimiter, skipinitialspace);
+            this.quotechar = quotechar;
+            this.doublequote = doublequote;
+        }
+    }
+
+    protected static class Group {
+        public char quote;
+        public char delim;
+        public String space;
+    }
+
+    protected static class Guess {
+        public final char delimiter;
+        public final boolean skipinitialspace;
+
+
+        public Guess(char delimiter, boolean skipinitialspace) {
+            this.delimiter = delimiter;
+            this.skipinitialspace = skipinitialspace;
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseArraysAsList

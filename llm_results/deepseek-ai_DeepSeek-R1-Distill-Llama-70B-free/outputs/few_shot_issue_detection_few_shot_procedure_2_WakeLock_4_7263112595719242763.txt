@@ -1,0 +1,86 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+
+Example 2:
+@Override
+protected void longOperation(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+     //  long-running operations
+}
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2008 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.better.alarm.presenter;
+
+import android.content.Context;
+import android.os.PowerManager;
+import android.util.Log;
+
+/**
+ * Hold a wakelock that can be acquired in the AlarmReceiver and released in the
+ * AlarmAlert activity
+ */
+public class AlarmAlertWakeLock {
+    private static final String TAG = "AlarmAlertWakeLock";
+    private static final boolean DBG = true;
+    private static PowerManager.WakeLock sCpuWakeLock;
+
+    public static PowerManager.WakeLock createPartialWakeLock(Context context) {
+        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        return pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG);
+    }
+
+    static void acquireCpuWakeLock(Context context) {
+        if (sCpuWakeLock != null) {
+            return;
+        }
+
+        sCpuWakeLock = createPartialWakeLock(context);
+        sCpuWakeLock.acquire();
+        if (DBG) Log.d(TAG, "WakeLock acquired");
+    }
+
+    static void releaseCpuLock() {
+        if (sCpuWakeLock != null) {
+            sCpuWakeLock.release();
+            sCpuWakeLock = null;
+        }
+        if (DBG) Log.d(TAG, "WakeLock released");
+    }
+}
+
+Okay, so I'm trying to figure out if the given code has a WakeLock performance issue. From what I remember, WakeLocks are used to keep the device awake, which can drain the battery if not handled properly. The user mentioned that failing to release a WakeLock can cause problems, like keeping the device in high power mode.  Looking at the code, there's a class called AlarmAlertWakeLock. It has a static WakeLock variable sCpuWakeLock. The createPartialWakeLock method initializes this WakeLock using the PowerManager. Then, acquireCpuWakeLock checks if sCpuWakeLock is null; if it is, it creates and acquires the lock. The releaseCpuLock method releases it and sets it back to null.  Hmm, the problem with WakeLocks usually happens when they're not released in all possible paths. In the examples provided earlier, the WakeLock was acquired in onCreate or during a long operation but not properly released. In this code, the release method is static, so it's accessible, but I'm wondering if it's always called.  Wait, the code uses a static variable, which means it's shared across all instances. If acquireCpuWakeLock is called multiple times, it won't create a new lock each time because it checks if sCpuWakeLock is null. But what if the release isn't called? Or if an exception occurs after acquire but before release?  Also, the user note suggested using FLAG_KEEP_SCREEN_ON instead if the lock is just to keep the screen on. This code is using a partial wake lock, which might be necessary, but I'm not sure if it's the best approach.  Another thing: the acquire method is called with a Context, but the release doesn't take any parameters. Since it's static, it might not be tied to the activity lifecycle properly. If the activity is destroyed or paused, does it always release the lock? If not, the lock might remain held, causing battery drain.  So, putting it all together, the code does acquire and release the WakeLock, but because it's static and not tied to a specific component's lifecycle, there's a risk that it might not be released properly in all scenarios. For example, if the app crashes or if the release method isn't called, the WakeLock remains acquired. That could lead to the performance issue mentioned.   The code provided does handle the acquisition and release of a WakeLock, but due to its static implementation and lack of integration with the activity lifecycle, there's a potential risk of the WakeLock not being released in all scenarios, such as application crashes or if the release method isn't invoked. This could lead to the device staying in a high power state and draining the battery.  Answer: Exists

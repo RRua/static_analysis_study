@@ -1,0 +1,322 @@
+
+    Given the following performance issue:
+    The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code is inefficient because it manually iterates over the array and adds each element to the list, resulting in unnecessary overhead.
+public class Test {
+    public void foo(Integer[] ints) {
+        List<Integer> l = new ArrayList<>(100);
+        for (int i = 0; i < ints.length; i++) {
+            l.add(ints[i]);
+        }
+    }
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it leverages the Arrays.asList() method, which directly converts the array to a list in a single operation, minimizing overhead.
+public class Test {
+    public void foo(Integer[] ints) {
+        // could just use Arrays.asList(ints)
+        List<Integer> l = Arrays.asList(ints);
+    }
+}
+
+
+Example 2:
+// Inefficient: This code is inefficient because it manually iterates over the array and adds each element to a new list, resulting in unnecessary overhead and potential performance issues.
+public class Test {
+    public void foo(Integer[] ints) {
+       
+        List<Integer> anotherList = new ArrayList<>();
+        for (int i = 0; i < ints.length; i++) {
+            anotherList.add(ints[i].toString()); // won't trigger the rule
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it utilizes the Arrays.asList() method, which provides a fixed-size list backed by the specified array, thus avoiding unnecessary iterations and overhead.
+public class Test {
+    public void foo(Integer[] ints) {
+        // could just use Arrays.asList(ints)
+        List<Integer> l = Arrays.asList(ints);
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package ch.hgdev.toposuite.export;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.os.Bundle;
+import android.support.v4.app.DialogFragment;
+import android.util.Pair;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.View.OnClickListener;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemSelectedListener;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import com.google.common.io.Files;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileReader;
+import java.io.FilenameFilter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.LineNumberReader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import ch.hgdev.toposuite.App;
+import ch.hgdev.toposuite.R;
+import ch.hgdev.toposuite.SharedResources;
+import ch.hgdev.toposuite.points.PointsImporter;
+import ch.hgdev.toposuite.utils.DisplayUtils;
+import ch.hgdev.toposuite.utils.Logger;
+import ch.hgdev.toposuite.utils.ViewUtils;
+
+/**
+ * This class is used to display an import dialog which allows the user to
+ * choose the file to import.
+ *
+ * @author HGdev
+ */
+public class ImportDialog extends DialogFragment {
+    private ImportDialogListener listener;
+
+    private ArrayAdapter<String> adapter;
+
+    private Spinner filesListSpinner;
+    private TextView fileLastModificationTextView;
+    private TextView fileNumberOfPointsTextView;
+
+    private boolean isConfirmationAsked = false;
+
+    /**
+     * Listener for handling dialog events.
+     *
+     * @author HGdev
+     */
+    public interface ImportDialogListener {
+        /**
+         * This callback is triggered when the action performed by the dialog
+         * succeed.
+         *
+         * @param message Success message.
+         */
+        void onImportDialogSuccess(String message);
+
+        /**
+         * This callback is triggered when the action performed by the dialog
+         * fail.
+         *
+         * @param message Error message.
+         */
+        void onImportDialogError(String message);
+    }
+
+    @Override
+    public Dialog onCreateDialog(Bundle savedInstanceState) {
+        Dialog d = super.onCreateDialog(savedInstanceState);
+        d.setTitle(this.getString(R.string.import_label));
+
+        return d;
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container,
+                             Bundle savedInstanceState) {
+        View view = inflater.inflate(R.layout.dialog_import_points, container, false);
+
+        this.fileLastModificationTextView = (TextView) view.findViewById(
+                R.id.file_last_modification);
+        this.fileNumberOfPointsTextView = (TextView) view.findViewById(
+                R.id.file_number_of_points);
+
+        Button cancelButton = (Button) view.findViewById(R.id.cancel_button);
+        cancelButton.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ImportDialog.this.dismiss();
+            }
+        });
+
+        Button exportButton = (Button) view.findViewById(R.id.import_button);
+        exportButton.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ImportDialog.this.performImportAction();
+            }
+        });
+
+        this.filesListSpinner = (Spinner) view.findViewById(R.id.files_list_spinner);
+
+        List<String> files = new ArrayList<String>();
+
+        String[] filesList = new File(App.publicDataDirectory).list(new FilenameFilter() {
+            @Override
+            public boolean accept(File dir, String filename) {
+                return SupportedFileTypes.isSupported(
+                        Files.getFileExtension(filename));
+            }
+
+        });
+        Arrays.sort(filesList);
+
+        if (filesList.length == 0) {
+            files.add(this.getActivity().getString(R.string.no_files));
+        } else {
+            files.add(this.getActivity().getString(R.string.select_files_3dots));
+        }
+
+        for (String s : filesList) {
+            files.add(s);
+        }
+
+        this.adapter = new ArrayAdapter<String>(this.getActivity(),
+                android.R.layout.simple_spinner_dropdown_item, files);
+        this.filesListSpinner.setAdapter(this.adapter);
+        this.filesListSpinner.setOnItemSelectedListener(new OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                String filename = ImportDialog.this.adapter.getItem(pos);
+
+                // skip when the selected item is the default item of the
+                // spinner
+                if (filename.equals(ImportDialog.this.getActivity().getString(
+                        R.string.select_files_3dots))) {
+                    return;
+                }
+
+                // reset the confirmation flag
+                ImportDialog.this.isConfirmationAsked = false;
+
+                File f = new File(App.publicDataDirectory, filename);
+
+                // display the last modification date of the selected file
+                ImportDialog.this.fileLastModificationTextView.setText(
+                        String.format(ImportDialog.this.getActivity().getString(
+                                R.string.last_modification_label), DisplayUtils.formatDate(f.lastModified())));
+
+                try {
+                    // display the number of points contained in the file
+                    LineNumberReader lnr = new LineNumberReader(new FileReader(f));
+                    lnr.skip(Long.MAX_VALUE);
+                    ImportDialog.this.fileNumberOfPointsTextView.setText(
+                            String.format(ImportDialog.this.getActivity().getString(
+                                    R.string.number_of_points_label),
+                                    lnr.getLineNumber()));
+                    lnr.close();
+                } catch (FileNotFoundException e) {
+                    Logger.log(Logger.ErrLabel.IO_ERROR, e.getMessage());
+                } catch (IOException e) {
+                    Logger.log(Logger.ErrLabel.IO_ERROR, e.getMessage());
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+                // nothing
+            }
+        });
+
+        return view;
+    }
+
+    @Override
+    public void onAttach(Activity activity) {
+        super.onAttach(activity);
+        try {
+            this.listener = (ImportDialogListener) activity;
+        } catch (ClassCastException e) {
+            throw new ClassCastException(activity.toString()
+                    + " must implement ExportDialogListener");
+        }
+    }
+
+    private void closeOnSuccess(String message) {
+        this.listener.onImportDialogSuccess(message);
+        this.dismiss();
+    }
+
+    private void closeOnError(String message) {
+        this.listener.onImportDialogError(message);
+        this.dismiss();
+    }
+
+    /**
+     * Import the selected file.
+     */
+    private void performImportAction() {
+        // check use input
+        int fileNamePosition = this.filesListSpinner.getSelectedItemPosition();
+        if (fileNamePosition == 0) {
+            ViewUtils.showToast(this.getActivity(),
+                    this.getActivity().getString(R.string.error_choose_file));
+            return;
+        }
+
+        if (!App.arePointsExported && !this.isConfirmationAsked) {
+            ViewUtils.showToast(
+                    this.getActivity(),
+                    this.getActivity().getString(R.string.import_confirmation));
+            this.isConfirmationAsked = true;
+            return;
+        }
+
+        String filename = this.adapter.getItem(fileNamePosition);
+        String ext = Files.getFileExtension(filename);
+
+        // make sure the file format is supported
+        if (!SupportedFileTypes.isSupported(ext)) {
+            ViewUtils.showToast(this.getActivity(),
+                    this.getActivity().getString(R.string.error_unsupported_format));
+            return;
+        }
+
+        try {
+            InputStream inputStream = new FileInputStream(new File(App.publicDataDirectory, filename));
+            // remove previous points and calculations
+            SharedResources.getSetOfPoints().clear();
+            SharedResources.getCalculationsHistory().clear();
+
+            List<Pair<Integer, String>> errors = PointsImporter.importFromFile(inputStream, ext);
+            if (!errors.isEmpty()) {
+                this.closeOnError(PointsImporter.formatErrors(filename, errors));
+                return;
+            }
+        } catch (FileNotFoundException e) {
+            Logger.log(Logger.ErrLabel.IO_ERROR, e.getMessage());
+            ViewUtils.showToast(this.getActivity(), e.getMessage());
+            return;
+        } catch (IOException e) {
+            Logger.log(Logger.ErrLabel.IO_ERROR, e.getMessage());
+            ViewUtils.showToast(this.getActivity(), e.getMessage());
+            return;
+        }
+
+        this.closeOnSuccess(this.getActivity().getString(R.string.success_import_dialog));
+    }
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to using manual loops to convert arrays to lists instead of using `Arrays.asList()`. Let me go through the code step by step.  First, I see that the code is part of an `ImportDialog` class, which is a DialogFragment. It's used to handle importing files, probably in an Android app. The main part I'm interested in is where they're handling the list of files.  Looking at the `onCreateView` method, there's a section where they're getting a list of files. They create a `List<String>` called `files` and initialize it as an `ArrayList`. Then, they get a `String[]` called `filesList` by listing the files in a directory and filtering them based on supported file types. After sorting `filesList`, they check if it's empty. If it is, they add a string indicating no files. Otherwise, they add a default string like "Select files...".  Next, they loop through each string `s` in `filesList` and add each one to the `files` list using `files.add(s)`. This is a manual loop that copies each element from the array to the list.  I remember that using `Arrays.asList(filesList)` would directly convert the array to a list in a more efficient way, avoiding the need for a manual loop. So, the question is, does this code have the performance issue where it's using a loop instead of `Arrays.asList()`?  In the provided examples, the inefficient code used a for-loop to add each element, which is exactly what's happening here. The fix in the examples replaced the loop with `Arrays.asList()`.   However, I also notice that in this code, they're adding additional elements to the `files` list before and after the loop. They add "No files" or "Select files..." before the loop and then add each file from `filesList` after that. So, the structure of the list isn't just a direct conversion of `filesList` to a list; it includes some extra strings.  If they were to use `Arrays.asList()`, they would get a fixed-size list backed by the array, which doesn't allow adding or removing elements. Since they're adding elements before and after the files, using `Arrays.asList()` directly might not be suitable because it would prevent them from modifying the list further.   But wait, in the code, after the loop, they create an `ArrayAdapter` using the `files` list. The `ArrayAdapter` can take any `List`, so if they used `Arrays.asList()`, they could still wrap it in a new `ArrayList` if they needed to add more elements. For example, they could do something like:  ```java List<String> files = new ArrayList<>(Arrays.asList(filesList)); ```  Then add the additional elements. But in the current code, they're not doing that. They're manually looping, which is less efficient.  So, the performance issue exists because they're using a manual loop to add each element of the array to the list, instead of using `Arrays.asList()` which is more efficient. Even though they're adding extra elements, they could still use `Arrays.asList()` and then add those extra elements to the resulting list, which would be more efficient than looping through each element of the array.  Therefore, the code does have the performance issue as described.   The code does have the performance issue where it manually iterates over an array to populate a list instead of using `Arrays.asList()`.   **Step-by-Step Explanation:**  1. **Identify the Inefficient Loop:**    - The code uses a for-loop to add each element of `filesList` (a `String[]`) to `files` (an `ArrayList<String>`).  2. **Understand the Performance Issue:**    - Manual iteration and adding each element individually is less efficient than using `Arrays.asList()`, which directly converts the array to a list in a single operation.  3. **Consider the Need for Additional Elements:**    - The code adds "No files" or "Select files..." before the loop and then appends each file from `filesList`.   4. **Propose an Efficient Fix:**    - Use `Arrays.asList(filesList)` to convert the array to a list, then create a new `ArrayList` to allow adding extra elements.    - Example: `List<String> files = new ArrayList<>(Arrays.asList(filesList));`  5. **Conclusion:**    - The manual loop is unnecessary and less efficient. Using `Arrays.asList()` followed by adding extra elements would be more efficient.  **Answer:** Exists

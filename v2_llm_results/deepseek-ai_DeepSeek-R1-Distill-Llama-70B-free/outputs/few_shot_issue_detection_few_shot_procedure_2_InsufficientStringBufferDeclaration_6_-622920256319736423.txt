@@ -1,0 +1,100 @@
+
+    Given the following performance issue:
+    InsufficientStringBufferDeclaration
+    Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+StringBuilder f = new StringBuilder();
+f.append("This is a very long, long string ");
+
+
+
+Expected fix:
+
+
+StringBuilder f = new StringBuilder(41);
+f.append("This is a very long, long string ");
+
+Example 2:
+StringBuilder a = new StringBuilder();
+a.append("This is a very long, long string.Really a very long, long string");
+
+
+
+Expected fix:
+
+
+StringBuilder a = new StringBuilder(66);
+a.append("This is a very long, long string.Really a very long, long string");
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright © 2013 – 2016 Ricki Hirner (bitfire web engineering).
+ * All rights reserved. This program and the accompanying materials
+ * are made available under the terms of the GNU Public License v3.0
+ * which accompanies this distribution, and is available at
+ * http://www.gnu.org/licenses/gpl.html
+ */
+
+package at.bitfire.davdroid.log;
+
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.apache.commons.lang3.time.DateFormatUtils;
+
+import java.util.logging.Formatter;
+import java.util.logging.LogRecord;
+
+public class PlainTextFormatter extends Formatter {
+    public final static PlainTextFormatter
+            LOGCAT = new PlainTextFormatter(true),
+            DEFAULT = new PlainTextFormatter(false);
+
+    private final boolean logcat;
+
+    private PlainTextFormatter(boolean onLogcat) {
+        this.logcat = onLogcat;
+    }
+
+    @Override
+    @SuppressWarnings("ThrowableResultOfMethodCallIgnored")
+    public String format(LogRecord r) {
+        StringBuilder builder = new StringBuilder();
+
+        if (!logcat)
+            builder .append(DateFormatUtils.format(r.getMillis(), "yyyy-MM-dd HH:mm:ss"))
+                    .append(" ").append(r.getThreadID()).append(" ");
+
+        if (!r.getSourceClassName().replaceFirst("\\$.*", "").equals(r.getLoggerName())) {
+            String className = shortClassName(r.getSourceClassName());
+            if (!className.equals("ical4android.AndroidAppender"))
+                builder.append("[").append(className).append("] ");
+        }
+
+        builder.append(r.getMessage());
+
+        if (r.getThrown() != null)
+            builder .append("\nEXCEPTION ")
+                    .append(ExceptionUtils.getStackTrace(r.getThrown()));
+
+        if (r.getParameters() != null) {
+            int idx = 1;
+            for (Object param : r.getParameters())
+                builder.append("\n\tPARAMETER #").append(idx++).append(" = ").append(param);
+        }
+
+        if (!logcat)
+            builder.append("\n");
+
+        return builder.toString();
+    }
+
+    private String shortClassName(String className) {
+        String s = StringUtils.replace(className, "at.bitfire.davdroid.", "");
+        return StringUtils.replace(s, "at.bitfire.", "");
+    }
+
+}
+
+Okay, so I'm trying to figure out if the given Java code has the performance issue called InsufficientStringBufferDeclaration. From what I understand, this issue happens when you create a StringBuffer or StringBuilder without pre-sizing it, which can lead to multiple resizes at runtime, slowing things down.  Looking at the code, I see that there's a StringBuilder being used in the format method of the PlainTextFormatter class. The line is:  StringBuilder builder = new StringBuilder();  This creates a new StringBuilder without specifying an initial capacity. Now, I remember that when you don't set the capacity, it defaults to 16. But if the string you're building is longer than that, the StringBuilder will have to resize itself, which isn't efficient, especially if done multiple times.  In the examples provided, the fix was to pre-size the StringBuilder with an appropriate capacity based on the expected length of the string. For instance, in Example 1, they used new StringBuilder(41) because the string was 40 characters long. So, the idea is to estimate how long the final string will be and set the capacity accordingly to avoid resizes.  In the code I'm analyzing, the StringBuilder is used to append several parts. Let's break down what's being appended:  1. If not logcat, it appends a date string, which is "yyyy-MM-dd HH:mm:ss" (that's 19 characters), a space, the thread ID (which varies but could be a few digits), and another space. So that's roughly around 20+ characters.  2. Then, it checks if the source class name needs to be added. If so, it appends something like [ClassName], which could be another 10-20 characters.  3. Next, it appends the log message, which could be of variable length. In the examples, it was a very long string, but here, it depends on what r.getMessage() returns.  4. If there's a thrown exception, it appends "EXCEPTION " followed by the stack trace, which can be quite long, maybe hundreds of characters.  5. If there are parameters, each parameter is appended on a new line with a tab, which adds more characters.  6. Finally, if not logcat, it appends a newline at the end.  Considering all these parts, the total length could easily exceed the default 16 characters. Even if the initial parts are short, the message, exception, and parameters could make the string much longer. Each time the StringBuilder's capacity is exceeded, it resizes, which can be inefficient.  So, the problem here is that the StringBuilder is initialized without any capacity, leading to potential multiple resizes. To fix this, we should calculate an estimated capacity based on the maximum expected length of the content being appended.  But how do we estimate that? It's tricky because the message, exception, and parameters can vary. However, setting an initial capacity that's higher than the default can help reduce the number of resizes. Maybe something like 256 or 512 characters, assuming that the average log message isn't excessively long.  Alternatively, if we can estimate the maximum possible length based on the typical use case, that would be even better. But without knowing the exact data, a reasonable default larger than 16 would be a good start.  In conclusion, the code does have the InsufficientStringBufferDeclaration issue because it initializes the StringBuilder without setting an initial capacity, which can lead to performance issues due to frequent resizing.   The code does have the InsufficientStringBufferDeclaration issue because it initializes the StringBuilder without setting an initial capacity, which can lead to performance issues due to frequent resizing.  Exists

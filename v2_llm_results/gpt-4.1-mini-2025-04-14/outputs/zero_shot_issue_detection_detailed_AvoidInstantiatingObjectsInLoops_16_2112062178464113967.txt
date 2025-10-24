@@ -1,0 +1,262 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.faltenreich.diaguard.shared.data.database;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.os.AsyncTask;
+import android.util.Log;
+
+import com.faltenreich.diaguard.R;
+import com.faltenreich.diaguard.shared.data.database.dao.EntryDao;
+import com.faltenreich.diaguard.shared.data.database.dao.FoodDao;
+import com.faltenreich.diaguard.shared.data.database.dao.MeasurementDao;
+import com.faltenreich.diaguard.shared.data.database.dao.TagDao;
+import com.faltenreich.diaguard.shared.data.database.entity.BloodSugar;
+import com.faltenreich.diaguard.shared.data.database.entity.Entry;
+import com.faltenreich.diaguard.shared.data.database.entity.Food;
+import com.faltenreich.diaguard.shared.data.database.entity.Meal;
+import com.faltenreich.diaguard.shared.data.database.entity.Tag;
+import com.faltenreich.diaguard.feature.preference.data.PreferenceStore;
+import com.faltenreich.diaguard.feature.export.job.csv.CsvMeta;
+import com.faltenreich.diaguard.shared.Helper;
+import com.faltenreich.diaguard.shared.data.primitive.FloatUtils;
+import com.opencsv.CSVReader;
+
+import org.joda.time.DateTime;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+public class ImportHelper {
+
+    private static final String TAG = ImportHelper.class.getSimpleName();
+    private static final String FOOD_CSV_FILE_NAME = "food_common.csv";
+    private static final String TAGS_CSV_FILE_NAME = "tags.csv";
+
+    public static void createTestData() {
+        new CreateTestData().execute();
+    }
+
+    public static void validateImports(Context context) {
+        Locale locale = Helper.getLocale();
+        validateTagImport(context, locale);
+        validateFoodImport(context, locale);
+    }
+
+    private static void validateFoodImport(Context context, Locale locale) {
+        if (!PreferenceStore.getInstance().didImportCommonFood(locale)) {
+            new ImportFoodTask(context, locale).execute();
+        }
+    }
+
+    private static void validateTagImport(Context context, Locale locale) {
+        if (!PreferenceStore.getInstance().didImportTags(locale)) {
+            new ImportTagsTask(context, locale).execute();
+        }
+    }
+
+    private static int getLanguageColumn(String languageCode, String[] row) {
+        int languageColumn = 0;
+        for (int column = 0; column < row.length; column++) {
+            String availableLanguageCode = row[column];
+            if (languageCode.startsWith(availableLanguageCode.substring(0, 1))) {
+                languageColumn = column;
+                break;
+            }
+        }
+        return languageColumn;
+    }
+
+    private static CSVReader getCsvReader(Context context, String fileName) throws IOException {
+        AssetManager assetManager = context.getAssets();
+        InputStream inputStream = assetManager.open(fileName);
+        InputStreamReader inputStreamReader = new InputStreamReader(inputStream, "UTF-8");
+        BufferedReader bufferedReader = new BufferedReader(inputStreamReader);
+        return new CSVReader(bufferedReader, CsvMeta.CSV_DELIMITER);
+    }
+
+    private static class ImportFoodTask extends AsyncTask<Void, Void, Void> {
+
+        private WeakReference<Context> context;
+        private Locale locale;
+
+        ImportFoodTask(Context context, Locale locale) {
+            this.context = new WeakReference<>(context);
+            this.locale = locale;
+        }
+
+        @Override
+        protected Void doInBackground(Void... voids) {
+            try {
+                CSVReader reader = getCsvReader(context.get(), FOOD_CSV_FILE_NAME);
+
+                String languageCode = locale.getLanguage();
+                String[] nextLine = reader.readNext();
+                int languageRow = getLanguageColumn(languageCode, nextLine);
+
+                List<Food> foodList = new ArrayList<>();
+                while ((nextLine = reader.readNext()) != null) {
+
+                    if (nextLine.length >= 13) {
+                        Food food = new Food();
+
+                        food.setName(nextLine[languageRow]);
+                        food.setIngredients(food.getName());
+                        food.setLabels(context.get().getString(R.string.food_common));
+                        food.setLanguageCode(languageCode);
+
+                        // Main nutrients are given in grams, so we take them as they are
+                        food.setCarbohydrates(FloatUtils.parseNullableNumber(nextLine[4]));
+                        food.setEnergy(FloatUtils.parseNullableNumber(nextLine[5]));
+                        food.setFat(FloatUtils.parseNullableNumber(nextLine[6]));
+                        food.setFatSaturated(FloatUtils.parseNullableNumber(nextLine[7]));
+                        food.setFiber(FloatUtils.parseNullableNumber(nextLine[8]));
+                        food.setProteins(FloatUtils.parseNullableNumber(nextLine[9]));
+                        food.setSalt(FloatUtils.parseNullableNumber(nextLine[10]));
+                        food.setSugar(FloatUtils.parseNullableNumber(nextLine[12]));
+
+                        // Mineral nutrients are given in milligrams, so we divide them by 1.000
+                        Float sodium = FloatUtils.parseNullableNumber(nextLine[11]);
+                        sodium = sodium != null ? sodium / 1000 : null;
+                        food.setSodium(sodium);
+
+                        foodList.add(food);
+                    }
+                }
+
+                Collections.reverse(foodList);
+                FoodDao.getInstance().deleteAll();
+                FoodDao.getInstance().bulkCreateOrUpdate(foodList);
+
+                Log.i(TAG, String.format("Imported %d common food items from csv", foodList.size()));
+
+            } catch (IOException exception) {
+                Log.e(TAG, exception.getLocalizedMessage());
+            }
+            return null;
+        }
+
+        @Override
+        protected void onPostExecute(Void aVoid) {
+            super.onPostExecute(aVoid);
+            PreferenceStore.getInstance().setDidImportCommonFood(locale, true);
+        }
+    }
+
+    private static class ImportTagsTask extends AsyncTask<Void, Void, Void> {
+
+        private WeakReference<Context> context;
+        private Locale locale;
+
+        ImportTagsTask(Context context, Locale locale) {
+            this.context = new WeakReference<>(context);
+            this.locale = locale;
+        }
+
+        @Override
+        protected Void doInBackground(Void... voids) {
+            try {
+                CSVReader reader = getCsvReader(context.get(), TAGS_CSV_FILE_NAME);
+
+                String languageCode = locale.getLanguage();
+                String[] nextLine = reader.readNext();
+                int languageRow = getLanguageColumn(languageCode, nextLine);
+
+                List<Tag> tags = new ArrayList<>();
+                while ((nextLine = reader.readNext()) != null) {
+                    if (nextLine.length >= 1) {
+                        Tag tag = new Tag();
+                        tag.setName(nextLine[languageRow]);
+                        tags.add(tag);
+                    }
+                }
+
+                TagDao.getInstance().deleteAll();
+                Collections.reverse(tags);
+                TagDao.getInstance().bulkCreateOrUpdate(tags);
+
+                Log.i(TAG, String.format("Imported %d tags from csv", tags.size()));
+
+            } catch (IOException exception) {
+                Log.e(TAG, exception.getLocalizedMessage());
+            }
+            return null;
+        }
+
+        @Override
+        protected void onPostExecute(Void aVoid) {
+            super.onPostExecute(aVoid);
+            PreferenceStore.getInstance().setDidImportTags(locale, true);
+        }
+    }
+
+    private static class CreateTestData extends AsyncTask<Void, Void, Void> {
+
+        private static final int DATA_COUNT = 1000;
+
+        @Override
+        protected Void doInBackground(Void... params) {
+            for (int count = 0; count < DATA_COUNT; count++) {
+                DateTime dateTime = DateTime.now().minusDays(count);
+                Entry entry = new Entry();
+                entry.setDate(dateTime);
+                entry.setNote("Test");
+                EntryDao.getInstance().createOrUpdate(entry);
+
+                BloodSugar bloodSugar = new BloodSugar();
+                bloodSugar.setMgDl(100);
+                bloodSugar.setEntry(entry);
+                MeasurementDao.getInstance(BloodSugar.class).createOrUpdate(bloodSugar);
+
+                Meal meal = new Meal();
+                meal.setCarbohydrates(20);
+                meal.setEntry(entry);
+                MeasurementDao.getInstance(Meal.class).createOrUpdate(meal);
+
+                Log.d(TAG, "Created test data: " + (count + 1) + "/" + DATA_COUNT);
+            }
+            return null;
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+AvoidFileStream,AvoidInstantiatingObjectsInLoops,UseStringBufferForStringAppends

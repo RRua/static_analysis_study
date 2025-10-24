@@ -1,0 +1,998 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2014 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.utils.files;
+
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ObjectAnimator;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.database.Cursor;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.os.AsyncTask;
+import android.os.Build;
+import android.os.CountDownTimer;
+import android.preference.PreferenceManager;
+import android.provider.BaseColumns;
+import android.provider.MediaStore;
+import android.support.v4.provider.DocumentFile;
+import android.text.TextUtils;
+import android.util.Log;
+import android.view.View;
+import android.widget.Toast;
+
+import com.afollestad.materialdialogs.MaterialDialog;
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.activities.DatabaseViewerActivity;
+import com.amaze.filemanager.activities.MainActivity;
+import com.amaze.filemanager.filesystem.HybridFile;
+import com.amaze.filemanager.filesystem.HybridFileParcelable;
+import com.amaze.filemanager.fragments.preference_fragments.PrefFrag;
+import com.amaze.filemanager.ui.dialogs.GeneralDialogCreation;
+import com.amaze.filemanager.ui.icons.Icons;
+import com.amaze.filemanager.ui.icons.MimeTypes;
+import com.amaze.filemanager.utils.DataUtils;
+import com.amaze.filemanager.utils.OTGUtil;
+import com.amaze.filemanager.utils.OnFileFound;
+import com.amaze.filemanager.utils.OnProgressUpdate;
+import com.amaze.filemanager.utils.OpenMode;
+import com.amaze.filemanager.utils.application.AppConfig;
+import com.amaze.filemanager.utils.cloud.CloudUtil;
+import com.amaze.filemanager.utils.share.ShareTask;
+import com.amaze.filemanager.utils.theme.AppTheme;
+import com.cloudrail.si.interfaces.CloudStorage;
+import com.cloudrail.si.types.CloudMetaData;
+import com.googlecode.concurrenttrees.radix.ConcurrentRadixTree;
+import com.googlecode.concurrenttrees.radix.node.concrete.voidvalue.VoidValue;
+
+import java.io.File;
+import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.concurrent.atomic.AtomicLong;
+
+import jcifs.smb.SmbFile;
+
+/**
+ * Functions that deal with files
+ */
+public class FileUtils {
+
+    public static final int READ = 4;
+    public static final int WRITE = 2;
+    public static final int EXECUTE = 1;
+
+    public static long folderSize(File directory, OnProgressUpdate<Long> updateState) {
+        long length = 0;
+        try {
+            for (File file:directory.listFiles()) {
+                if (file.isFile())
+                    length += file.length();
+                else
+                    length += folderSize(file, null); //null because updateState would be called for children dirs
+
+                if(updateState != null)
+                    updateState.onUpdate(length);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return length;
+    }
+
+    public static long folderSize(HybridFile directory, OnProgressUpdate<Long> updateState) {
+        return folderSize(new File(directory.getPath()), updateState);
+    }
+
+    public static long folderSize(SmbFile directory) {
+        long length = 0;
+        try {
+            for (SmbFile file:directory.listFiles()) {
+
+                if (file.isFile())
+                    length += file.length();
+                else
+                    length += folderSize(file);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return length;
+    }
+
+    public static long folderSizeCloud(OpenMode openMode, CloudMetaData sourceFileMeta) {
+
+        DataUtils dataUtils = DataUtils.getInstance();
+        long length = 0;
+        CloudStorage cloudStorage = dataUtils.getAccount(openMode);
+        for (CloudMetaData metaData : cloudStorage.getChildren(CloudUtil.stripPath(openMode, sourceFileMeta.getPath()))) {
+
+            if (metaData.getFolder()) {
+                length += folderSizeCloud(openMode, metaData);
+            } else {
+                length += metaData.getSize();
+            }
+        }
+
+        return length;
+    }
+
+    /**
+     * Helper method to get size of an otg folder
+     */
+    public static long otgFolderSize(String path, final Context context) {
+        final AtomicLong totalBytes = new AtomicLong(0);
+        OTGUtil.getDocumentFiles(path, context, new OnFileFound() {
+            @Override
+            public void onFileFound(HybridFileParcelable file) {
+                totalBytes.addAndGet(getBaseFileSize(file, context));
+            }
+        });
+        return totalBytes.longValue();
+    }
+
+    /**
+     * Helper method to calculate source files size
+     */
+    public static long getTotalBytes(ArrayList<HybridFileParcelable> files, Context context) {
+        long totalBytes = 0L;
+        for (HybridFileParcelable file : files) {
+            totalBytes += getBaseFileSize(file, context);
+        }
+        return totalBytes;
+    }
+
+    private static long getBaseFileSize(HybridFileParcelable baseFile, Context context) {
+        if (baseFile.isDirectory(context)) {
+            return baseFile.folderSize(context);
+        } else {
+            return baseFile.length(context);
+        }
+    }
+
+    public static void scanFile(String path, Context c) {
+        System.out.println(path + " " + Build.VERSION.SDK_INT);
+
+        Uri contentUri = Uri.fromFile(new File(path));
+        Intent mediaScanIntent = new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, contentUri);
+        c.sendBroadcast(mediaScanIntent);
+    }
+
+    /**
+     * Starts a media scanner to let file system know changes done to files
+     */
+    public static void scanFile(final Context context, final MediaScannerConnection mediaScannerConnection, final String[] paths) {
+
+        Log.d("SCAN started", paths[0]);
+
+        AppConfig.runInBackground(() -> {
+                mediaScannerConnection.connect();
+                mediaScannerConnection.scanFile(context, paths, null, null);
+        });
+    }
+
+    public static void crossfade(View buttons,final View pathbar) {
+        // Set the content view to 0% opacity but visible, so that it is visible
+        // (but fully transparent) during the animation.
+        buttons.setAlpha(0f);
+        buttons.setVisibility(View.VISIBLE);
+
+
+        // Animate the content view to 100% opacity, and clear any animation
+        // listener set on the view.
+        buttons.animate()
+                .alpha(1f)
+                .setDuration(100)
+                .setListener(null);
+        pathbar.animate()
+                .alpha(0f)
+                .setDuration(100)
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        pathbar.setVisibility(View.GONE);
+                    }
+                });
+        // Animate the loading view to 0% opacity. After the animation ends,
+        // set its visibility to GONE as an optimization step (it won't
+        // participate in layout passes, etc.)
+    }
+
+    public static void revealShow(final View view, boolean reveal) {
+        if (reveal) {
+            ObjectAnimator animator = ObjectAnimator.ofFloat(view, View.ALPHA, 0f, 1f);
+            animator.setDuration(300); //ms
+            animator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationStart(Animator animation) {
+                    view.setVisibility(View.VISIBLE);
+                }
+            });
+            animator.start();
+        } else {
+
+            ObjectAnimator animator = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0f);
+            animator.setDuration(300); //ms
+            animator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    view.setVisibility(View.GONE);
+                }
+            });
+            animator.start();
+        }
+    }
+
+    public static void crossfadeInverse(final View buttons,final View pathbar) {
+        // Set the content view to 0% opacity but visible, so that it is visible
+        // (but fully transparent) during the animation.
+
+        pathbar.setAlpha(0f);
+        pathbar.setVisibility(View.VISIBLE);
+
+        // Animate the content view to 100% opacity, and clear any animation
+        // listener set on the view.
+        pathbar.animate()
+                .alpha(1f)
+                .setDuration(500)
+                .setListener(null);
+        buttons.animate()
+                .alpha(0f)
+                .setDuration(500)
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        buttons.setVisibility(View.GONE);
+                    }
+                });
+        // Animate the loading view to 0% opacity. After the animation ends,
+        // set its visibility to GONE as an optimization step (it won't
+        // participate in layout passes, etc.)
+    }
+
+    public static void shareCloudFile(String path, final OpenMode openMode, final Context context) {
+        new AsyncTask<String, Void, String>() {
+
+            @Override
+            protected String doInBackground(String... params) {
+                String shareFilePath = params[0];
+                CloudStorage cloudStorage = DataUtils.getInstance().getAccount(openMode);
+                return cloudStorage.createShareLink(CloudUtil.stripPath(openMode, shareFilePath));
+            }
+
+            @Override
+            protected void onPostExecute(String s) {
+                super.onPostExecute(s);
+
+                FileUtils.copyToClipboard(context, s);
+                Toast.makeText(context,
+                        context.getResources().getString(R.string.cloud_share_copied), Toast.LENGTH_LONG).show();
+            }
+        }.execute(path);
+    }
+
+    public static void shareFiles(ArrayList<File> a, Activity c,AppTheme appTheme,int fab_skin) {
+
+        ArrayList<Uri> uris = new ArrayList<>();
+        boolean b = true;
+        for (File f : a) {
+            uris.add(Uri.fromFile(f));
+        }
+
+        String mime = MimeTypes.getMimeType(a.get(0));
+        if (a.size() > 1)
+            for (File f : a) {
+                if (!mime.equals(MimeTypes.getMimeType(f))) {
+                    b = false;
+                }
+            }
+
+        if (!b || mime==(null))
+            mime = "*/*";
+        try {
+
+            new ShareTask(c,uris,appTheme,fab_skin).execute(mime);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    public static float readableFileSizeFloat(long size) {
+        if (size <= 0)
+            return 0;
+        float digitGroups = (float) (size / (1024*1024));
+        return digitGroups;
+    }
+
+    /**
+     * Open a file not supported by Amaze
+     * @param f the file
+     * @param c
+     * @param forcechooser force the chooser to show up even when set default by user
+     */
+    public static void openunknown(File f, Context c, boolean forcechooser, boolean useNewStack) {
+        Intent chooserIntent = new Intent();
+        chooserIntent.setAction(Intent.ACTION_VIEW);
+
+        String type = MimeTypes.getMimeType(f);
+        if (type != null && type.trim().length() != 0 && !type.equals("*/*")) {
+            Uri uri = fileToContentUri(c, f);
+            if (uri == null) uri = Uri.fromFile(f);
+            chooserIntent.setDataAndType(uri, type);
+
+            Intent activityIntent;
+            if (forcechooser) {
+                if(useNewStack) applyNewDocFlag(chooserIntent);
+                activityIntent = Intent.createChooser(chooserIntent, c.getResources().getString(R.string.openwith));
+            } else {
+                activityIntent = chooserIntent;
+                if(useNewStack) applyNewDocFlag(activityIntent);
+            }
+
+            try {
+                c.startActivity(activityIntent);
+            } catch (ActivityNotFoundException e) {
+                e.printStackTrace();
+                Toast.makeText(c, R.string.noappfound, Toast.LENGTH_SHORT).show();
+                openWith(f, c, useNewStack);
+            }
+        } else {
+            // failed to load mime type
+            openWith(f, c, useNewStack);
+        }
+    }
+
+    /**
+     * Open file from OTG
+     * @param f
+     * @param c
+     * @param forcechooser
+     */
+    public static void openunknown(DocumentFile f, Context c, boolean forcechooser, boolean useNewStack) {
+        Intent chooserIntent = new Intent();
+        chooserIntent.setAction(Intent.ACTION_VIEW);
+        chooserIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        String type = f.getType();
+        if (type != null && type.trim().length() != 0 && !type.equals("*/*")) {
+            chooserIntent.setDataAndType(f.getUri(), type);
+            Intent activityIntent;
+            if (forcechooser) {
+                if(useNewStack) applyNewDocFlag(chooserIntent);
+                activityIntent = Intent.createChooser(chooserIntent, c.getResources().getString(R.string.openwith));
+            } else {
+                activityIntent = chooserIntent;
+                if(useNewStack) applyNewDocFlag(chooserIntent);
+            }
+
+            try {
+                c.startActivity(activityIntent);
+            } catch (ActivityNotFoundException e) {
+                e.printStackTrace();
+                Toast.makeText(c, R.string.noappfound, Toast.LENGTH_SHORT).show();
+                openWith(f, c, useNewStack);
+            }
+        } else {
+            openWith(f, c, useNewStack);
+        }
+    }
+
+    private static void applyNewDocFlag(Intent i) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT);
+        } else {
+
+            i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_TASK_ON_HOME
+                | Intent.FLAG_ACTIVITY_RETAIN_IN_RECENTS);
+        }
+    }
+
+    private static final String INTERNAL_VOLUME = "internal";
+    public static final String EXTERNAL_VOLUME = "external";
+
+    private static final String EMULATED_STORAGE_SOURCE = System.getenv("EMULATED_STORAGE_SOURCE");
+    private static final String EMULATED_STORAGE_TARGET = System.getenv("EMULATED_STORAGE_TARGET");
+    private static final String EXTERNAL_STORAGE = System.getenv("EXTERNAL_STORAGE");
+    public static String normalizeMediaPath(String path) {
+        // Retrieve all the paths and check that we have this environment vars
+        if (TextUtils.isEmpty(EMULATED_STORAGE_SOURCE) ||
+                TextUtils.isEmpty(EMULATED_STORAGE_TARGET) ||
+                TextUtils.isEmpty(EXTERNAL_STORAGE)) {
+            return path;
+        }
+
+        // We need to convert EMULATED_STORAGE_SOURCE -> EMULATED_STORAGE_TARGET
+        if (path.startsWith(EMULATED_STORAGE_SOURCE)) {
+            path = path.replace(EMULATED_STORAGE_SOURCE, EMULATED_STORAGE_TARGET);
+        }
+        return path;
+    }
+    public static Uri fileToContentUri(Context context, File file) {
+        // Normalize the path to ensure media search
+        final String normalizedPath = normalizeMediaPath(file.getAbsolutePath());
+
+        // Check in external and internal storages
+        Uri uri = fileToContentUri(context, normalizedPath, EXTERNAL_VOLUME);
+        if (uri != null) {
+            return uri;
+        }
+        uri = fileToContentUri(context, normalizedPath, INTERNAL_VOLUME);
+        if (uri != null) {
+            return uri;
+        }
+        return null;
+    }
+
+    private static Uri fileToContentUri(Context context, String path, String volume) {
+        String[] projection = null;
+        final String where = MediaStore.MediaColumns.DATA + " = ?";
+        Uri baseUri = MediaStore.Files.getContentUri(volume);
+        boolean isMimeTypeImage = false, isMimeTypeVideo = false, isMimeTypeAudio = false;
+        isMimeTypeImage = Icons.isPicture( path);
+        if (!isMimeTypeImage) {
+            isMimeTypeVideo = Icons.isVideo(path);
+            if (!isMimeTypeVideo) {
+                isMimeTypeAudio = Icons.isVideo(path);
+            }
+        }
+        if (isMimeTypeImage || isMimeTypeVideo || isMimeTypeAudio) {
+            projection = new String[]{BaseColumns._ID};
+            if (isMimeTypeImage) {
+                baseUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+            } else if (isMimeTypeVideo) {
+                baseUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+            } else if (isMimeTypeAudio) {
+                baseUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            }
+        } else {
+            projection = new String[]{BaseColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE};
+        }
+        ContentResolver cr = context.getContentResolver();
+        Cursor c = cr.query(baseUri, projection, where, new String[]{path}, null);
+        try {
+            if (c != null && c.moveToNext()) {
+                boolean isValid = false;
+                if (isMimeTypeImage || isMimeTypeVideo || isMimeTypeAudio) {
+                    isValid = true;
+                } else {
+                    int type = c.getInt(c.getColumnIndexOrThrow(
+                            MediaStore.Files.FileColumns.MEDIA_TYPE));
+                    isValid = type != 0;
+                }
+
+                if (isValid) {
+                    // Do not force to use content uri for no media files
+                    long id = c.getLong(c.getColumnIndexOrThrow(BaseColumns._ID));
+                    return Uri.withAppendedPath(baseUri, String.valueOf(id));
+                }
+            }
+        } finally {
+            if (c != null) {
+                c.close();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Method supports showing a UI to ask user to open a file without any extension/mime
+     * @param f
+     * @param c
+     */
+    public static void openWith(final File f, final Context c, final boolean useNewStack) {
+        MaterialDialog.Builder a=new MaterialDialog.Builder(c);
+        a.title(c.getResources().getString(R.string.openas));
+        String[] items=new String[]{c.getResources().getString(R.string.text),c.getResources().getString(R.string.image),c.getResources().getString(R.string.video),c.getResources().getString(R.string.audio),c.getResources().getString(R.string.database),c.getResources().getString(R.string.other)};
+
+        a.items(items).itemsCallback((materialDialog, view, i, charSequence) -> {
+            Uri uri = fileToContentUri(c, f);
+            if (uri == null) uri = Uri.fromFile(f);
+            Intent intent = new Intent();
+            intent.setAction(Intent.ACTION_VIEW);
+            switch (i) {
+                case 0:
+                    if(useNewStack) applyNewDocFlag(intent);
+                    intent.setDataAndType(uri, "text/*");
+                    break;
+                case 1:
+                    intent.setDataAndType(uri, "image/*");
+                    break;
+                case 2:
+                    intent.setDataAndType(uri, "video/*");
+                    break;
+                case 3:
+                    intent.setDataAndType(uri, "audio/*");
+                    break;
+                case 4:
+                    intent = new Intent(c, DatabaseViewerActivity.class);
+                    intent.putExtra("path", f.getPath());
+                    break;
+                case 5:
+                    intent.setDataAndType(uri, "*/*");
+                    break;
+            }
+            try {
+                c.startActivity(intent);
+            } catch (Exception e) {
+                Toast.makeText(c, R.string.noappfound, Toast.LENGTH_SHORT).show();
+                openWith(f, c, useNewStack);
+            }
+        });
+        try {
+            a.build().show();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    public static void openWith(final DocumentFile f, final Context c, final boolean useNewStack) {
+        MaterialDialog.Builder a = new MaterialDialog.Builder(c);
+        a.title(c.getResources().getString(R.string.openas));
+        String[] items = new String[]{c.getResources().getString(R.string.text), c.getResources().getString(R.string.image), c.getResources().getString(R.string.video), c.getResources().getString(R.string.audio), c.getResources().getString(R.string.database), c.getResources().getString(R.string.other)};
+
+        a.items(items).itemsCallback((materialDialog, view, i, charSequence) -> {
+            Intent intent = new Intent();
+            intent.setAction(Intent.ACTION_VIEW);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            switch (i) {
+                case 0:
+                    if(useNewStack) applyNewDocFlag(intent);
+                    intent.setDataAndType(f.getUri(), "text/*");
+                    break;
+                case 1:
+                    intent.setDataAndType(f.getUri(), "image/*");
+                    break;
+                case 2:
+                    intent.setDataAndType(f.getUri(), "video/*");
+                    break;
+                case 3:
+                    intent.setDataAndType(f.getUri(), "audio/*");
+                    break;
+                case 4:
+                    intent = new Intent(c, DatabaseViewerActivity.class);
+                    intent.putExtra("path", f.getUri());
+                    break;
+                case 5:
+                    intent.setDataAndType(f.getUri(), "*/*");
+                    break;
+            }
+            try {
+                c.startActivity(intent);
+            } catch (Exception e) {
+                Toast.makeText(c, R.string.noappfound, Toast.LENGTH_SHORT).show();
+                openWith(f, c, useNewStack);
+            }
+        });
+
+        a.build().show();
+    }
+
+    /**
+     * Method determines if there is something to go back to
+     * @param currentFile
+     * @param context
+     * @return
+     */
+    public static boolean canGoBack(Context context, HybridFile currentFile) {
+        switch (currentFile.getMode()) {
+
+            // we're on main thread and can't list the cloud files
+            case DROPBOX:
+            case BOX:
+            case GDRIVE:
+            case ONEDRIVE:
+            case OTG:
+                return true;
+            default:
+                return true;// TODO: 29/9/2017 there might be nothing to go back to (check parent)
+        }
+    }
+
+    public static long[] getSpaces(HybridFile hFile, Context context, final OnProgressUpdate<Long[]> updateState) {
+        long totalSpace = hFile.getTotal(context);
+        long freeSpace = hFile.getUsableSpace();
+        long fileSize = 0l;
+
+        if (hFile.isDirectory(context)) {
+            fileSize = hFile.folderSize(context);
+        } else {
+            fileSize = hFile.length(context);
+        }
+        return new long[] {totalSpace, freeSpace, fileSize};
+    }
+
+    public static boolean copyToClipboard(Context context, String text) {
+        try {
+            android.content.ClipboardManager clipboard = (android.content.ClipboardManager) context
+                    .getSystemService(context.CLIPBOARD_SERVICE);
+            android.content.ClipData clip = android.content.ClipData
+                    .newPlainText(context.getString(R.string.clipboard_path_copy), text);
+            clipboard.setPrimaryClip(clip);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static String[] getFolderNamesInPath(String path) {
+        if(!path.endsWith("/")) path += "/";
+        return ("root" + path).split("/");
+    }
+
+    public static String[] getPathsInPath(String path) {
+        if(path.endsWith("/")) path = path.substring(0, path.length()-1);
+
+        ArrayList<String> paths = new ArrayList<>();
+
+        while (path.length() > 0) {
+            paths.add(path);
+            path = path.substring(0, path.lastIndexOf("/"));
+        }
+
+        paths.add("/");
+        Collections.reverse(paths);
+
+        return paths.toArray(new String[paths.size()]);
+    }
+
+    public static boolean canListFiles(File f) {
+        return f.canRead() && f.isDirectory();
+    }
+
+    public static void openFile(final File f, final MainActivity m, SharedPreferences sharedPrefs) {
+        boolean useNewStack = sharedPrefs.getBoolean(PrefFrag.PREFERENCE_TEXTEDITOR_NEWSTACK, false);
+        boolean defaultHandler = isSelfDefault(f, m);
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(m);
+        final Toast[] studioCount = {null};
+
+        if (defaultHandler && f.getName().toLowerCase().endsWith(".zip") ||
+                f.getName().toLowerCase().endsWith(".jar") ||
+                f.getName().toLowerCase().endsWith(".rar")||
+                f.getName().toLowerCase().endsWith(".tar") ||
+                f.getName().toLowerCase().endsWith(".tar.gz")) {
+            GeneralDialogCreation.showArchiveDialog(f, m);
+        } else if(f.getName().toLowerCase().endsWith(".apk")) {
+            GeneralDialogCreation.showPackageDialog(sharedPrefs, f, m);
+        } else if (defaultHandler && f.getName().toLowerCase().endsWith(".db")) {
+            Intent intent = new Intent(m, DatabaseViewerActivity.class);
+            intent.putExtra("path", f.getPath());
+            m.startActivity(intent);
+        }  else if (Icons.isAudio(f.getPath())) {
+            final int studio_count = sharedPreferences.getInt("studio", 0);
+            Uri uri = Uri.fromFile(f);
+            final Intent intent = new Intent();
+            intent.setAction(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "audio/*");
+
+            // Behold! It's the  legendary easter egg!
+            if (studio_count!=0) {
+                new CountDownTimer(studio_count, 1000) {
+                    @Override
+                    public void onTick(long millisUntilFinished) {
+                        int sec = (int)millisUntilFinished/1000;
+                        if (studioCount[0] !=null)
+                            studioCount[0].cancel();
+                        studioCount[0] = Toast.makeText(m, sec + "", Toast.LENGTH_LONG);
+                        studioCount[0].show();
+                    }
+
+                    @Override
+                    public void onFinish() {
+                        if (studioCount[0] !=null)
+                            studioCount[0].cancel();
+                        studioCount[0] = Toast.makeText(m, m.getString(R.string.opening),
+                                Toast.LENGTH_LONG);
+                        studioCount[0].show();
+                        m.startActivity(intent);
+                    }
+                }.start();
+            } else
+                m.startActivity(intent);
+        } else {
+            try {
+                openunknown(f, m, false, useNewStack);
+            } catch (Exception e) {
+                Toast.makeText(m, m.getResources().getString(R.string.noappfound),Toast.LENGTH_LONG).show();
+                openWith(f, m, useNewStack);
+            }
+        }
+    }
+
+    private static boolean isSelfDefault(File f, Context c){
+        Intent intent = new Intent();
+        intent.setAction(android.content.Intent.ACTION_VIEW);
+        intent.setDataAndType(Uri.fromFile(f), MimeTypes.getMimeType(f));
+        String s="";
+        ResolveInfo rii = c.getPackageManager().resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+        if (rii !=  null && rii.activityInfo != null) s = rii.activityInfo.packageName;
+
+        return s.equals("com.amaze.filemanager") || rii == null;
+    }
+
+    /**
+     * Support file opening for {@link DocumentFile} (eg. OTG)
+     * @param f
+     * @param m
+     */
+    public static void openFile(final DocumentFile f, final MainActivity m, SharedPreferences sharedPrefs) {
+        boolean useNewStack = sharedPrefs.getBoolean(PrefFrag.PREFERENCE_TEXTEDITOR_NEWSTACK, false);
+        try {
+            openunknown(f, m, false, useNewStack);
+        } catch (Exception e) {
+            Toast.makeText(m, m.getResources().getString(R.string.noappfound),Toast.LENGTH_LONG).show();
+            openWith(f, m, useNewStack);
+        }
+
+        // not supporting inbuilt activities for now
+        /*if (f.getName().toLowerCase().endsWith(".zip") ||
+                f.getName().toLowerCase().endsWith(".jar") ||
+                f.getName().toLowerCase().endsWith(".rar")||
+                f.getName().toLowerCase().endsWith(".tar") ||
+                f.getName().toLowerCase().endsWith(".tar.gz")) {
+            //showArchiveDialog(f, m);
+        } else if(f.getName().toLowerCase().endsWith(".apk")) {
+            //showPackageDialog(f, m);
+        } else if (f.getName().toLowerCase().endsWith(".db")) {
+            Intent intent = new Intent(m, DatabaseViewerActivity.class);
+            intent.putExtra("path", f.getUri());
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            m.startActivity(intent);
+        }  else if (Icons.isAudio(f.getName())) {
+            final int studio_count = sharedPref.getInt("studio", 0);
+            final Intent intent = new Intent();
+            intent.setAction(Intent.ACTION_VIEW);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.setDataAndType(f.getUri(), "audio*//*");
+
+            // Behold! It's the  legendary easter egg!
+            if (studio_count!=0) {
+                new CountDownTimer(studio_count, 1000) {
+                    @Override
+                    public void onTick(long millisUntilFinished) {
+                        int sec = (int)millisUntilFinished/1000;
+                        if (studioCount!=null)
+                            studioCount.cancel();
+                        studioCount = Toast.makeText(m, sec + "", Toast.LENGTH_LONG);
+                        studioCount.show();
+                    }
+
+                    @Override
+                    public void onFinish() {
+                        if (studioCount!=null)
+                            studioCount.cancel();
+                        studioCount = Toast.makeText(m, m.getString(R.string.opening), Toast.LENGTH_LONG);
+                        studioCount.show();
+                        m.startActivity(intent);
+                    }
+                }.start();
+            } else
+                m.startActivity(intent);
+        } else {
+            try {
+                openunknown(f, m, false);
+            } catch (Exception e) {
+                Toast.makeText(m, m.getResources().getString(R.string.noappfound),Toast.LENGTH_LONG).show();
+                openWith(f, m);
+            }
+        }*/
+    }
+
+    public static ArrayList<HybridFile> toHybridFileConcurrentRadixTree(ConcurrentRadixTree<VoidValue> a) {
+        ArrayList<HybridFile> b = new ArrayList<>();
+        for (CharSequence o : a.getKeysStartingWith("")) {
+            HybridFile hFile = new HybridFile(OpenMode.UNKNOWN, o.toString());
+            hFile.generateMode(null);
+            b.add(hFile);
+        }
+        return b;
+    }
+
+    public static ArrayList<HybridFile> toHybridFileArrayList(ArrayList<String> a) {
+        ArrayList<HybridFile> b = new ArrayList<>();
+        for (int i = 0; i < a.size(); i++) {
+            HybridFile hFile=new HybridFile(OpenMode.UNKNOWN,a.get(i));
+            hFile.generateMode(null);
+            b.add(hFile);
+        }
+        return b;
+    }
+
+    /**
+     * We're parsing a line returned from a stdout of shell.
+     * @param line must be the line returned from a 'ls' command
+     * @return
+     */
+    public static HybridFileParcelable parseName(String line) {
+        boolean linked = false;
+        String name = "", link = "", size = "-1", date = "";
+        String[] array = line.split(" ");
+        if(array.length<6)return null;
+        for (int i = 0; i < array.length; i++) {
+            if (array[i].contains("->") && array[0].startsWith("l")) {
+                linked = true;
+            }
+        }
+        int p = getColonPosition(array);
+        if(p!=-1){
+            date = array[p - 1] + " | " + array[p];
+            size = array[p - 2];}
+        if (!linked) {
+            for (int i = p + 1; i < array.length; i++) {
+                name = name + " " + array[i];
+            }
+            name = name.trim();
+        } else {
+            int q = getLinkPosition(array);
+            for (int i = p + 1; i < q; i++) {
+                name = name + " " + array[i];
+            }
+            name = name.trim();
+            for (int i = q + 1; i < array.length; i++) {
+                link = link + " " + array[i];
+            }
+        }
+        long Size = (size==null || size.trim().length()==0)?-1:Long.parseLong(size);
+        if(date.trim().length()>0) {
+            ParsePosition pos = new ParsePosition(0);
+            SimpleDateFormat simpledateformat = new SimpleDateFormat("yyyy-MM-dd | HH:mm");
+            Date stringDate = simpledateformat.parse(date, pos);
+            HybridFileParcelable baseFile=new HybridFileParcelable(name,array[0],stringDate.getTime(),Size,true);
+            baseFile.setLink(link);
+            return baseFile;
+        }else {
+            HybridFileParcelable baseFile= new HybridFileParcelable(name,array[0],new File("/").lastModified(),Size,true);
+            baseFile.setLink(link);
+            return baseFile;
+        }
+    }
+
+    private static int getLinkPosition(String[] array){
+        for(int i=0;i<array.length;i++){
+            if(array[i].contains("->"))return i;
+        }
+        return  0;
+    }
+
+    private static int getColonPosition(String[] array){
+        for(int i=0;i<array.length;i++){
+            if(array[i].contains(":"))return i;
+        }
+        return  -1;
+    }
+
+    public static ArrayList<Boolean[]> parse(String permLine) {
+        ArrayList<Boolean[]> arrayList= new ArrayList<>();
+        Boolean[] read=new Boolean[]{false,false,false};
+        Boolean[] write=new Boolean[]{false,false,false};
+        Boolean[] execute=new Boolean[]{false,false,false};
+        int owner = 0;// TODO: 17/5/2017 many variables are unused
+        if (permLine.charAt(1) == 'r') {
+            owner += READ;
+            read[0]=true;
+        }
+        if (permLine.charAt(2) == 'w') {
+            owner += WRITE;
+            write[0]=true;
+        }
+        if (permLine.charAt(3) == 'x') {
+            owner += EXECUTE;
+            execute[0]=true;
+        }
+        int group = 0;
+        if (permLine.charAt(4) == 'r') {
+            group += READ;
+            read[1]=true;
+        }
+        if (permLine.charAt(5) == 'w') {
+            group += WRITE;
+            write[1]=true;
+        }
+        if (permLine.charAt(6) == 'x') {
+            group += EXECUTE;
+            execute[1]=true;
+        }
+        int world = 0;
+        if (permLine.charAt(7) == 'r') {
+            world += READ;
+            read[2]=true;
+        }
+        if (permLine.charAt(8) == 'w') {
+            world += WRITE;
+            write[2]=true;
+        }
+        if (permLine.charAt(9) == 'x') {
+            world += EXECUTE;
+            execute[2]=true;
+        }
+        arrayList.add(read);
+        arrayList.add(write);
+        arrayList.add(execute);
+        return arrayList;
+    }
+
+    public static boolean isStorage(String path) {
+        for (String s : DataUtils.getInstance().getStorages())
+            if (s.equals(path)) return true;
+        return false;
+    }
+
+    public static boolean isPathAccesible(String dir, SharedPreferences pref) {
+        File f = new File(dir);
+        boolean showIfHidden = pref.getBoolean(PrefFrag.PREFERENCE_SHOW_HIDDENFILES, false),
+                isDirSelfOrParent = dir.endsWith("/.") || dir.endsWith("/.."),
+                showIfRoot = pref.getBoolean(PrefFrag.PREFERENCE_ROOTMODE, false);
+
+        return f.exists() && f.isDirectory()
+                && (!f.isHidden() || (showIfHidden && !isDirSelfOrParent))
+                && (!isRoot(dir) || showIfRoot);
+
+        // TODO: 2/5/2017 use another system that doesn't create new object
+    }
+
+    public static boolean isRoot(String dir) {// TODO: 5/5/2017 hardcoding root might lead to problems down the line
+        return !dir.contains(OTGUtil.PREFIX_OTG) && !dir.startsWith("/storage");
+    }
+
+}
+
+
+    Identify any of these issues:
+    UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+RedundantNamespace: In Android XML documents, only specify the namespace on the root/document element. Namespace declarations elsewhere in the document are typically accidental leftovers from copy/pasting XML from other files or documentation.
+TooManyViews: Using too many views in a single layout is bad for performance. Consider using compound drawables or other tricks for reducing the number of views in this layout.The maximum view count defaults to 80 but can be configured with the environment variable ANDROID_LINT_MAX_VIEW_COUNT.
+TooDeepLayout: Layouts with too much nesting is bad for performance. Consider using a flatter layout (such as RelativeLayout or GridLayout).The default maximum depth is 10 but can be configured with the environment variable ANDROID_LINT_MAX_DEPTH.
+UseCompoundDrawables: A LinearLayout which contains an ImageView and a TextView can be more efficiently handled as a compound drawable (a single TextView, using the drawableTop, drawableLeft, drawableRight and/or drawableBottom attributes to draw one or more images adjacent to the text).
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+Error code: 422 - {"message": "Input validation error: `inputs` tokens + `max_new_tokens` must be <= 8193. Given: 9372 `inputs` tokens and 1024 `max_new_tokens`", "type_": "invalid_request_error"}

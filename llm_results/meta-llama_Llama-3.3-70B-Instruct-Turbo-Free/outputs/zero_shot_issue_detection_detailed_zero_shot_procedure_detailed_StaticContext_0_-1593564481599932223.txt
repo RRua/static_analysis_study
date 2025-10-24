@@ -1,0 +1,263 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * Copyright (C) 2011 asksven
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+ 
+package com.asksven.android.common.nameutils;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.PackageManager.NameNotFoundException;
+import android.graphics.drawable.Drawable;
+
+/**
+ * @author sven
+ *
+ */
+public class UidNameResolver 
+{
+	
+	protected String[] m_packages;
+	protected String[] m_packageNames;
+    private static Context m_context;
+    private static UidNameResolver m_instance;
+    
+	private UidNameResolver(Context ctx)
+	{
+		m_context = ctx;
+	}
+	
+	public static UidNameResolver getInstance(Context ctx)
+	{
+		if (m_instance == null)
+		{
+			m_instance = new UidNameResolver(ctx);
+		}
+		
+		return m_instance;
+	}
+	
+	public Drawable getIcon(String packageName)
+	{
+		Drawable icon = null;
+		// retrieve and store the icon for that package
+		String myPackage = packageName;
+		if (!myPackage.equals(""))
+		{
+			PackageManager manager = m_context.getPackageManager();
+			try
+			{
+				icon = manager.getApplicationIcon(myPackage);
+			}
+			catch (Exception e)
+			{
+				// nop: no icon found
+				icon = null;
+			}
+		}				
+		return icon;
+	}
+
+	public String getLabel(String packageName)
+	{
+		String ret = packageName;
+		PackageManager pm = m_context.getPackageManager();
+        try
+        {
+            ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+            CharSequence label = ai.loadLabel(pm);
+            if (label != null)
+            {
+                ret = label.toString();
+            }
+        }
+        catch (NameNotFoundException e)
+        {
+            ret = packageName;
+        }
+        
+        return ret;
+    }
+	
+	// Side effects: sets mName and mUniqueName
+	// Sets mNamePackage, mName and mUniqueName
+    public synchronized UidInfo getNameForUid(int uid)
+    {
+    	String uidName = "";
+    	String uidNamePackage = "";
+    	boolean uidUniqueName = false;
+    	
+    	UidInfo myInfo = new UidInfo();
+    	myInfo.setUid(uid);
+    	myInfo.setName(uidName);
+    	myInfo.setNamePackage(uidNamePackage);
+    	myInfo.setUniqueName(uidUniqueName);
+
+        
+        PackageManager pm = m_context.getPackageManager();
+        m_packages = pm.getPackagesForUid(uid);
+        
+        if (m_packages == null)
+        {
+            uidName = Integer.toString(uid);
+
+        	myInfo.setName(uidName);
+            return myInfo;
+        }
+        
+        m_packageNames = new String[m_packages.length];
+        System.arraycopy(m_packages, 0, m_packageNames, 0, m_packages.length);
+        
+        // Convert package names to user-facing labels where possible
+        for (int i = 0; i < m_packageNames.length; i++)
+        {
+            m_packageNames[i] = getLabel(m_packageNames[i]);
+        }
+
+        if (m_packageNames.length == 1)
+        {
+            uidNamePackage = m_packages[0];
+            uidName = m_packageNames[0];
+            uidUniqueName = true;
+        }
+        else
+        {
+            uidName = "UID"; // Default name
+            // Look for an official name for this UID.
+            for (String name : m_packages)
+            {
+                try
+                {
+                    PackageInfo pi = pm.getPackageInfo(name, 0);
+                    if (pi.sharedUserLabel != 0)
+                    {
+                        CharSequence nm = pm.getText(name,
+                                pi.sharedUserLabel, pi.applicationInfo);
+                        if (nm != null)
+                        {
+                            uidName = nm.toString();
+                            break;
+                        }
+                    }
+                }
+                catch (PackageManager.NameNotFoundException e)
+                {
+                }
+            }
+        }
+    	myInfo.setName(uidName);
+    	myInfo.setNamePackage(uidNamePackage);
+    	myInfo.setUniqueName(uidUniqueName);
+
+    	return myInfo;
+    }
+    
+    /**
+     * Returns the name for UIDs < 2000
+     * @param uid
+     * @return
+     */
+    String getName(int uid)
+    {
+    	String ret = "";
+    	switch (uid)
+    	{
+    		case 0:
+    			ret = "root";
+    			break;
+    		case 1000:
+    			ret = "system";
+    			break;
+    		case 1001:
+    			ret = "radio";
+    			break;
+    		case 1002:
+    			ret = "bluetooth";
+    			break;
+    		case 1003:
+    			ret = "graphics";
+    			break;
+    		case 1004:
+    			ret = "input";
+    			break;
+    		case 1005:
+    			ret = "audio";
+    			break;
+    		case 1006:
+    			ret = "camera";
+    			break;
+    		case 1007:
+    			ret = "log";
+    			break;
+    		case 1008:
+    			ret = "compass";
+    			break;
+    		case 1009:
+    			ret = "mount";
+    			break;
+    		case 1010:
+    			ret = "wifi";
+    			break;
+    		case 1011:
+    			ret = "adb";
+    			break;
+    		case 1013:
+    			ret = "media";
+    			break;
+    		case 1014:
+    			ret = "dhcp";
+    			break;
+    			
+    	}
+    	return ret;
+    }
+
+}
+
+
+    Identify any of these issues:
+    StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string; just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+BigIntegerInstantiation: 
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+    
+    Respond with only the name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext  StaticFieldLeak  AvoidArrayLoops  InefficientStringBuffering  StringInstantiation  StringToString  TooFewBranchesForSwitch  RedundantFieldInitializer  ConsecutiveLiteralAppends  ConsecutiveAppendsShouldReuse  InsufficientStringBufferDeclaration  InefficientEmptyStringCheck  AvoidInstantiatingObjectsInLoops  UselessStringValueOf  AppendCharacterWithChar

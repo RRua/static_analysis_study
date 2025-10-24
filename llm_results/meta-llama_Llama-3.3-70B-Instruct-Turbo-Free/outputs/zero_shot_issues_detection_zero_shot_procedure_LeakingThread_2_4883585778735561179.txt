@@ -1,0 +1,124 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.kunzisoft.keyboard.switcher;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.IBinder;
+import android.support.v4.app.NotificationCompat;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.preference.PreferenceManager;
+import android.util.Log;
+
+import static android.content.ContentValues.TAG;
+
+public class KeyboardNotificationService extends Service {
+
+    private static final String CHANNEL_ID_KEYBOARD = "com.kunzisoft.keyboard.notification.channel";
+    private static final String CHANNEL_NAME_KEYBOARD = "Keyboard switcher notification";
+
+    private NotificationManager notificationManager;
+    private Thread cleanNotificationTimer;
+    private int notificationId = 1;
+    private long notificationTimeoutMilliSecs;
+
+    public KeyboardNotificationService() {
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+
+        // Create notification channel for Oreo+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID_KEYBOARD,
+                    CHANNEL_NAME_KEYBOARD,
+                    NotificationManager.IMPORTANCE_LOW);
+            notificationManager.createNotificationChannel(channel);
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        //Get settings
+        // TODO Get timeout
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        notificationTimeoutMilliSecs = 100000;
+
+        if (intent == null) {
+            Log.w(TAG, "null intent");
+
+        } else {
+            newNotification();
+
+        }
+        return START_NOT_STICKY;
+    }
+
+    private PendingIntent getPendingIntent() {
+        Intent chooserIntent = new Intent(this, KeyboardManagerActivity.class);
+        chooserIntent.setAction(Intent.ACTION_MAIN);
+        chooserIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        return PendingIntent.getActivity(
+                this, 0, chooserIntent, PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private void newNotification() {
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID_KEYBOARD)
+                .setSmallIcon(R.drawable.ic_notification_white_24dp)
+                .setColor(ContextCompat.getColor(this, R.color.colorPrimary))
+                .setContentTitle(getString(R.string.notification_title));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP)
+            builder.setVisibility(Notification.VISIBILITY_SECRET);
+        builder.setContentText(getString(R.string.notification_content_text));
+        builder.setContentIntent(getPendingIntent());
+
+        notificationManager.cancel(notificationId);
+        notificationManager.notify(notificationId, builder.build());
+
+        stopTask(cleanNotificationTimer);
+        cleanNotificationTimer = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(notificationTimeoutMilliSecs);
+                } catch (InterruptedException e) {
+                    cleanNotificationTimer = null;
+                    return;
+                }
+                notificationManager.cancel(notificationId);
+            }
+        });
+        cleanNotificationTimer.start();
+    }
+
+    private void stopTask(Thread task) {
+        if (task != null && task.isAlive())
+            task.interrupt();
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        Log.e("DESTROY", "destroy service");
+        notificationManager.cancel(notificationId);
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `cleanNotificationTimer` thread is not properly cleaned up when the service is destroyed, which can cause a memory leak. The `interrupt()` method only requests the thread to stop, but it does not guarantee that the thread will stop immediately.  2. **Thread Safety**: The `cleanNotificationTimer` thread is not thread-safe. If multiple threads try to access and modify the `cleanNotificationTimer` variable at the same time, it can cause unexpected behavior.  3. **Notification Timeout**: The notification timeout is hardcoded to 100 seconds, but there is a TODO comment indicating that the timeout should be retrieved from settings. This could cause issues if the timeout is not properly set.  4. **Service Restart**: The service returns `START_NOT_STICKY`, which means that if the service is killed, it will not be restarted. However, the service is designed to display a notification, which may not be the intended behavior if the service is killed.  5. **Null Intent**: The service checks for a null intent in the `onStartCommand()` method, but it does not handle this case properly. If a null intent is received, the service will log a warning message, but it will not take any further action.  6. **Thread Creation**: A new thread is created every time a new notification is displayed, which can be inefficient if notifications are displayed frequently. Consider using a single thread or a more efficient threading mechanism.  7. **Notification Channel**: The notification channel is created only if the Android version is Oreo or later. However, the service uses the `NotificationCompat.Builder` class, which is compatible with earlier Android versions. Consider creating the notification channel for all Android versions.  8. **PendingIntent**: The `getPendingIntent()` method creates a new pending intent every time it is called, which can cause issues if the pending intent is not properly canceled. Consider creating the pending intent only once and reusing it.

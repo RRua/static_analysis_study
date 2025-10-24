@@ -1,0 +1,90 @@
+
+    Given the following performance issue:
+    RigidAlarmManager
+    The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+alarmManager.setRepeating(ELAPSED_REALTIME_WAKEUP, 
+    SystemClock.elapsedRealtime(), 15*60*1000, pendingIntent);
+
+
+
+Expected fix:
+
+
+alarmManager.setInexactRepeating(ELAPSED_REALTIME_WAKEUP, 
+    SystemClock.elapsedRealtime(), AlarmManager.INTERVAL_HOUR, pendingIntent);
+
+
+Example 2:
+alarmManager.setExact(..., timezoneCheckTime, ...);
+
+
+
+
+Expected fix:
+
+
+JobInfo.Builder builder = new JobInfo.Builder(...)
+    .setRequiredNetworkType(NETWORK_TYPE_ANY);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    // -*- Mode: Java; tab-width: 4; indent-tabs-mode: nil; -*-
+// vim: et ts=4 sts=4 sw=4 syntax=java
+package com.aragaer.jtt.core;
+
+import android.app.*;
+import android.content.*;
+import android.util.Log;
+
+public class Clockwork extends IntentService {
+    public static final String ACTION_JTT_TICK = "com.aragaer.jtt.action.TICK";
+    private static final Intent TickAction = new Intent(ACTION_JTT_TICK);
+
+    public Clockwork() {
+        super("CLOCKWORK");
+    }
+
+    public static void schedule(final Context context) {
+        long now = System.currentTimeMillis();
+        ThreeIntervals intervals = Calculator.getSurroundingTransitions(context, now);
+        Interval currentInterval = intervals.getMiddleInterval();
+        long tickLength = Math.round(currentInterval.getLength()/Hour.TICKS_PER_INTERVAL);
+
+        Intent TickActionInternal = new Intent(context, Clockwork.class)
+            .putExtra("intervals", intervals);
+
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        am.setRepeating(AlarmManager.RTC, currentInterval.start, tickLength,
+                        PendingIntent.getService(context, 0, TickActionInternal, PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    public static void unschedule(final Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        am.cancel(PendingIntent.getService(context, 0, new Intent(context, Clockwork.class), 0));
+    }
+
+    @Override
+    protected void onHandleIntent(Intent intent) {
+        ThreeIntervals intervals = (ThreeIntervals) intent.getSerializableExtra("intervals");
+        long now = System.currentTimeMillis();
+        Hour hour = Hour.fromInterval(intervals.getMiddleInterval(), now, null);
+
+        if (intervals.surrounds(now)) {
+            TickAction.putExtra("intervals", intervals)
+                .putExtra("hour", hour.num)
+                .putExtra("jtt", hour.wrapped);
+            sendStickyBroadcast(TickAction);
+        } else
+            try {
+                schedule(this);
+            } catch (IllegalStateException e) {
+                Log.i("JTT CLOCKWORK", "Transition passed while service is not running, ignore");
+            }
+
+        stopSelf();
+    }
+}
+
+Alright, let's tackle this problem. So, the user provided a code snippet and wants to know if a specific performance issue exists in it. The issue is related to the use of AlarmManager in Android, specifically whether setRepeating is used instead of setInexactRepeating, which is less efficient and can drain battery life.  First, I need to understand the problem thoroughly. The AlarmManager is used to schedule operations, and using setRepeating can wake up the device exactly at the specified intervals, which isn't energy efficient. The recommendation is to use setInexactRepeating, which allows the system to batch alarms, thus saving battery life.  Looking at the code provided, the Clockwork class is an IntentService that schedules an alarm. The schedule method is where the AlarmManager is set up. I see that am.setRepeating is being called with parameters: AlarmManager.RTC, currentInterval.start, tickLength, and a PendingIntent.  So, the key here is to check if setRepeating is used. In the code, it is indeed using setRepeating. According to the problem description, this is the code smell that should be fixed by replacing it with setInexactRepeating.  I should also consider if there are any other instances where AlarmManager is used in the code. The unschedule method uses am.cancel, which is fine because it's just canceling the existing alarm. The onHandleIntent method reschedules the alarm by calling schedule again, but that's part of the same flow.  Therefore, the performance issue exists because setRepeating is used instead of the more efficient setInexactRepeating method. The fix would involve changing that method call and possibly adjusting the interval parameter to one of the predefined constants like AlarmManager.INTERVAL_HOUR for better efficiency.  I should make sure that I'm not missing any other instances or any edge cases. But in this case, the code is straightforward, and the issue is clearly present in the schedule method.   Exists

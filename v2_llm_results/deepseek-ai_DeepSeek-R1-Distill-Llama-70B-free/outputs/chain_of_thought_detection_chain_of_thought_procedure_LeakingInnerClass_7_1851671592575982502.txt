@@ -1,0 +1,445 @@
+
+    Given the following performance issue:
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Inner class holding implicit reference to outer Activity
+private class DownloadTask extends AsyncTask<String, Void, String> {
+    @Override
+    protected void onPostExecute(String result) {
+        updateUI(result); // Holds Activity reference
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static inner class with WeakReference to Activity
+private static class DownloadTask extends AsyncTask<String, Void, String> {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    DownloadTask(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    protected void onPostExecute(String result) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) activity.updateUI(result);
+    }
+}
+
+
+Example 2:
+// Inefficient: Inner class Handler holding implicit reference to outer Activity
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static Handler class with WeakReference to Activity
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /*
+This file is part of leafdigital kanjirecog.
+
+kanjirecog is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+kanjirecog is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with kanjirecog.  If not, see <http://www.gnu.org/licenses/>.
+
+Copyright 2011 Samuel Marshall.
+*/
+package com.leafdigital.kanji;
+
+/**
+ * Single kanji stroke as represented in floating-point numbers.
+ * <p>
+ * This class has two main functions: first, to represent strokes loaded from
+ * the KanjiVG file as SVG paths, and second, to represent strokes being drawn
+ * by user input. These need to be stored as float values so that they can be
+ * scaled later when all strokes are available.
+ */
+public class InputStroke
+{
+	private float startX, startY, endX, endY;
+
+	/**
+	 * Class to make it easier to read path data.
+	 */
+	private class PathData
+	{
+		private final static int EOL = -1, NUMBER = -2;
+
+		String remaining;
+		private PathData(String path)
+		{
+			this.remaining = path;
+		}
+
+		/**
+		 * Reads the next non-whitespace character.
+		 * @return Character or EOL if end of string or NUMBER if number/comma not letter
+		 */
+		private int readLetter()
+		{
+			int pos = 0;
+			while(true)
+			{
+				if(pos == remaining.length())
+				{
+					return EOL;
+				}
+				char letter = remaining.charAt(pos);
+				if (!Character.isWhitespace(letter))
+				{
+					if(letter == ',' || letter == '-' || letter == '+' || (letter >= '0' && letter <= '9'))
+					{
+						return NUMBER;
+					}
+					remaining = remaining.substring(pos+1);
+					return letter;
+				}
+				pos++;
+			}
+		}
+
+		/**
+		 * Reads the next number, skipping whitespace and comma and +
+		 * @return Number
+		 * @throws IllegalArgumentException If unexpected EOL or invalid number
+		 */
+		private float readNumber()
+		{
+			int start = 0;
+			while(true)
+			{
+				if(start == remaining.length())
+				{
+					throw new IllegalArgumentException("Unexpected EOL before number");
+				}
+				char c = remaining.charAt(start);
+				if(c != ',' && !Character.isWhitespace(c) && c != '+')
+				{
+					break;
+				}
+				start++;
+			}
+
+			int end = start + 1;
+			while(true)
+			{
+				if(end == remaining.length())
+				{
+					break;
+				}
+				char c = remaining.charAt(end);
+				if(c != '.' && (c < '0' || c > '9'))
+				{
+					break;
+				}
+				end++;
+			}
+
+			String number = remaining.substring(start, end);
+			remaining = remaining.substring(end);
+
+			try
+			{
+				return Float.parseFloat(number);
+			}
+			catch(NumberFormatException e)
+			{
+				throw new IllegalArgumentException("Invalid number: " + number);
+			}
+		}
+
+	}
+
+	/**
+	 * Constructs from an SVG path. The full SVG path sequence is not accepted.
+	 * Instead all paths must begin with a single M or m followed by commands from
+	 * the following list: "CcSsZz"
+	 * @param svgPath SVG path string
+	 * @throws IllegalArgumentException If string can't be parsed
+	 */
+	public InputStroke(String svgPath) throws IllegalArgumentException
+	{
+		PathData data = new PathData(svgPath);
+
+		// Read initial M
+		int initial = data.readLetter();
+		if(initial != 'M' && initial != 'm')
+		{
+			throw new IllegalArgumentException("Path must start with M");
+		}
+
+		// Read start co-ordinates (note: 'm' is not really relative at start
+		// of path, so treated the same as M; see SVG spec)
+		startX = data.readNumber();
+		startY = data.readNumber();
+
+		// Handle all other commands
+		float x = startX, y = startY;
+		int lastCommand = -1;
+		loop: while(true)
+		{
+			int command = data.readLetter();
+			if(command == PathData.NUMBER)
+			{
+				if(lastCommand == -1)
+				{
+					throw new IllegalArgumentException("Expecting command, not number");
+				}
+				command = lastCommand;
+			}
+			else
+			{
+				lastCommand = command;
+			}
+			switch(command)
+			{
+			case PathData.EOL :
+				break loop; // End of line
+			case 'c' :
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				x += data.readNumber();
+				y += data.readNumber();
+				break;
+			case 'C' :
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				x = data.readNumber();
+				y = data.readNumber();
+				break;
+			case 's' :
+				data.readNumber();
+				data.readNumber();
+				x += data.readNumber();
+				y += data.readNumber();
+				break;
+			case 'S' :
+				data.readNumber();
+				data.readNumber();
+				x = data.readNumber();
+				y = data.readNumber();
+				break;
+			case 'z' :
+			case 'Z' :
+				x = startX;
+				y = startY;
+				break;
+			default :
+				throw new IllegalArgumentException("Unexpected path command: "
+					+	(char)command);
+			}
+		}
+
+		endX = x;
+		endY = y;
+	}
+
+	/**
+	 * Constructs from raw data.
+	 * @param startX Start position (x) 0-1
+	 * @param startY Start position (y) 0-1
+	 * @param endX End position (x) 0-1
+	 * @param endY End position (y) 0-1
+	 */
+	public InputStroke(float startX, float startY, float endX, float endY)
+	{
+		this.startX = startX;
+		this.endX = endX;
+		this.startY = startY;
+		this.endY = endY;
+	}
+
+	/**
+	 * @return Start X position
+	 */
+	public float getStartX()
+	{
+		return startX;
+	}
+
+	/**
+	 * @return End X position
+	 */
+	public float getEndX()
+	{
+		return endX;
+	}
+
+	/**
+	 * @return Start Y position
+	 */
+	public float getStartY()
+	{
+		return startY;
+	}
+
+	/**
+	 * @return End Y position
+	 */
+	public float getEndY()
+	{
+		return endY;
+	}
+
+	/**
+	 * Normalises an array of strokes by converting their co-ordinates to range
+	 * from 0 to 1 in each direction. If the stroke bounding rectangle
+	 * has width or height 0, this will be handled so that it is at 0.5 in
+	 * the relevant position.
+	 * <p>
+	 * This works by constructing new stroke objects; strokes are final.
+	 * @param strokes Stroke array to convert
+	 * @return Resulting converted array
+	 */
+	public static Stroke[] normalise(InputStroke[] strokes)
+	{
+		// Find range
+		float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE,
+			maxX = Float.MIN_VALUE, maxY = Float.MIN_VALUE;
+		for(InputStroke stroke : strokes)
+		{
+			if(stroke.startX < minX)
+			{
+				minX = stroke.startX;
+			}
+			if(stroke.startX > maxX)
+			{
+				maxX = stroke.startX;
+			}
+			if(stroke.startY < minY)
+			{
+				minY = stroke.startY;
+			}
+			if(stroke.startY > maxY)
+			{
+				maxY = stroke.startY;
+			}
+
+			if(stroke.endX < minX)
+			{
+				minX = stroke.endX;
+			}
+			if(stroke.endX > maxX)
+			{
+				maxX = stroke.endX;
+			}
+			if(stroke.endY < minY)
+			{
+				minY = stroke.endY;
+			}
+			if(stroke.endY > maxY)
+			{
+				maxY = stroke.endY;
+			}
+		}
+
+		// Adjust max/min to avoid divide by zero
+		if(abs(minX - maxX) < 0.0000000001f)
+		{
+			// Adjust by 1% of height
+			float adjust = abs(minY - maxY) / 100f;
+			if(adjust < 0.0000000001f)
+			{
+				adjust = 0.1f;
+			}
+			minX -= adjust;
+			maxX += adjust;
+		}
+		if(abs(minY - maxY) < 0.0000000001f)
+		{
+			// Adjust by 1% of width
+			float adjust = abs(minX - maxX) / 100f;
+			if(adjust < 0.0000000001f)
+			{
+				adjust = 0.1f;
+			}
+
+			minY -= adjust;
+			maxY += adjust;
+		}
+
+		// Now sort out a maximum scale factor, so that very long/thin kanji
+		// don't get stretched to square
+		float xRange = abs(minX - maxX), yRange = abs(minY - maxY);
+		if(xRange > 5f * yRange)
+		{
+			float adjust = (xRange - yRange) / 2;
+			minY -= adjust;
+			maxY += adjust;
+		}
+		else if(yRange > 5f * xRange)
+		{
+			float adjust = (yRange - xRange) / 2;
+			minX -= adjust;
+			maxX += adjust;
+		}
+
+		// Convert all points according to range
+		Stroke[] output = new Stroke[strokes.length];
+		for(int i=0; i<strokes.length; i++)
+		{
+			output[i] = new Stroke(
+				(strokes[i].startX - minX) / (maxX - minX),
+				(strokes[i].startY - minY) / (maxY - minY),
+				(strokes[i].endX - minX) / (maxX - minX),
+				(strokes[i].endY - minY) / (maxY - minY));
+		}
+
+		return output;
+	}
+
+	private static float abs(float value)
+	{
+		return value < 0 ? -value : value;
+	}
+
+	@Override
+	public String toString()
+	{
+		return "[" + startX + "," + startY + ":" + endX + "," + endY + "]";
+	}
+}
+
+Alright, let's tackle this problem. So, the user provided a Java class called InputStroke and asked whether it has a specific performance issue related to non-static inner classes causing memory leaks, especially in Android. From the examples given, the issue arises when non-static inner classes hold implicit references to their outer classes, which can lead to memory leaks if not handled properly.  First, I need to understand the structure of the InputStroke class. Looking at the code, I see that it's a public class with several methods and a private inner class called PathData. The PathData class is defined inside InputStroke and is used to parse SVG path data.  Now, the key point is whether PathData is a non-static inner class. In Java, non-static inner classes (also known as inner classes) hold an implicit reference to an instance of their enclosing class. This means that each instance of PathData would have a reference to an instance of InputStroke. If InputStroke is part of an Activity in Android, this could potentially cause a memory leak because the inner class might prevent the Activity from being garbage collected.  Looking at the code, PathData is declared as a private class inside InputStroke without the static keyword. So, it's a non-static inner class. This means every instance of PathData will hold a reference to the enclosing InputStroke instance. If InputStroke is used within an Activity context, this could lead to the Activity being retained longer than necessary, causing a memory leak.  However, I should consider how PathData is used. It's used within the constructor of InputStroke to parse the SVG path. The PathData instances are created and used within the scope of the InputStroke constructor. Once the constructor finishes, these instances might not be retained beyond that point, depending on how InputStroke is used elsewhere.  But in Android, if InputStroke is part of an Activity or is referenced by an Activity, and especially if it's used in a way that causes it to be retained (like in an AsyncTask or Handler), then the non-static PathData could contribute to a memory leak. However, in this specific code, InputStroke doesn't seem to be an Activity itself, and PathData is only used within the constructor, not in any asynchronous tasks or handlers that might outlive the Activity.  So, while the PathData class is a non-static inner class and could theoretically cause memory leaks if misused, in the context provided, it's used in a way that might not directly cause such issues. The examples provided by the user were about AsyncTasks and Handlers, which are more prone to such leaks because they can outlive the Activity. In this case, PathData is used within the constructor and doesn't seem to be part of any long-running operations.  Therefore, the performance issue as described (non-static inner classes causing memory leaks) does not exist in this specific code because PathData is not used in a context that would lead to retaining references beyond the necessary scope.   Does not exist.

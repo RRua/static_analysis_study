@@ -1,0 +1,160 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.commit451.gitlab.fragments;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.Fragment;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.commit451.gitlab.FileActivity;
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.FilesAdapter;
+import com.commit451.gitlab.model.TreeItem;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class FilesFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+	
+	private ArrayList<String> path;
+	
+	@Bind(R.id.fragmentList) ListView listView;
+	@Bind(R.id.error_text) TextView errorText;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public FilesFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_files, container, false);
+		ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		path = new ArrayList<String>();
+		
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+        ButterKnife.unbind(this);
+	}
+	
+	public void loadData() {
+		path = new ArrayList<String>();
+		loadFiles();
+	}
+	
+	@Override
+	public void onRefresh() {
+		loadFiles();
+	}
+	
+	private void loadFiles() {
+		String branch = "master";
+		if(Repository.selectedBranch != null)
+			branch = Repository.selectedBranch.getName();
+		
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		String currentPath = "";
+        for(String p : path) {
+            currentPath += p;
+        }
+		
+		Repository.getService().getTree(Repository.selectedProject.getId(), branch, currentPath, filesCallback);
+	}
+	
+	private Callback<List<TreeItem>> filesCallback = new Callback<List<TreeItem>>() {
+		
+		@Override
+		public void success(List<TreeItem> files, Response resp) {
+            if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			FilesAdapter filesAdapter = new FilesAdapter(getActivity(), files);
+			listView.setAdapter(filesAdapter);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			if(e.getResponse().getStatus() == 404) {
+				errorText.setVisibility(View.VISIBLE);
+				listView.setVisibility(View.GONE);
+			}
+			else {
+				if(path.size() > 0)
+					path.remove(path.size() - 1);
+				
+				listView.setAdapter(null);
+				
+				if(e.getResponse().getStatus() != 500) {
+                    RetrofitHelper.printDebugInfo(getActivity(), e);
+					Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_files), Snackbar.LENGTH_SHORT)
+							.show();
+                }
+			}
+		}
+	};
+	
+	public boolean onBackPressed() {
+		if(path.size() > 0) {
+			path.remove(path.size() - 1);
+			loadFiles();
+			return true;
+		}
+		
+		return false;
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedFile = ((FilesAdapter) listView.getAdapter()).getItem(position);
+		
+		if(Repository.selectedFile.getType().equals("tree")) {
+			path.add(Repository.selectedFile.getName() + "/");
+			loadFiles();
+		}
+		else if(Repository.selectedFile.getType().equals("blob")) {
+			String pathExtra = "";
+			for(String p : path) {
+                pathExtra += p;
+            }
+			
+			Intent i = new Intent(getActivity(), FileActivity.class);
+			i.putExtra("path", pathExtra);
+			startActivity(i);
+		}
+	}
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `filesCallback` is an anonymous inner class that holds a reference to the `FilesFragment` instance. If the fragment is destroyed before the callback is executed, it can cause a memory leak. To fix this, consider using a weak reference to the fragment or canceling the callback when the fragment is destroyed.  2. **Potential NullPointerException**: In the `onDestroyView` method, `ButterKnife.unbind(this)` is called. However, if `ButterKnife.bind(this, view)` fails for some reason, `this` will not be bound and `ButterKnife.unbind(this)` will throw a `NullPointerException`. To fix this, consider checking if `this` is bound before unbinding.  3. **Inefficient String Concatenation**: In the `loadFiles` method, the `currentPath` string is built by concatenating strings in a loop. This can be inefficient for large paths. To fix this, consider using a `StringBuilder` or `StringBuffer` to build the string.  4. **Lack of Error Handling**: In the `onRefresh` method, the `loadFiles` method is called without checking if the previous load operation has completed. This can cause multiple load operations to be executed concurrently, leading to unexpected behavior. To fix this, consider adding a flag to indicate whether a load operation is in progress and checking this flag before starting a new load operation.  5. **Missing Null Checks**: In the `loadFiles` method, the `Repository.selectedProject` and `Repository.selectedBranch` objects are accessed without checking if they are null. To fix this, consider adding null checks to handle these cases.  6. **Potential IndexOutOfBoundsException**: In the `onBackPressed` method, the last element is removed from the `path` list without checking if the list is empty. To fix this, consider checking if the list is empty before removing the last element.  7. **Lack of Thread Safety**: The `path` list is accessed and modified from multiple methods without synchronization. To fix this, consider using a thread-safe list implementation or synchronizing access to the list.  8. **Unused Imports**: The code has unused imports, such as `android.support.design.widget.Snackbar`. To fix this, consider removing unused imports to improve code readability and maintainability.

@@ -1,0 +1,1983 @@
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    /*
+ * Headwind MDM: Open Source Android MDM Software
+ * https://h-mdm.com
+ *
+ * Copyright (C) 2019 Headwind Solutions LLC (http://h-sms.com)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.hmdm.launcher.util;
+
+import android.annotation.TargetApi;
+import android.app.PendingIntent;
+import android.app.admin.DevicePolicyManager;
+import android.app.admin.SystemUpdatePolicy;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentSender;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.PermissionInfo;
+import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.UserManager;
+import android.provider.Settings;
+import android.util.Log;
+import android.view.WindowManager;
+
+import androidx.core.content.FileProvider;
+
+import com.hmdm.launcher.Const;
+import com.hmdm.launcher.json.ServerConfig;
+
+import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+
+import static android.app.admin.DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED;
+
+public class Utils {
+    public static boolean isDeviceOwner(Context context) {
+        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+        return dpm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && dpm.isDeviceOwnerApp(context.getPackageName());
+    }
+
+    public interface DownloadApplicationProgress {
+        void onDownloadProgress(final int progress, final long total, final long current);
+    }
+
+    public static File downloadApplication(Context context, String strUrl, DownloadApplicationProgress progressHandler ) throws Exception {
+        File tempFile = new File(context.getExternalFilesDir(null), getFileName(strUrl));
+        if (tempFile.exists()) {
+            tempFile.delete();
+        }
+
+        try {
+            tempFile.createNewFile();
+        } catch (Exception e) {
+            e.printStackTrace();
+
+            tempFile = File.createTempFile(getFileName(strUrl), "temp");
+        }
+
+        URL url = new URL(strUrl);
+
+        HttpURLConnection connection = (HttpURLConnection)url.openConnection();
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        connection.setConnectTimeout((int)Const.CONNECTION_TIMEOUT);
+        connection.setReadTimeout((int)Const.CONNECTION_TIMEOUT);
+        connection.connect();
+
+        if (connection.getResponseCode() != 200) {
+            return null;
+        }
+
+        int lengthOfFile = connection.getContentLength();
+
+        progressHandler.onDownloadProgress(0, lengthOfFile, 0);
+
+        InputStream is = url.openStream();
+        DataInputStream dis = new DataInputStream(is);
+
+        byte[] buffer = new byte[1024];
+        int length;
+        long total = 0;
+
+        FileOutputStream fos = new FileOutputStream(tempFile);
+        while ((length = dis.read(buffer)) > 0) {
+            total += length;
+            progressHandler.onDownloadProgress(
+                    (int)((total * 100.0f) / lengthOfFile),
+                    lengthOfFile,
+                    total);
+            fos.write(buffer, 0, length);
+        }
+        fos.flush();
+        fos.close();
+
+        dis.close();
+
+        return tempFile;
+    }
+
+    private static String getFileName(String strUrl) {
+        return strUrl.substring(strUrl.lastIndexOf("/"));
+    }
+
+    public interface InstallErrorHandler {
+        public void onInstallError();
+    }
+
+    public static void silentInstallApplication(Context context, File file, String packageName, InstallErrorHandler errorHandler) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return;
+        }
+
+        if (file.getName().endsWith(".xapk")) {
+            XapkUtils.install(context, XapkUtils.extract(context, file), packageName, errorHandler);
+            return;
+        }
+
+        try {
+            Log.i(Const.LOG_TAG, "Installing " + packageName);
+            FileInputStream in = new FileInputStream(file);
+            PackageInstaller packageInstaller = context.getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(packageName);
+            // set params
+            int sessionId = packageInstaller.createSession(params);
+            PackageInstaller.Session session = packageInstaller.openSession(sessionId);
+            OutputStream out = session.openWrite("COSU", 0, -1);
+            byte[] buffer = new byte[65536];
+            int c;
+            while ((c = in.read(buffer)) != -1) {
+                out.write(buffer, 0, c);
+            }
+            session.fsync(out);
+            in.close();
+            out.close();
+
+            session.commit(createIntentSender(context, sessionId, packageName));
+            Log.i(Const.LOG_TAG, "Installation session committed");
+
+        } catch (Exception e) {
+            errorHandler.onInstallError();
+        }
+    }
+
+    public static IntentSender createIntentSender(Context context, int sessionId, String packageName) {
+        Intent intent = new Intent(Const.ACTION_INSTALL_COMPLETE);
+        if (packageName != null) {
+            intent.putExtra(Const.PACKAGE_NAME, packageName);
+        }
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                context,
+                sessionId,
+                intent,
+                0);
+        return pendingIntent.getIntentSender();
+    }
+
+    @TargetApi(Build.VERSION_CODES.LOLLIPOP)
+    public static void silentUninstallApplication(Context context, String packageName) {
+        PackageInstaller packageInstaller = context.getPackageManager().getPackageInstaller();
+        try {
+            packageInstaller.uninstall(packageName, createIntentSender(context, 0, null));
+        } catch (Exception e) {
+            // If we're trying to remove an unexistent app, it causes an exception so just ignore it
+        }
+    }
+
+    public static void requestInstallApplication(Context context, File file, InstallErrorHandler errorHandler) {
+        if (file.getName().endsWith(".xapk")) {
+            XapkUtils.install(context, XapkUtils.extract(context, file), null, errorHandler);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            Uri uri = FileProvider.getUriForFile( context,
+                    context.getApplicationContext().getPackageName() + ".provider",
+                    file );
+            intent.setDataAndType( uri, "application/vnd.android.package-archive" );
+            intent.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(intent);
+        } else {
+            Uri apkUri = Uri.fromFile( file );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        }
+    }
+
+    public static void requestUninstallApplication(Context context, String packageName) {
+        Uri packageUri = Uri.parse("package:" + packageName);
+        context.startActivity(new Intent(Intent.ACTION_UNINSTALL_PACKAGE, packageUri));
+    }
+
+    // Automatically get dangerous permissions
+    @TargetApi(Build.VERSION_CODES.M)
+    public static boolean autoGrantRequestedPermissions(Context context, String packageName) {
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        List<String> permissions = getRuntimePermissions(context.getPackageManager(), packageName);
+        for (String permission : permissions) {
+            boolean success = devicePolicyManager.setPermissionGrantState(adminComponentName,
+                    packageName, permission, PERMISSION_GRANT_STATE_GRANTED);
+            if (!success) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<String> getRuntimePermissions(PackageManager packageManager, String packageName) {
+        List<String> permissions = new ArrayList<>();
+        PackageInfo packageInfo;
+        try {
+            packageInfo =
+                    packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS);
+        } catch (PackageManager.NameNotFoundException e) {
+            return permissions;
+        }
+
+        if (packageInfo != null && packageInfo.requestedPermissions != null) {
+            for (String requestedPerm : packageInfo.requestedPermissions) {
+                if (isRuntimePermission(packageManager, requestedPerm)) {
+                    permissions.add(requestedPerm);
+                }
+            }
+        }
+        return permissions;
+    }
+
+    private static boolean isRuntimePermission(PackageManager packageManager, String permission) {
+        try {
+            PermissionInfo pInfo = packageManager.getPermissionInfo(permission, 0);
+            if (pInfo != null) {
+                if ((pInfo.protectionLevel & PermissionInfo.PROTECTION_MASK_BASE)
+                        == PermissionInfo.PROTECTION_DANGEROUS) {
+                    return true;
+                }
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+        }
+        return false;
+    }
+
+    public static int OverlayWindowType() {
+        // https://stackoverflow.com/questions/45867533/system-alert-window-permission-on-api-26-not-working-as-expected-permission-den
+        if (  Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ) {
+            return WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        } else {
+            return WindowManager.LayoutParams.TYPE_SYSTEM_ERROR;
+        }
+    }
+
+    public static boolean isLightColor(int color) {
+        final int THRESHOLD = 0xA0;
+        int red = Color.red(color);
+        int green = Color.green(color);
+        int blue = Color.blue(color);
+        return red >= THRESHOLD && green >= THRESHOLD && blue >= THRESHOLD;
+    }
+
+    @TargetApi(Build.VERSION_CODES.M)
+    public static void setSystemUpdatePolicy(Context context, int systemUpdateType, String scheduledFrom, String scheduledTo) {
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager)context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName deviceAdmin = LegacyUtils.getAdminComponentName(context);
+
+        SystemUpdatePolicy currentPolicy = devicePolicyManager.getSystemUpdatePolicy();
+        if (currentPolicy != null) {
+            // Check if policy type shouldn't be changed
+            if (systemUpdateType == ServerConfig.SYSTEM_UPDATE_INSTANT && currentPolicy.getPolicyType() == SystemUpdatePolicy.TYPE_INSTALL_AUTOMATIC ||
+                systemUpdateType == ServerConfig.SYSTEM_UPDATE_MANUAL && currentPolicy.getPolicyType() == SystemUpdatePolicy.TYPE_POSTPONE) {
+                return;
+            }
+        }
+        SystemUpdatePolicy newPolicy = null;
+        switch (systemUpdateType) {
+            case ServerConfig.SYSTEM_UPDATE_INSTANT:
+                newPolicy = SystemUpdatePolicy.createAutomaticInstallPolicy();
+                break;
+            case ServerConfig.SYSTEM_UPDATE_SCHEDULE:
+                // Here we use update window times
+                if (scheduledFrom != null && scheduledTo != null) {
+                    int windowStart = getMinutesFromString(scheduledFrom);
+                    int windowEnd = getMinutesFromString(scheduledTo);
+                    if (windowStart == -1) {
+                        Log.e(Const.LOG_TAG, "Ignoring scheduled system update policy: wrong start time: " + scheduledFrom);
+                        return;
+                    }
+                    if (windowEnd == -1) {
+                        Log.e(Const.LOG_TAG, "Ignoring scheduled system update policy: wrong end time: " + scheduledFrom);
+                        return;
+                    }
+                    newPolicy = SystemUpdatePolicy.createWindowedInstallPolicy(windowStart, windowEnd);
+                } else {
+                    Log.e(Const.LOG_TAG, "Ignoring scheduled system update policy: update window is not set on server");
+                    return;
+                }
+                break;
+            case ServerConfig.SYSTEM_UPDATE_MANUAL:
+                newPolicy = SystemUpdatePolicy.createPostponeInstallPolicy();
+                break;
+        }
+        try {
+            devicePolicyManager.setSystemUpdatePolicy(deviceAdmin, newPolicy);
+        } catch (Exception e) {
+            Log.e(Const.LOG_TAG, "Failed to set system update policy: " + e.getMessage());
+        }
+    }
+
+    private static int getMinutesFromString(String s) {
+        try {
+            // s has a fixed format: hh:mm with heading zeroes
+            String hours = s.substring(0, 2);
+            String minutes = s.substring(3, 5);
+            int h = Integer.parseInt(hours);
+            int m = Integer.parseInt(minutes);
+            return h * 60 + m;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    public static boolean canInstallPackages(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            // Global setting works for Android 7 and below
+            try {
+                return Settings.Secure.getInt(context.getContentResolver(), Settings.Secure.INSTALL_NON_MARKET_APPS) == 1;
+            } catch (Settings.SettingNotFoundException e) {
+                return true;
+            }
+        } else {
+            return context.getPackageManager().canRequestPackageInstalls();
+        }
+    }
+
+    public static boolean canDrawOverlays(Context context) {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                Settings.canDrawOverlays(context);
+    }
+
+    public static boolean checkAdminMode(Context context) {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+            return dpm.isAdminActive(adminComponentName);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    public static void factoryReset(Context context) {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            dpm.wipeData(0);
+        } catch (Exception e) {
+        }
+    }
+
+    public static boolean isMobileDataEnabled(Context context) {
+        ConnectivityManager cm = (ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        // A hack: use private API
+        // https://stackoverflow.com/questions/12686899/test-if-background-data-and-packet-data-is-enabled-or-not?rq=1
+        try {
+            Class clazz = Class.forName(cm.getClass().getName());
+            Method method = clazz.getDeclaredMethod("getMobileDataEnabled");
+            method.setAccessible(true); // Make the method callable
+            // get the setting for "mobile data"
+            return (Boolean) method.invoke(cm);
+        } catch (Exception e) {
+            // Let it will be true by default
+            return true;
+        }
+
+    }
+
+    public static boolean isPackageInstalled(Context context, String targetPackage){
+        PackageManager pm = context.getPackageManager();
+        try {
+            PackageInfo info = pm.getPackageInfo(targetPackage,PackageManager.GET_META_DATA);
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean isMiui(Context context) {
+        return isPackageInstalled(context, "com.miui.home") ||
+                isPackageInstalled(context, "com.miui.securitycenter");
+    }
+
+    public static boolean lockSafeBoot(Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_SAFE_BOOT);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean lockUsbStorage(boolean lock, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                // Deprecated way to lock USB
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                    Settings.Secure.putInt(context.getContentResolver(), Settings.Secure.USB_MASS_STORAGE_ENABLED, 0);
+                } else {
+                    Settings.Global.putInt(context.getContentResolver(), Settings.Global.USB_MASS_STORAGE_ENABLED, 0);
+                }
+            } catch (Exception e) {
+                return false;
+            }
+            return true;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (lock) {
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_USB_FILE_TRANSFER);
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA);
+            } else {
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_USB_FILE_TRANSFER);
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean setBrightnessPolicy(Boolean auto, Integer brightness, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (auto == null) {
+                // This means we should unlock brightness
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_BRIGHTNESS);
+            } else {
+                // Managed brightness
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_BRIGHTNESS);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    // This option is available in Android 9 and above
+                    if (auto) {
+                        devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_BRIGHTNESS_MODE, "1");
+                    } else {
+                        devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_BRIGHTNESS_MODE, "0");
+                        if (brightness != null) {
+                            devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_BRIGHTNESS, "" + brightness);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean setScreenTimeoutPolicy(Boolean lock, Integer timeout, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (lock == null || !lock) {
+                // This means we should unlock screen timeout
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_SCREEN_TIMEOUT);
+            } else {
+                // Managed screen timeout
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_SCREEN_TIMEOUT);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && timeout != null) {
+                    // This option is available in Android 9 and above
+                    devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_OFF_TIMEOUT, "" + (timeout * 1000));
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean lockVolume(Boolean lock, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (lock == null || !lock) {
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_ADJUST_VOLUME);
+            } else {
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_ADJUST_VOLUME);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+}
+
+    
+    Sample 2:
+    
+    /*
+ * Headwind MDM: Open Source Android MDM Software
+ * https://h-mdm.com
+ *
+ * Copyright (C) 2019 Headwind Solutions LLC (http://h-sms.com)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.hmdm.launcher.util;
+
+import android.annotation.TargetApi;
+import android.app.PendingIntent;
+import android.app.admin.DevicePolicyManager;
+import android.app.admin.SystemUpdatePolicy;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentSender;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.PermissionInfo;
+import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.UserManager;
+import android.provider.Settings;
+import android.util.Log;
+import android.view.WindowManager;
+
+import androidx.core.content.FileProvider;
+
+import com.hmdm.launcher.Const;
+import com.hmdm.launcher.json.ServerConfig;
+
+import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+
+import static android.app.admin.DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED;
+
+public class Utils {
+    public static boolean isDeviceOwner(Context context) {
+        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+        return dpm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && dpm.isDeviceOwnerApp(context.getPackageName());
+    }
+
+    public interface DownloadApplicationProgress {
+        void onDownloadProgress(final int progress, final long total, final long current);
+    }
+
+    public static File downloadApplication(Context context, String strUrl, DownloadApplicationProgress progressHandler ) throws Exception {
+        File tempFile = new File(context.getExternalFilesDir(null), getFileName(strUrl));
+        if (tempFile.exists()) {
+            tempFile.delete();
+        }
+
+        try {
+            tempFile.createNewFile();
+        } catch (Exception e) {
+            e.printStackTrace();
+
+            tempFile = File.createTempFile(getFileName(strUrl), "temp");
+        }
+
+        URL url = new URL(strUrl);
+
+        HttpURLConnection connection = (HttpURLConnection)url.openConnection();
+        connection.setRequestMethod("GET");
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        connection.setConnectTimeout((int)Const.CONNECTION_TIMEOUT);
+        connection.setReadTimeout((int)Const.CONNECTION_TIMEOUT);
+        connection.connect();
+
+        if (connection.getResponseCode() != 200) {
+            return null;
+        }
+
+        int lengthOfFile = connection.getContentLength();
+
+        progressHandler.onDownloadProgress(0, lengthOfFile, 0);
+
+        InputStream is = url.openStream();
+        DataInputStream dis = new DataInputStream(is);
+
+        byte[] buffer = new byte[1024];
+        int length;
+        long total = 0;
+
+        FileOutputStream fos = new FileOutputStream(tempFile);
+        while ((length = dis.read(buffer)) > 0) {
+            total += length;
+            progressHandler.onDownloadProgress(
+                    (int)((total * 100.0f) / lengthOfFile),
+                    lengthOfFile,
+                    total);
+            fos.write(buffer, 0, length);
+        }
+        fos.flush();
+        fos.close();
+
+        dis.close();
+
+        return tempFile;
+    }
+
+    private static String getFileName(String strUrl) {
+        return strUrl.substring(strUrl.lastIndexOf("/"));
+    }
+
+    public interface InstallErrorHandler {
+        public void onInstallError();
+    }
+
+    public static void silentInstallApplication(Context context, File file, String packageName, InstallErrorHandler errorHandler) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return;
+        }
+
+        if (file.getName().endsWith(".xapk")) {
+            XapkUtils.install(context, XapkUtils.extract(context, file), packageName, errorHandler);
+            return;
+        }
+
+        try {
+            Log.i(Const.LOG_TAG, "Installing " + packageName);
+            FileInputStream in = new FileInputStream(file);
+            PackageInstaller packageInstaller = context.getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(packageName);
+            // set params
+            int sessionId = packageInstaller.createSession(params);
+            PackageInstaller.Session session = packageInstaller.openSession(sessionId);
+            OutputStream out = session.openWrite("COSU", 0, -1);
+            byte[] buffer = new byte[65536];
+            int c;
+            while ((c = in.read(buffer)) != -1) {
+                out.write(buffer, 0, c);
+            }
+            session.fsync(out);
+            in.close();
+            out.close();
+
+            session.commit(createIntentSender(context, sessionId, packageName));
+            Log.i(Const.LOG_TAG, "Installation session committed");
+
+        } catch (Exception e) {
+            errorHandler.onInstallError();
+        }
+    }
+
+    public static IntentSender createIntentSender(Context context, int sessionId, String packageName) {
+        Intent intent = new Intent(Const.ACTION_INSTALL_COMPLETE);
+        if (packageName != null) {
+            intent.putExtra(Const.PACKAGE_NAME, packageName);
+        }
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                context,
+                sessionId,
+                intent,
+                0);
+        return pendingIntent.getIntentSender();
+    }
+
+    @TargetApi(Build.VERSION_CODES.LOLLIPOP)
+    public static void silentUninstallApplication(Context context, String packageName) {
+        PackageInstaller packageInstaller = context.getPackageManager().getPackageInstaller();
+        try {
+            packageInstaller.uninstall(packageName, createIntentSender(context, 0, null));
+        } catch (Exception e) {
+            // If we're trying to remove an unexistent app, it causes an exception so just ignore it
+        }
+    }
+
+    public static void requestInstallApplication(Context context, File file, InstallErrorHandler errorHandler) {
+        if (file.getName().endsWith(".xapk")) {
+            XapkUtils.install(context, XapkUtils.extract(context, file), null, errorHandler);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            Uri uri = FileProvider.getUriForFile( context,
+                    context.getApplicationContext().getPackageName() + ".provider",
+                    file );
+            intent.setDataAndType( uri, "application/vnd.android.package-archive" );
+            intent.setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(intent);
+        } else {
+            Uri apkUri = Uri.fromFile( file );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        }
+    }
+
+    public static void requestUninstallApplication(Context context, String packageName) {
+        Uri packageUri = Uri.parse("package:" + packageName);
+        context.startActivity(new Intent(Intent.ACTION_UNINSTALL_PACKAGE, packageUri));
+    }
+
+    // Automatically get dangerous permissions
+    @TargetApi(Build.VERSION_CODES.M)
+    public static boolean autoGrantRequestedPermissions(Context context, String packageName) {
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        List<String> permissions = getRuntimePermissions(context.getPackageManager(), packageName);
+        for (String permission : permissions) {
+            boolean success = devicePolicyManager.setPermissionGrantState(adminComponentName,
+                    packageName, permission, PERMISSION_GRANT_STATE_GRANTED);
+            if (!success) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static List<String> getRuntimePermissions(PackageManager packageManager, String packageName) {
+        List<String> permissions = new ArrayList<>();
+        PackageInfo packageInfo;
+        try {
+            packageInfo =
+                    packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS);
+        } catch (PackageManager.NameNotFoundException e) {
+            return permissions;
+        }
+
+        if (packageInfo != null && packageInfo.requestedPermissions != null) {
+            for (String requestedPerm : packageInfo.requestedPermissions) {
+                if (isRuntimePermission(packageManager, requestedPerm)) {
+                    permissions.add(requestedPerm);
+                }
+            }
+        }
+        return permissions;
+    }
+
+    private static boolean isRuntimePermission(PackageManager packageManager, String permission) {
+        try {
+            PermissionInfo pInfo = packageManager.getPermissionInfo(permission, 0);
+            if (pInfo != null) {
+                if ((pInfo.protectionLevel & PermissionInfo.PROTECTION_MASK_BASE)
+                        == PermissionInfo.PROTECTION_DANGEROUS) {
+                    return true;
+                }
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+        }
+        return false;
+    }
+
+    public static int OverlayWindowType() {
+        // https://stackoverflow.com/questions/45867533/system-alert-window-permission-on-api-26-not-working-as-expected-permission-den
+        if (  Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ) {
+            return WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        } else {
+            return WindowManager.LayoutParams.TYPE_SYSTEM_ERROR;
+        }
+    }
+
+    public static boolean isLightColor(int color) {
+        final int THRESHOLD = 0xA0;
+        int red = Color.red(color);
+        int green = Color.green(color);
+        int blue = Color.blue(color);
+        return red >= THRESHOLD && green >= THRESHOLD && blue >= THRESHOLD;
+    }
+
+    @TargetApi(Build.VERSION_CODES.M)
+    public static void setSystemUpdatePolicy(Context context, int systemUpdateType, String scheduledFrom, String scheduledTo) {
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager)context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName deviceAdmin = LegacyUtils.getAdminComponentName(context);
+
+        SystemUpdatePolicy currentPolicy = devicePolicyManager.getSystemUpdatePolicy();
+        if (currentPolicy != null) {
+            // Check if policy type shouldn't be changed
+            if (systemUpdateType == ServerConfig.SYSTEM_UPDATE_INSTANT && currentPolicy.getPolicyType() == SystemUpdatePolicy.TYPE_INSTALL_AUTOMATIC ||
+                systemUpdateType == ServerConfig.SYSTEM_UPDATE_MANUAL && currentPolicy.getPolicyType() == SystemUpdatePolicy.TYPE_POSTPONE) {
+                return;
+            }
+        }
+        SystemUpdatePolicy newPolicy = null;
+        switch (systemUpdateType) {
+            case ServerConfig.SYSTEM_UPDATE_INSTANT:
+                newPolicy = SystemUpdatePolicy.createAutomaticInstallPolicy();
+                break;
+            case ServerConfig.SYSTEM_UPDATE_SCHEDULE:
+                // Here we use update window times
+                if (scheduledFrom != null && scheduledTo != null) {
+                    int windowStart = getMinutesFromString(scheduledFrom);
+                    int windowEnd = getMinutesFromString(scheduledTo);
+                    if (windowStart == -1) {
+                        Log.e(Const.LOG_TAG, "Ignoring scheduled system update policy: wrong start time: " + scheduledFrom);
+                        return;
+                    }
+                    if (windowEnd == -1) {
+                        Log.e(Const.LOG_TAG, "Ignoring scheduled system update policy: wrong end time: " + scheduledFrom);
+                        return;
+                    }
+                    newPolicy = SystemUpdatePolicy.createWindowedInstallPolicy(windowStart, windowEnd);
+                } else {
+                    Log.e(Const.LOG_TAG, "Ignoring scheduled system update policy: update window is not set on server");
+                    return;
+                }
+                break;
+            case ServerConfig.SYSTEM_UPDATE_MANUAL:
+                newPolicy = SystemUpdatePolicy.createPostponeInstallPolicy();
+                break;
+        }
+        try {
+            devicePolicyManager.setSystemUpdatePolicy(deviceAdmin, newPolicy);
+        } catch (Exception e) {
+            Log.e(Const.LOG_TAG, "Failed to set system update policy: " + e.getMessage());
+        }
+    }
+
+    private static int getMinutesFromString(String s) {
+        try {
+            // s has a fixed format: hh:mm with heading zeroes
+            String hours = s.substring(0, 2);
+            String minutes = s.substring(3, 5);
+            int h = Integer.parseInt(hours);
+            int m = Integer.parseInt(minutes);
+            return h * 60 + m;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    public static boolean canInstallPackages(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            // Global setting works for Android 7 and below
+            try {
+                return Settings.Secure.getInt(context.getContentResolver(), Settings.Secure.INSTALL_NON_MARKET_APPS) == 1;
+            } catch (Settings.SettingNotFoundException e) {
+                return true;
+            }
+        } else {
+            return context.getPackageManager().canRequestPackageInstalls();
+        }
+    }
+
+    public static boolean canDrawOverlays(Context context) {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                Settings.canDrawOverlays(context);
+    }
+
+    public static boolean checkAdminMode(Context context) {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+            return dpm.isAdminActive(adminComponentName);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    public static void factoryReset(Context context) {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            dpm.wipeData(0);
+        } catch (Exception e) {
+        }
+    }
+
+    public static boolean isMobileDataEnabled(Context context) {
+        ConnectivityManager cm = (ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        // A hack: use private API
+        // https://stackoverflow.com/questions/12686899/test-if-background-data-and-packet-data-is-enabled-or-not?rq=1
+        try {
+            Class clazz = Class.forName(cm.getClass().getName());
+            Method method = clazz.getDeclaredMethod("getMobileDataEnabled");
+            method.setAccessible(true); // Make the method callable
+            // get the setting for "mobile data"
+            return (Boolean) method.invoke(cm);
+        } catch (Exception e) {
+            // Let it will be true by default
+            return true;
+        }
+
+    }
+
+    public static boolean isPackageInstalled(Context context, String targetPackage){
+        PackageManager pm = context.getPackageManager();
+        try {
+            PackageInfo info = pm.getPackageInfo(targetPackage,PackageManager.GET_META_DATA);
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean isMiui(Context context) {
+        return isPackageInstalled(context, "com.miui.home") ||
+                isPackageInstalled(context, "com.miui.securitycenter");
+    }
+
+    public static boolean lockSafeBoot(Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_SAFE_BOOT);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean lockUsbStorage(boolean lock, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                // Deprecated way to lock USB
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                    Settings.Secure.putInt(context.getContentResolver(), Settings.Secure.USB_MASS_STORAGE_ENABLED, 0);
+                } else {
+                    Settings.Global.putInt(context.getContentResolver(), Settings.Global.USB_MASS_STORAGE_ENABLED, 0);
+                }
+            } catch (Exception e) {
+                return false;
+            }
+            return true;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (lock) {
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_USB_FILE_TRANSFER);
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA);
+            } else {
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_USB_FILE_TRANSFER);
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean setBrightnessPolicy(Boolean auto, Integer brightness, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (auto == null) {
+                // This means we should unlock brightness
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_BRIGHTNESS);
+            } else {
+                // Managed brightness
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_BRIGHTNESS);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    // This option is available in Android 9 and above
+                    if (auto) {
+                        devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_BRIGHTNESS_MODE, "1");
+                    } else {
+                        devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_BRIGHTNESS_MODE, "0");
+                        if (brightness != null) {
+                            devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_BRIGHTNESS, "" + brightness);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean setScreenTimeoutPolicy(Boolean lock, Integer timeout, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (lock == null || !lock) {
+                // This means we should unlock screen timeout
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_SCREEN_TIMEOUT);
+            } else {
+                // Managed screen timeout
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_CONFIG_SCREEN_TIMEOUT);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && timeout != null) {
+                    // This option is available in Android 9 and above
+                    devicePolicyManager.setSystemSetting(adminComponentName, Settings.System.SCREEN_OFF_TIMEOUT, "" + (timeout * 1000));
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean lockVolume(Boolean lock, Context context) {
+        if (!isDeviceOwner(context) || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return false;
+        }
+
+        DevicePolicyManager devicePolicyManager = (DevicePolicyManager) context.getSystemService(
+                Context.DEVICE_POLICY_SERVICE);
+        ComponentName adminComponentName = LegacyUtils.getAdminComponentName(context);
+
+        try {
+            if (lock == null || !lock) {
+                devicePolicyManager.clearUserRestriction(adminComponentName, UserManager.DISALLOW_ADJUST_VOLUME);
+            } else {
+                devicePolicyManager.addUserRestriction(adminComponentName, UserManager.DISALLOW_ADJUST_VOLUME);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
+        return true;
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.ui.dialogs;
+
+import static android.util.Base64.URL_SAFE;
+import static com.amaze.filemanager.filesystem.ftp.NetCopyConnectionInfo.AT;
+import static com.amaze.filemanager.filesystem.ftp.NetCopyConnectionInfo.COLON;
+import static com.amaze.filemanager.filesystem.ftp.NetCopyConnectionInfo.SLASH;
+import static com.amaze.filemanager.filesystem.smb.CifsContexts.SMB_URI_PREFIX;
+import static com.amaze.filemanager.utils.smb.SmbUtil.PARAM_DISABLE_IPC_SIGNING_CHECK;
+import static java.net.URLDecoder.decode;
+import static java.net.URLEncoder.encode;
+
+import java.io.IOException;
+import java.io.UnsupportedEncodingException;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.security.GeneralSecurityException;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.afollestad.materialdialogs.MaterialDialog;
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.databinding.SmbDialogBinding;
+import com.amaze.filemanager.filesystem.smb.CifsContexts;
+import com.amaze.filemanager.ui.ExtensionsKt;
+import com.amaze.filemanager.ui.activities.superclasses.BasicActivity;
+import com.amaze.filemanager.ui.activities.superclasses.ThemedActivity;
+import com.amaze.filemanager.ui.provider.UtilitiesProvider;
+import com.amaze.filemanager.utils.EditTextColorStateUtil;
+import com.amaze.filemanager.utils.PasswordUtil;
+import com.amaze.filemanager.utils.SimpleTextWatcher;
+import com.amaze.filemanager.utils.Utils;
+import com.amaze.filemanager.utils.smb.SmbUtil;
+import com.google.android.material.textfield.TextInputLayout;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.net.UrlQuerySanitizer;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.view.LayoutInflater;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+import androidx.appcompat.widget.AppCompatCheckBox;
+import androidx.appcompat.widget.AppCompatEditText;
+import androidx.appcompat.widget.AppCompatTextView;
+import androidx.fragment.app.DialogFragment;
+
+import jcifs.smb.SmbFile;
+import kotlin.text.Charsets;
+
+public class SmbConnectDialog extends DialogFragment {
+
+  // Dialog tag.
+  public static final String TAG = "smbdialog";
+
+  public static final String ARG_NAME = "name";
+
+  public static final String ARG_PATH = "path";
+
+  public static final String ARG_EDIT = "edit";
+
+  private static final Logger LOG = LoggerFactory.getLogger(SmbConnectDialog.class);
+
+  private UtilitiesProvider utilsProvider;
+
+  private SmbConnectionListener smbConnectionListener;
+
+  private SmbDialogBinding binding;
+  private String emptyAddress;
+  private String emptyName;
+  private String invalidDomain;
+  private String invalidUsername;
+
+  public interface SmbConnectionListener {
+
+    /**
+     * Callback denoting a new connection been added from dialog
+     *
+     * @param edit whether we edit existing connection or not
+     * @param name name of connection as appears in navigation drawer
+     * @param encryptedPath the full path to the server. Includes encrypted password to save in
+     *     database. Later be decrypted at every boot when we read from db entry.
+     * @param oldname the old name of connection if we're here to edit
+     * @param oldPath the old full path (un-encrypted as we read from existing entry in db, which we
+     *     decrypted beforehand).
+     */
+    void addConnection(
+        boolean edit,
+        @NonNull String name,
+        @NonNull String encryptedPath,
+        @Nullable String oldname,
+        @Nullable String oldPath);
+
+    /**
+     * Callback denoting a connection been deleted from dialog
+     *
+     * @param name name of connection as in navigation drawer and in database entry
+     * @param path the full path to server. Includes an un-encrypted password as we decrypted it
+     *     beforehand while reading from database before coming here to delete. We'll later have to
+     *     encrypt the password back again in order to match entry from db and to successfully
+     *     delete it. If we don't want this behaviour, then we'll have to not allow duplicate
+     *     connection name, and delete entry based on the name only. But that is not supported as of
+     *     now. See {@link com.amaze.filemanager.database.UtilsHandler#removeSmbPath(String,
+     *     String)}
+     */
+    void deleteConnection(String name, String path);
+  }
+
+  @VisibleForTesting
+  public void setSmbConnectionListener(SmbConnectionListener smbConnectionListener) {
+    this.smbConnectionListener = smbConnectionListener;
+  }
+
+  @VisibleForTesting
+  public SmbConnectionListener getSmbConnectionListener() {
+    return smbConnectionListener;
+  }
+
+  @VisibleForTesting
+  public SmbDialogBinding getBinding() {
+    return binding;
+  }
+
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    utilsProvider = ((BasicActivity) getActivity()).getUtilsProvider();
+  }
+
+  @NonNull
+  @Override
+  public Dialog onCreateDialog(Bundle savedInstanceState) {
+
+    final boolean edit = getArguments().getBoolean(ARG_EDIT, false);
+    final String path = getArguments().getString(ARG_PATH);
+    final String name = getArguments().getString(ARG_NAME);
+    Context context = requireActivity();
+    emptyAddress = getString(R.string.cant_be_empty, getString(R.string.ip));
+    emptyName = getString(R.string.cant_be_empty, getString(R.string.connection_name));
+    invalidDomain = getString(R.string.invalid, getString(R.string.domain));
+    invalidUsername = getString(R.string.invalid, getString(R.string.username).toLowerCase());
+    if (requireActivity() instanceof SmbConnectionListener && smbConnectionListener == null) {
+      smbConnectionListener = (SmbConnectionListener) getActivity();
+    }
+    final MaterialDialog.Builder ba3 = new MaterialDialog.Builder(context);
+    ba3.title((R.string.smb_connection));
+    ba3.autoDismiss(false);
+    binding = SmbDialogBinding.inflate(LayoutInflater.from(context));
+    final TextInputLayout connectionTIL = binding.connectionTIL;
+    final TextInputLayout ipTIL = binding.ipTIL;
+    final TextInputLayout domainTIL = binding.domainTIL;
+    final TextInputLayout usernameTIL = binding.usernameTIL;
+    final TextInputLayout passwordTIL = binding.passwordTIL;
+    final AppCompatEditText conName = binding.connectionET;
+
+    ExtensionsKt.makeRequired(connectionTIL);
+    ExtensionsKt.makeRequired(ipTIL);
+    ExtensionsKt.makeRequired(usernameTIL);
+    ExtensionsKt.makeRequired(passwordTIL);
+
+    conName.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (conName.getText().toString().length() == 0) connectionTIL.setError(emptyName);
+            else connectionTIL.setError("");
+          }
+        });
+    final AppCompatEditText ip = binding.ipET;
+    ip.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (ip.getText().toString().length() == 0) ipTIL.setError(emptyAddress);
+            else ipTIL.setError("");
+          }
+        });
+    final AppCompatEditText share = binding.shareET;
+    final AppCompatEditText domain = binding.domainET;
+    domain.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (domain.getText().toString().contains(";")) domainTIL.setError(invalidDomain);
+            else domainTIL.setError("");
+          }
+        });
+    final AppCompatEditText user = binding.usernameET;
+    user.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (user.getText().toString().contains(String.valueOf(COLON)))
+              usernameTIL.setError(invalidUsername);
+            else usernameTIL.setError("");
+          }
+        });
+
+    int accentColor = ((ThemedActivity) getActivity()).getAccent();
+    final AppCompatEditText pass = binding.passwordET;
+    final AppCompatCheckBox chkSmbAnonymous = binding.chkSmbAnonymous;
+    final AppCompatCheckBox chkSmbDisableIpcSignature = binding.chkSmbDisableIpcSignature;
+    AppCompatTextView help = binding.wanthelp;
+
+    EditTextColorStateUtil.setTint(getActivity(), conName, accentColor);
+    EditTextColorStateUtil.setTint(getActivity(), user, accentColor);
+    EditTextColorStateUtil.setTint(getActivity(), pass, accentColor);
+
+    Utils.setTint(getActivity(), chkSmbAnonymous, accentColor);
+    help.setOnClickListener(
+        v -> {
+          int accentColor1 = ((ThemedActivity) getActivity()).getAccent();
+          GeneralDialogCreation.showSMBHelpDialog(getActivity(), accentColor1);
+        });
+
+    chkSmbAnonymous.setOnClickListener(
+        v -> {
+          if (chkSmbAnonymous.isChecked()) {
+            user.setEnabled(false);
+            pass.setEnabled(false);
+          } else {
+            user.setEnabled(true);
+            pass.setEnabled(true);
+          }
+        });
+
+    if (edit) {
+      String userp = "";
+      String passp = "";
+      String ipp = "";
+      String domainp = "";
+      String sharep = "";
+
+      conName.setText(name);
+      try {
+        URL a = new URL(path);
+        String userinfo = a.getUserInfo();
+        if (userinfo != null) {
+          String inf = decode(userinfo, Charsets.UTF_8.name());
+          int domainDelim = !inf.contains(";") ? 0 : inf.indexOf(';');
+          domainp = inf.substring(0, domainDelim);
+          if (domainp != null && domainp.length() > 0) inf = inf.substring(domainDelim + 1);
+          userp = inf.substring(0, inf.indexOf(":"));
+          try {
+            passp =
+                PasswordUtil.INSTANCE.decryptPassword(
+                    context, inf.substring(inf.indexOf(COLON) + 1), URL_SAFE);
+            passp = decode(passp, Charsets.UTF_8.name());
+          } catch (GeneralSecurityException | IOException e) {
+            LOG.warn("Error decrypting password", e);
+            passp = "";
+          }
+          domain.setText(domainp);
+          user.setText(userp);
+          pass.setText(passp);
+        } else {
+          chkSmbAnonymous.setChecked(true);
+        }
+        ipp = a.getHost();
+        sharep = a.getPath().replaceFirst("/", "").replaceAll("/$", "");
+        ip.setText(ipp);
+        share.setText(sharep);
+
+        UrlQuerySanitizer sanitizer = new UrlQuerySanitizer(path);
+        if (sanitizer.hasParameter(PARAM_DISABLE_IPC_SIGNING_CHECK)) {
+          chkSmbDisableIpcSignature.setChecked(
+              Boolean.parseBoolean(sanitizer.getValue(PARAM_DISABLE_IPC_SIGNING_CHECK)));
+        }
+      } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+        LOG.warn("failed to load smb dialog info for path {}", path, e);
+      } catch (MalformedURLException e) {
+        LOG.warn("failed to load smb dialog info", e);
+      }
+
+    } else if (path != null && path.length() > 0) {
+      conName.setText(name);
+      ip.setText(path);
+      user.requestFocus();
+    } else {
+      conName.setText(R.string.smb_connection);
+      conName.requestFocus();
+    }
+
+    ba3.customView(binding.getRoot(), true);
+    ba3.theme(utilsProvider.getAppTheme().getMaterialDialogTheme(context));
+    ba3.neutralText(android.R.string.cancel);
+    ba3.positiveText(edit ? R.string.update : R.string.create);
+    if (edit) ba3.negativeText(R.string.delete);
+    ba3.positiveColor(accentColor).negativeColor(accentColor).neutralColor(accentColor);
+    ba3.onPositive(
+        (dialog, which) -> {
+          String[] s;
+          String ipa = ip.getText().toString();
+          String con_nam = conName.getText().toString();
+          String sDomain = domain.getText().toString();
+          String sShare = share.getText().toString();
+          String username = user.getText().toString();
+          TextInputLayout firstInvalidField = null;
+          if (con_nam == null || con_nam.length() == 0) {
+            connectionTIL.setError(emptyName);
+            firstInvalidField = connectionTIL;
+          }
+          if (ipa == null || ipa.length() == 0) {
+            ipTIL.setError(emptyAddress);
+            if (firstInvalidField == null) firstInvalidField = ipTIL;
+          }
+          if (sDomain.contains(";")) {
+            domainTIL.setError(invalidDomain);
+            if (firstInvalidField == null) firstInvalidField = domainTIL;
+          }
+          if (username.contains(":")) {
+            usernameTIL.setError(invalidUsername);
+            if (firstInvalidField == null) firstInvalidField = usernameTIL;
+          }
+          if (firstInvalidField != null) {
+            firstInvalidField.requestFocus();
+            return;
+          }
+          SmbFile smbFile;
+          String domaind = domain.getText().toString();
+          if (chkSmbAnonymous.isChecked())
+            smbFile = createSMBPath(new String[] {ipa, "", "", domaind, sShare}, true, false);
+          else {
+            String useraw = user.getText().toString();
+            String useru = useraw.replaceAll(" ", "\\ ");
+            String passp = pass.getText().toString();
+            smbFile =
+                createSMBPath(new String[] {ipa, useru, passp, domaind, sShare}, false, false);
+          }
+
+          if (smbFile == null) return;
+
+          StringBuilder extraParams = new StringBuilder();
+          if (chkSmbDisableIpcSignature.isChecked())
+            extraParams.append(PARAM_DISABLE_IPC_SIGNING_CHECK).append('=').append(true);
+
+          try {
+            s =
+                new String[] {
+                  conName.getText().toString(),
+                  SmbUtil.getSmbEncryptedPath(getActivity(), smbFile.getPath())
+                };
+          } catch (Exception e) {
+            LOG.warn("failed to load smb dialog info", e);
+            Toast.makeText(getActivity(), getString(R.string.error), Toast.LENGTH_LONG).show();
+            return;
+          }
+
+          if (smbConnectionListener != null) {
+            // encrypted path means path with encrypted pass
+            String qs = extraParams.length() > 0 ? extraParams.insert(0, '?').toString() : "";
+            smbConnectionListener.addConnection(edit, s[0], s[1] + qs, name, path);
+          }
+          dismiss();
+        });
+    ba3.onNegative(
+        (dialog, which) -> {
+          if (smbConnectionListener != null) {
+            smbConnectionListener.deleteConnection(name, path);
+          }
+
+          dismiss();
+        });
+    ba3.onNeutral((dialog, which) -> dismiss());
+
+    return ba3.build();
+  }
+
+  // Begin URL building, hence will need to URL encode credentials here, to begin with.
+  private SmbFile createSMBPath(String[] auth, boolean anonymous, boolean disableIpcSignCheck) {
+    try {
+      String yourPeerIP = auth[0];
+      String domain = auth[3];
+      String share = auth[4];
+
+      StringBuilder sb = new StringBuilder(SMB_URI_PREFIX);
+      if (!TextUtils.isEmpty(domain)) sb.append(encode(domain + ";", Charsets.UTF_8.name()));
+      if (!anonymous)
+        sb.append(encode(auth[1], Charsets.UTF_8.name()))
+            .append(COLON)
+            .append(encode(auth[2], Charsets.UTF_8.name()))
+            .append(AT);
+      sb.append(yourPeerIP).append(SLASH);
+      if (!TextUtils.isEmpty(share)) {
+        sb.append(share).append(SLASH);
+      }
+      return new SmbFile(
+          sb.toString(),
+          CifsContexts.createWithDisableIpcSigningCheck(sb.toString(), disableIpcSignCheck));
+    } catch (MalformedURLException e) {
+      LOG.warn("failed to load smb path", e);
+    } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+      LOG.warn("Failed to load smb path", e);
+    }
+    return null;
+  }
+}
+
+    
+    Sample 2:
+    
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.ui.dialogs;
+
+import static android.util.Base64.URL_SAFE;
+import static com.amaze.filemanager.filesystem.ftp.NetCopyConnectionInfo.AT;
+import static com.amaze.filemanager.filesystem.ftp.NetCopyConnectionInfo.COLON;
+import static com.amaze.filemanager.filesystem.ftp.NetCopyConnectionInfo.SLASH;
+import static com.amaze.filemanager.filesystem.smb.CifsContexts.SMB_URI_PREFIX;
+import static com.amaze.filemanager.utils.smb.SmbUtil.PARAM_DISABLE_IPC_SIGNING_CHECK;
+import static java.net.URLDecoder.decode;
+import static java.net.URLEncoder.encode;
+
+import java.io.IOException;
+import java.io.UnsupportedEncodingException;
+import java.net.MalformedURLException;
+import java.net.URL;
+import java.security.GeneralSecurityException;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.afollestad.materialdialogs.MaterialDialog;
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.databinding.SmbDialogBinding;
+import com.amaze.filemanager.filesystem.smb.CifsContexts;
+import com.amaze.filemanager.ui.ExtensionsKt;
+import com.amaze.filemanager.ui.activities.superclasses.BasicActivity;
+import com.amaze.filemanager.ui.activities.superclasses.ThemedActivity;
+import com.amaze.filemanager.ui.provider.UtilitiesProvider;
+import com.amaze.filemanager.utils.EditTextColorStateUtil;
+import com.amaze.filemanager.utils.PasswordUtil;
+import com.amaze.filemanager.utils.SimpleTextWatcher;
+import com.amaze.filemanager.utils.Utils;
+import com.amaze.filemanager.utils.smb.SmbUtil;
+import com.google.android.material.textfield.TextInputLayout;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.net.UrlQuerySanitizer;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.view.LayoutInflater;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+import androidx.appcompat.widget.AppCompatCheckBox;
+import androidx.appcompat.widget.AppCompatEditText;
+import androidx.appcompat.widget.AppCompatTextView;
+import androidx.fragment.app.DialogFragment;
+
+import jcifs.smb.SmbFile;
+import kotlin.text.Charsets;
+
+public class SmbConnectDialog extends DialogFragment {
+
+  // Dialog tag.
+  public static final String TAG = "smbdialog";
+
+  public static final String ARG_NAME = "name";
+
+  public static final String ARG_PATH = "path";
+
+  public static final String ARG_EDIT = "edit";
+
+  private static final Logger LOG = LoggerFactory.getLogger(SmbConnectDialog.class);
+
+  private UtilitiesProvider utilsProvider;
+
+  private SmbConnectionListener smbConnectionListener;
+
+  private SmbDialogBinding binding;
+  private String emptyAddress;
+  private String emptyName;
+  private String invalidDomain;
+  private String invalidUsername;
+
+  public interface SmbConnectionListener {
+
+    /**
+     * Callback denoting a new connection been added from dialog
+     *
+     * @param edit whether we edit existing connection or not
+     * @param name name of connection as appears in navigation drawer
+     * @param encryptedPath the full path to the server. Includes encrypted password to save in
+     *     database. Later be decrypted at every boot when we read from db entry.
+     * @param oldname the old name of connection if we're here to edit
+     * @param oldPath the old full path (un-encrypted as we read from existing entry in db, which we
+     *     decrypted beforehand).
+     */
+    void addConnection(
+        boolean edit,
+        @NonNull String name,
+        @NonNull String encryptedPath,
+        @Nullable String oldname,
+        @Nullable String oldPath);
+
+    /**
+     * Callback denoting a connection been deleted from dialog
+     *
+     * @param name name of connection as in navigation drawer and in database entry
+     * @param path the full path to server. Includes an un-encrypted password as we decrypted it
+     *     beforehand while reading from database before coming here to delete. We'll later have to
+     *     encrypt the password back again in order to match entry from db and to successfully
+     *     delete it. If we don't want this behaviour, then we'll have to not allow duplicate
+     *     connection name, and delete entry based on the name only. But that is not supported as of
+     *     now. See {@link com.amaze.filemanager.database.UtilsHandler#removeSmbPath(String,
+     *     String)}
+     */
+    void deleteConnection(String name, String path);
+  }
+
+  @VisibleForTesting
+  public void setSmbConnectionListener(SmbConnectionListener smbConnectionListener) {
+    this.smbConnectionListener = smbConnectionListener;
+  }
+
+  @VisibleForTesting
+  public SmbConnectionListener getSmbConnectionListener() {
+    return smbConnectionListener;
+  }
+
+  @VisibleForTesting
+  public SmbDialogBinding getBinding() {
+    return binding;
+  }
+
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    utilsProvider = ((BasicActivity) getActivity()).getUtilsProvider();
+  }
+
+  @NonNull
+  @Override
+  public Dialog onCreateDialog(Bundle savedInstanceState) {
+
+    final boolean edit = getArguments().getBoolean(ARG_EDIT, false);
+    final String path = getArguments().getString(ARG_PATH);
+    final String name = getArguments().getString(ARG_NAME);
+    Context context = requireActivity();
+    emptyAddress = getString(R.string.cant_be_empty, getString(R.string.ip));
+    emptyName = getString(R.string.cant_be_empty, getString(R.string.connection_name));
+    invalidDomain = getString(R.string.invalid, getString(R.string.domain));
+    invalidUsername = getString(R.string.invalid, getString(R.string.username).toLowerCase());
+    if (requireActivity() instanceof SmbConnectionListener && smbConnectionListener == null) {
+      smbConnectionListener = (SmbConnectionListener) getActivity();
+    }
+    final MaterialDialog.Builder ba3 = new MaterialDialog.Builder(context);
+    ba3.title((R.string.smb_connection));
+    ba3.autoDismiss(false);
+    binding = SmbDialogBinding.inflate(LayoutInflater.from(context));
+    final TextInputLayout connectionTIL = binding.connectionTIL;
+    final TextInputLayout ipTIL = binding.ipTIL;
+    final TextInputLayout domainTIL = binding.domainTIL;
+    final TextInputLayout usernameTIL = binding.usernameTIL;
+    final TextInputLayout passwordTIL = binding.passwordTIL;
+    final AppCompatEditText conName = binding.connectionET;
+
+    ExtensionsKt.makeRequired(connectionTIL);
+    ExtensionsKt.makeRequired(ipTIL);
+    ExtensionsKt.makeRequired(usernameTIL);
+    ExtensionsKt.makeRequired(passwordTIL);
+
+    conName.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (conName.getText().toString().length() == 0) connectionTIL.setError(emptyName);
+            else connectionTIL.setError("");
+          }
+        });
+    final AppCompatEditText ip = binding.ipET;
+    ip.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (ip.getText().toString().length() == 0) ipTIL.setError(emptyAddress);
+            else ipTIL.setError("");
+          }
+        });
+    final AppCompatEditText share = binding.shareET;
+    final AppCompatEditText domain = binding.domainET;
+    domain.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (domain.getText().toString().contains(";")) domainTIL.setError(invalidDomain);
+            else domainTIL.setError("");
+          }
+        });
+    final AppCompatEditText user = binding.usernameET;
+    user.addTextChangedListener(
+        new SimpleTextWatcher() {
+          @Override
+          public void afterTextChanged(@NonNull Editable s) {
+            if (user.getText().toString().contains(String.valueOf(COLON)))
+              usernameTIL.setError(invalidUsername);
+            else usernameTIL.setError("");
+          }
+        });
+
+    int accentColor = ((ThemedActivity) getActivity()).getAccent();
+    final AppCompatEditText pass = binding.passwordET;
+    final AppCompatCheckBox chkSmbAnonymous = binding.chkSmbAnonymous;
+    final AppCompatCheckBox chkSmbDisableIpcSignature = binding.chkSmbDisableIpcSignature;
+    AppCompatTextView help = binding.wanthelp;
+
+    EditTextColorStateUtil.setTint(getActivity(), conName, accentColor);
+    EditTextColorStateUtil.setTint(getActivity(), user, accentColor);
+    EditTextColorStateUtil.setTint(getActivity(), pass, accentColor);
+
+    Utils.setTint(getActivity(), chkSmbAnonymous, accentColor);
+    help.setOnClickListener(
+        v -> {
+          int accentColor1 = ((ThemedActivity) getActivity()).getAccent();
+          GeneralDialogCreation.showSMBHelpDialog(getActivity(), accentColor1);
+        });
+
+    chkSmbAnonymous.setOnClickListener(
+        v -> {
+          if (chkSmbAnonymous.isChecked()) {
+            user.setEnabled(false);
+            pass.setEnabled(false);
+          } else {
+            user.setEnabled(true);
+            pass.setEnabled(true);
+          }
+        });
+
+    if (edit) {
+      String userp = "";
+      String passp = "";
+      String ipp = "";
+      String domainp = "";
+      String sharep = "";
+
+      conName.setText(name);
+      try {
+        URL a = new URL(path);
+        String userinfo = a.getUserInfo();
+        if (userinfo != null) {
+          String inf = decode(userinfo, Charsets.UTF_8.name());
+          int domainDelim = !inf.contains(";") ? 0 : inf.indexOf(';');
+          domainp = inf.substring(0, domainDelim);
+          if (domainp != null && domainp.length() > 0) inf = inf.substring(domainDelim + 1);
+          userp = inf.substring(0, inf.indexOf(":"));
+          try {
+            passp =
+                PasswordUtil.INSTANCE.decryptPassword(
+                    context, inf.substring(inf.indexOf(COLON) + 1), URL_SAFE);
+            passp = decode(passp, Charsets.UTF_8.name());
+          } catch (GeneralSecurityException | IOException e) {
+            LOG.warn("Error decrypting password", e);
+            passp = "";
+          }
+          domain.setText(domainp);
+          user.setText(userp);
+          pass.setText(passp);
+        } else {
+          chkSmbAnonymous.setChecked(true);
+        }
+        ipp = a.getHost();
+        sharep = a.getPath().replaceFirst("/", "").replaceAll("/$", "");
+        ip.setText(ipp);
+        share.setText(sharep);
+
+        UrlQuerySanitizer sanitizer = new UrlQuerySanitizer(path);
+        if (sanitizer.hasParameter(PARAM_DISABLE_IPC_SIGNING_CHECK)) {
+          chkSmbDisableIpcSignature.setChecked(
+              Boolean.parseBoolean(sanitizer.getValue(PARAM_DISABLE_IPC_SIGNING_CHECK)));
+        }
+      } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+        LOG.warn("failed to load smb dialog info for path {}", path, e);
+      } catch (MalformedURLException e) {
+        LOG.warn("failed to load smb dialog info", e);
+      }
+
+    } else if (path != null && path.length() > 0) {
+      conName.setText(name);
+      ip.setText(path);
+      user.requestFocus();
+    } else {
+      conName.setText(R.string.smb_connection);
+      conName.requestFocus();
+    }
+
+    ba3.customView(binding.getRoot(), true);
+    ba3.theme(utilsProvider.getAppTheme().getMaterialDialogTheme(context));
+    ba3.neutralText(android.R.string.cancel);
+    ba3.positiveText(edit ? R.string.update : R.string.create);
+    if (edit) ba3.negativeText(R.string.delete);
+    ba3.positiveColor(accentColor).negativeColor(accentColor).neutralColor(accentColor);
+    ba3.onPositive(
+        (dialog, which) -> {
+          String[] s;
+          String ipa = ip.getText().toString();
+          String con_nam = conName.getText().toString();
+          String sDomain = domain.getText().toString();
+          String sShare = share.getText().toString();
+          String username = user.getText().toString();
+          TextInputLayout firstInvalidField = null;
+          if (con_nam == null || con_nam.length() == 0) {
+            connectionTIL.setError(emptyName);
+            firstInvalidField = connectionTIL;
+          }
+          if (ipa == null || ipa.length() == 0) {
+            ipTIL.setError(emptyAddress);
+            if (firstInvalidField == null) firstInvalidField = ipTIL;
+          }
+          if (sDomain.contains(";")) {
+            domainTIL.setError(invalidDomain);
+            if (firstInvalidField == null) firstInvalidField = domainTIL;
+          }
+          if (username.contains(":")) {
+            usernameTIL.setError(invalidUsername);
+            if (firstInvalidField == null) firstInvalidField = usernameTIL;
+          }
+          if (firstInvalidField != null) {
+            firstInvalidField.requestFocus();
+            return;
+          }
+          SmbFile smbFile;
+          String domaind = domain.getText().toString();
+          if (chkSmbAnonymous.isChecked())
+            smbFile = createSMBPath(new String[] {ipa, "", "", domaind, sShare}, true, false);
+          else {
+            String useraw = user.getText().toString();
+            String useru = useraw.replaceAll(" ", "\\ ");
+            String passp = pass.getText().toString();
+            smbFile =
+                createSMBPath(new String[] {ipa, useru, passp, domaind, sShare}, false, false);
+          }
+
+          if (smbFile == null) return;
+
+          StringBuilder extraParams = new StringBuilder();
+          if (chkSmbDisableIpcSignature.isChecked())
+            extraParams.append(PARAM_DISABLE_IPC_SIGNING_CHECK).append('=').append(true);
+
+          try {
+            s =
+                new String[] {
+                  conName.getText().toString(),
+                  SmbUtil.getSmbEncryptedPath(getActivity(), smbFile.getPath())
+                };
+          } catch (Exception e) {
+            LOG.warn("failed to load smb dialog info", e);
+            Toast.makeText(getActivity(), getString(R.string.error), Toast.LENGTH_LONG).show();
+            return;
+          }
+
+          if (smbConnectionListener != null) {
+            // encrypted path means path with encrypted pass
+            String qs = extraParams.length() > 0 ? extraParams.insert(0, '?').toString() : "";
+            smbConnectionListener.addConnection(edit, s[0], s[1] + qs, name, path);
+          }
+          dismiss();
+        });
+    ba3.onNegative(
+        (dialog, which) -> {
+          if (smbConnectionListener != null) {
+            smbConnectionListener.deleteConnection(name, path);
+          }
+
+          dismiss();
+        });
+    ba3.onNeutral((dialog, which) -> dismiss());
+
+    return ba3.build();
+  }
+
+  // Begin URL building, hence will need to URL encode credentials here, to begin with.
+  private SmbFile createSMBPath(String[] auth, boolean anonymous, boolean disableIpcSignCheck) {
+    try {
+      String yourPeerIP = auth[0];
+      String domain = auth[3];
+      String share = auth[4];
+
+      StringBuilder sb = new StringBuilder(SMB_URI_PREFIX);
+      if (!TextUtils.isEmpty(domain)) sb.append(encode(domain + ";", Charsets.UTF_8.name()));
+      if (!anonymous)
+        sb.append(encode(auth[1], Charsets.UTF_8.name()))
+            .append(COLON)
+            .append(encode(auth[2], Charsets.UTF_8.name()))
+            .append(AT);
+      sb.append(yourPeerIP).append(SLASH);
+      if (!TextUtils.isEmpty(share)) {
+        sb.append(share).append(SLASH);
+      }
+      return new SmbFile(
+          sb.toString(),
+          CifsContexts.createWithDisableIpcSigningCheck(sb.toString(), disableIpcSignCheck));
+    } catch (MalformedURLException e) {
+      LOG.warn("failed to load smb path", e);
+    } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+      LOG.warn("Failed to load smb path", e);
+    }
+    return null;
+  }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+1

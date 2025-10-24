@@ -1,0 +1,119 @@
+
+    Given the following performance issue:
+    AvoidFileStream
+    The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+    and these Android code samples containing such issue:
+    Example 1:
+FileInputStream fis = new FileInputStream("file.txt");
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package agersant.polaris.api.remote;
+
+import android.os.AsyncTask;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+import agersant.polaris.CollectionItem;
+import agersant.polaris.PolarisService;
+import okhttp3.ResponseBody;
+
+/**
+ * Created by agersant on 12/26/2016.
+ */
+
+class DownloadTask extends AsyncTask<Object, Integer, Integer> {
+
+	private static final int BUFFER_SIZE = 1024 * 64; // 64 kB
+
+	private CollectionItem item;
+	private String path;
+	private File outFile;
+	private boolean reachedEOF;
+	private DownloadQueueWorkItem workItem;
+	private PolarisService service;
+
+	DownloadTask(PolarisService service, DownloadQueueWorkItem workItem, CollectionItem item, File outFile) {
+		this.workItem = workItem;
+		this.item = item;
+		this.outFile = outFile;
+		this.service = service;
+		path = item.getPath();
+		reachedEOF = false;
+	}
+
+	public String getPath() {
+		return item.getPath();
+	}
+
+	@Override
+	protected Integer doInBackground(Object... params) {
+
+		ResponseBody responseBody;
+		try {
+			responseBody = service.getServerAPI().serve(path);
+		} catch (Exception e) {
+			System.out.println("Error establishing stream connection: " + e);
+			return 1;
+		}
+
+		if (responseBody == null) {
+			System.out.println("Stream content has no response");
+			return 1;
+		}
+
+		try (InputStream inputStream = responseBody.byteStream();
+			 FileOutputStream outputStream = new FileOutputStream(outFile);
+		) {
+			byte[] chunk = new byte[BUFFER_SIZE];
+			while (true) {
+				int bytesRead = inputStream.read(chunk);
+				if (bytesRead > 0) {
+					outputStream.write(chunk, 0, bytesRead);
+				}
+				if (bytesRead == -1) {
+					reachedEOF = true;
+					break;
+				}
+				if (isCancelled()) {
+					break;
+				}
+			}
+		} catch (IOException e) {
+			System.out.println("Stream download error: " + e);
+			return 1;
+		}
+
+		saveForOfflineUse();
+		return 0;
+	}
+
+	private void saveForOfflineUse() {
+		if (reachedEOF) {
+			try (FileInputStream audioStreamFile = new FileInputStream(outFile)) {
+				service.saveAudio(item, audioStreamFile);
+			} catch (IOException e) {
+				System.out.println("Error while storing item to offline cache: " + e);
+			}
+		}
+	}
+
+	@Override
+	protected void onPostExecute(Integer result) {
+		if (reachedEOF) {
+			workItem.onJobSuccess();
+		} else {
+			workItem.onJobError();
+		}
+	}
+
+}
+
+Okay, so I'm trying to figure out if the provided Android code has a performance issue related to using FileInputStream and FileOutputStream. From the problem description, I know that these classes have finalizer methods which can cause garbage collection pauses. The advice is to switch to using java.nio's Files.newInputStream and Files.newOutputStream instead because they don't have these finalizers and thus avoid the GC issues.  Looking at the code, I see that in the doInBackground method, there's a try-with-resources block where a FileOutputStream is being used. That's one instance where the issue might exist. Then, in the saveForOfflineUse method, a FileInputStream is created again, which is another potential problem area.  I should check if these usages are causing the performance issue mentioned. Since both classes are being used directly, it's likely that the finalizers are being called, leading to possible GC pauses. The code doesn't seem to be using the recommended alternatives from java.nio, so the issue probably exists here.  I also notice that the code is using try-with-resources, which is good for resource management, but the underlying issue with the finalizers remains. So, even though the streams are being closed properly, the fact that they're using FileInputStream and FileOutputStream means the performance problem is present.  Therefore, the answer should be that the performance issue exists in the provided code.   The code uses `FileInputStream` and `FileOutputStream`, which have finalizers that can cause garbage collection pauses. It does not use the recommended `Files.newInputStream` or `Files.newOutputStream` from `java.nio`.   Exists

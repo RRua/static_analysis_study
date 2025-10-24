@@ -1,0 +1,1461 @@
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.bytesforge.linkasanote.laano;
+
+import android.Manifest;
+import android.accounts.AccountManager;
+import android.accounts.AccountManagerCallback;
+import android.accounts.AuthenticatorException;
+import android.accounts.OperationCanceledException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.databinding.DataBindingUtil;
+import android.os.Bundle;
+import android.os.Handler;
+import android.support.annotation.NonNull;
+import android.support.annotation.VisibleForTesting;
+import android.support.design.widget.FloatingActionButton;
+import android.support.design.widget.NavigationView;
+import android.support.design.widget.Snackbar;
+import android.support.design.widget.TabLayout;
+import android.support.test.espresso.IdlingResource;
+import android.support.v4.app.ActivityCompat;
+import android.support.v4.view.GravityCompat;
+import android.support.v4.view.ViewPager;
+import android.support.v4.widget.DrawerLayout;
+import android.support.v7.app.ActionBar;
+import android.support.v7.app.ActionBarDrawerToggle;
+import android.support.v7.app.AppCompatActivity;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+
+import com.bytesforge.linkasanote.BaseFragment;
+import com.bytesforge.linkasanote.LaanoApplication;
+import com.bytesforge.linkasanote.R;
+import com.bytesforge.linkasanote.databinding.ActivityLaanoBinding;
+import com.bytesforge.linkasanote.laano.favorites.FavoritesPresenter;
+import com.bytesforge.linkasanote.laano.favorites.FavoritesPresenterModule;
+import com.bytesforge.linkasanote.laano.links.LinksPresenter;
+import com.bytesforge.linkasanote.laano.links.LinksPresenterModule;
+import com.bytesforge.linkasanote.laano.notes.NotesPresenter;
+import com.bytesforge.linkasanote.laano.notes.NotesPresenterModule;
+import com.bytesforge.linkasanote.manageaccounts.ManageAccountsActivity;
+import com.bytesforge.linkasanote.settings.SettingsActivity;
+import com.bytesforge.linkasanote.utils.EspressoIdlingResource;
+
+import java.io.IOException;
+
+import javax.inject.Inject;
+
+import static com.bytesforge.linkasanote.utils.CloudUtils.getAccountType;
+import static com.google.common.base.Preconditions.checkNotNull;
+
+public class LaanoActivity extends AppCompatActivity implements
+        ActivityCompat.OnRequestPermissionsResultCallback {
+
+    private static final String TAG = LaanoActivity.class.getSimpleName();
+
+    private static final int REQUEST_GET_ACCOUNTS = 0;
+    private static final String PERMISSION_GET_ACCOUNTS = Manifest.permission.GET_ACCOUNTS;
+    private static String[] PERMISSIONS_GET_ACCOUNTS = {PERMISSION_GET_ACCOUNTS};
+
+    private static final int ACTION_MANAGE_ACCOUNTS = 1;
+
+    @Inject
+    LinksPresenter linksPresenter;
+
+    @Inject
+    FavoritesPresenter favoritesPresenter;
+
+    @Inject
+    NotesPresenter notesPresenter;
+
+    private ActivityLaanoBinding binding;
+    // TODO: restore on orientation change
+    private int viewPagerCurrentTab;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        binding = DataBindingUtil.setContentView(this, R.layout.activity_laano);
+
+        // Toolbar
+        setSupportActionBar(binding.toolbar);
+        ActionBar actionBar = getSupportActionBar();
+        if (actionBar != null) {
+            actionBar.setHomeAsUpIndicator(R.drawable.ic_menu);
+            actionBar.setDisplayHomeAsUpEnabled(true);
+        }
+        // Navigation Drawer
+        if (binding.drawerLayout != null) {
+            setupDrawerLayout(binding.drawerLayout);
+        }
+        if (binding.navView != null) {
+            setupDrawerContent(binding.navView);
+        }
+        // Fragments
+        LaanoFragmentPagerAdapter adapter = new LaanoFragmentPagerAdapter(
+                getSupportFragmentManager(), getApplicationContext());
+        if (binding.laanoViewPager != null) {
+            ViewPager viewPager = binding.laanoViewPager;
+            viewPager.setAdapter(adapter);
+            // NOTE: Fragments are needed immediately to build Presenters
+            adapter.instantiateItem(viewPager, LaanoFragmentPagerAdapter.LINKS_TAB);
+            adapter.instantiateItem(viewPager, LaanoFragmentPagerAdapter.FAVORITES_TAB);
+            adapter.instantiateItem(viewPager, LaanoFragmentPagerAdapter.NOTES_TAB);
+            adapter.finishUpdate(viewPager);
+            setupViewPagerListener(viewPager);
+            viewPagerCurrentTab = viewPager.getCurrentItem();
+            if (binding.tabLayout != null) {
+                setupTabsContent(binding.tabLayout, viewPager);
+            }
+        }
+        // Presenters
+        LaanoApplication application = (LaanoApplication) getApplication();
+        application.getApplicationComponent()
+                .getLaanoComponent(
+                        new LinksPresenterModule(adapter.getLinksFragment()),
+                        new FavoritesPresenterModule(this, adapter.getFavoritesFragment()),
+                        new NotesPresenterModule(adapter.getNotesFragment()))
+                .inject(this);
+        // FAB
+        if (binding.fabAdd != null) {
+            setupFabAdd(binding.fabAdd);
+        }
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        DrawerLayout drawerLayout = binding.drawerLayout;
+        switch (item.getItemId()) {
+            case android.R.id.home:
+                drawerLayout.openDrawer(GravityCompat.START);
+                return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (ACTION_MANAGE_ACCOUNTS == requestCode && RESULT_OK == resultCode
+                && data.getBooleanExtra(ManageAccountsActivity.KEY_ACCOUNT_LIST_CHANGED, false)) {
+            updateAccountList();
+        }
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        MenuInflater inflater = getMenuInflater();
+        inflater.inflate(R.menu.toolbar_laano, menu);
+        return true;
+    }
+
+    private void updateAccountList() {
+        // TODO: update status in Navigation Drawer
+    }
+
+    // Get Accounts Permission
+
+    public void checkGetAccountsPermissionAndLaunchActivity() {
+        if (ActivityCompat.checkSelfPermission(this, PERMISSION_GET_ACCOUNTS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestGetAccountsPermission();
+        } else {
+            startManageAccountsActivity();
+        }
+    }
+
+    private void requestGetAccountsPermission() {
+        if (ActivityCompat.shouldShowRequestPermissionRationale(this, PERMISSION_GET_ACCOUNTS)) {
+            Snackbar.make(binding.laanoViewPager,
+                    R.string.laano_permission_get_accounts,
+                    Snackbar.LENGTH_INDEFINITE)
+                    .setAction(R.string.snackbar_button_ok, view ->
+                            requestPermissions(PERMISSIONS_GET_ACCOUNTS, REQUEST_GET_ACCOUNTS))
+                    .show();
+        } else {
+            requestPermissions(PERMISSIONS_GET_ACCOUNTS, REQUEST_GET_ACCOUNTS);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        if (requestCode == REQUEST_GET_ACCOUNTS) {
+            if (grantResults.length == 1 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startManageAccountsActivity();
+            } else {
+                showPermissionDeniedSnackbar();
+            }
+        } else {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
+    }
+
+    private void notifyTabSelected(int position) {
+        switch (position) {
+            case LaanoFragmentPagerAdapter.LINKS_TAB:
+                break;
+            case LaanoFragmentPagerAdapter.FAVORITES_TAB:
+                favoritesPresenter.onTabSelected();
+                break;
+            case LaanoFragmentPagerAdapter.NOTES_TAB:
+                break;
+            default:
+                throw new IllegalStateException("Unexpected tab was selected");
+        }
+    }
+
+    private void notifyTabDeselected(int position) {
+        switch (position) {
+            case LaanoFragmentPagerAdapter.LINKS_TAB:
+                break;
+            case LaanoFragmentPagerAdapter.FAVORITES_TAB:
+                favoritesPresenter.onTabDeselected();
+                break;
+            case LaanoFragmentPagerAdapter.NOTES_TAB:
+                break;
+            default:
+                throw new IllegalStateException("Unexpected tab was selected");
+        }
+    }
+
+    // Setup
+
+    private void setupViewPagerListener(ViewPager viewPager) {
+        viewPager.addOnPageChangeListener(new ViewPager.OnPageChangeListener() {
+
+            @Override
+            public void onPageScrolled(int position, float positionOffset, int positionOffsetPixels) {
+            }
+
+            @Override
+            public void onPageSelected(int position) {
+                if (viewPagerCurrentTab != position) {
+                    notifyTabDeselected(viewPagerCurrentTab);
+                    notifyTabSelected(position);
+                    viewPagerCurrentTab = position;
+                }
+            }
+
+            @Override
+            public void onPageScrollStateChanged(int state) {
+            }
+        });
+    }
+
+    private void setupDrawerLayout(@NonNull final DrawerLayout drawerLayout) {
+        checkNotNull(drawerLayout);
+
+        // NOTE: untestable behavior (swipeRight() doesn't open Drawer)
+        drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
+        ActionBarDrawerToggle drawerToggle = new ActionBarDrawerToggle(
+                this, drawerLayout, R.string.drawer_open, R.string.drawer_close) {
+
+            @Override
+            public void onDrawerOpened(View drawerView) {
+                super.onDrawerOpened(drawerView);
+                drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED);
+            }
+
+            @Override
+            public void onDrawerClosed(View drawerView) {
+                super.onDrawerClosed(drawerView);
+                drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
+            }
+        };
+        drawerLayout.addDrawerListener(drawerToggle);
+    }
+
+    private void startManageAccountsActivity() {
+        Intent manageAccountsIntent =
+                new Intent(getApplicationContext(), ManageAccountsActivity.class);
+        startActivityForResult(manageAccountsIntent, ACTION_MANAGE_ACCOUNTS);
+    }
+
+    private void setupDrawerContent(@NonNull NavigationView navigationView) {
+        checkNotNull(navigationView);
+
+        DrawerLayout drawerLayout = binding.drawerLayout;
+        navigationView.setNavigationItemSelectedListener(
+                (menuItem) -> {
+                    switch (menuItem.getItemId()) {
+                        case R.id.settings_menu_item:
+                            Intent settingsIntent =
+                                    new Intent(getApplicationContext(), SettingsActivity.class);
+                            startActivity(settingsIntent);
+                            break;
+                        case R.id.add_account_menu_item:
+                            Context context = getApplicationContext();
+                            AccountManager accountManager = AccountManager.get(context);
+                            accountManager.addAccount(getAccountType(context),
+                                    null, null, null, this, addAccountCallback, new Handler());
+                            break;
+                        case R.id.manage_accounts_menu_item:
+                            checkGetAccountsPermissionAndLaunchActivity();
+                            break;
+                        default:
+                            break;
+                    }
+                    menuItem.setChecked(true);
+                    drawerLayout.closeDrawers();
+
+                    return true;
+                }
+        );
+    }
+
+    private void setupTabsContent(@NonNull TabLayout tabLayout, @NonNull ViewPager viewPager) {
+        checkNotNull(tabLayout);
+        checkNotNull(viewPager);
+
+        tabLayout.setupWithViewPager(viewPager);
+        tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
+
+            @Override
+            public void onTabSelected(TabLayout.Tab tab) {
+                viewPager.setCurrentItem(tab.getPosition());
+            }
+
+            @Override
+            public void onTabUnselected(TabLayout.Tab tab) {
+            }
+
+            @Override
+            public void onTabReselected(TabLayout.Tab tab) {
+            }
+        });
+    }
+
+    private void setupFabAdd(@NonNull FloatingActionButton fab) {
+        checkNotNull(fab);
+
+        fab.setOnClickListener(v -> {
+                    switch (viewPagerCurrentTab) {
+                        case LaanoFragmentPagerAdapter.LINKS_TAB:
+                            linksPresenter.addLink();
+                            break;
+                        case LaanoFragmentPagerAdapter.FAVORITES_TAB:
+                            favoritesPresenter.addFavorite();
+                            break;
+                        case LaanoFragmentPagerAdapter.NOTES_TAB:
+                            notesPresenter.addNote();
+                            break;
+                        default:
+                            throw new IllegalStateException("Unexpected tab was selected");
+                    }
+                }
+        );
+    }
+
+    // Callbacks
+
+    private AccountManagerCallback<Bundle> addAccountCallback = future -> {
+        if (future == null) return;
+        try {
+            future.getResult(); // NOTE: see exceptions
+            showAccountSuccessfullyAddedSnackbar();
+        } catch (OperationCanceledException e) {
+            Log.d(TAG, "Account creation canceled");
+        } catch (IOException | AuthenticatorException e) {
+            Log.e(TAG, "Account creation finished with an exception", e);
+        }
+    };
+
+    // SnackBars
+
+    private void showPermissionDeniedSnackbar() {
+        Snackbar.make(binding.laanoViewPager, R.string.snackbar_no_permission, Snackbar.LENGTH_LONG)
+                .show();
+    }
+
+    private void showAccountSuccessfullyAddedSnackbar() {
+        Snackbar.make(binding.laanoViewPager, R.string.laano_account_added, Snackbar.LENGTH_LONG)
+                .show();
+    }
+
+    // Testing
+
+    @VisibleForTesting
+    public BaseFragment getCurrentFragment() {
+        ViewPager viewPager = binding.laanoViewPager;
+        int position = viewPager.getCurrentItem();
+        LaanoFragmentPagerAdapter adapter = (LaanoFragmentPagerAdapter) viewPager.getAdapter();
+
+        return adapter.getFragment(position);
+    }
+
+    @VisibleForTesting
+    public IdlingResource getCountingIdlingResource() {
+        return EspressoIdlingResource.getIdlingResource();
+    }
+}
+
+    
+    Sample 2:
+    
+    package com.bytesforge.linkasanote.laano;
+
+import android.Manifest;
+import android.accounts.AccountManager;
+import android.accounts.AccountManagerCallback;
+import android.accounts.AuthenticatorException;
+import android.accounts.OperationCanceledException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.databinding.DataBindingUtil;
+import android.os.Bundle;
+import android.os.Handler;
+import android.support.annotation.NonNull;
+import android.support.annotation.VisibleForTesting;
+import android.support.design.widget.FloatingActionButton;
+import android.support.design.widget.NavigationView;
+import android.support.design.widget.Snackbar;
+import android.support.design.widget.TabLayout;
+import android.support.test.espresso.IdlingResource;
+import android.support.v4.app.ActivityCompat;
+import android.support.v4.view.GravityCompat;
+import android.support.v4.view.ViewPager;
+import android.support.v4.widget.DrawerLayout;
+import android.support.v7.app.ActionBar;
+import android.support.v7.app.ActionBarDrawerToggle;
+import android.support.v7.app.AppCompatActivity;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+
+import com.bytesforge.linkasanote.BaseFragment;
+import com.bytesforge.linkasanote.LaanoApplication;
+import com.bytesforge.linkasanote.R;
+import com.bytesforge.linkasanote.databinding.ActivityLaanoBinding;
+import com.bytesforge.linkasanote.laano.favorites.FavoritesPresenter;
+import com.bytesforge.linkasanote.laano.favorites.FavoritesPresenterModule;
+import com.bytesforge.linkasanote.laano.links.LinksPresenter;
+import com.bytesforge.linkasanote.laano.links.LinksPresenterModule;
+import com.bytesforge.linkasanote.laano.notes.NotesPresenter;
+import com.bytesforge.linkasanote.laano.notes.NotesPresenterModule;
+import com.bytesforge.linkasanote.manageaccounts.ManageAccountsActivity;
+import com.bytesforge.linkasanote.settings.SettingsActivity;
+import com.bytesforge.linkasanote.utils.EspressoIdlingResource;
+
+import java.io.IOException;
+
+import javax.inject.Inject;
+
+import static com.bytesforge.linkasanote.utils.CloudUtils.getAccountType;
+import static com.google.common.base.Preconditions.checkNotNull;
+
+public class LaanoActivity extends AppCompatActivity implements
+        ActivityCompat.OnRequestPermissionsResultCallback {
+
+    private static final String TAG = LaanoActivity.class.getSimpleName();
+
+    private static final int REQUEST_GET_ACCOUNTS = 0;
+    private static final String PERMISSION_GET_ACCOUNTS = Manifest.permission.GET_ACCOUNTS;
+    private static String[] PERMISSIONS_GET_ACCOUNTS = {PERMISSION_GET_ACCOUNTS};
+
+    private static final int ACTION_MANAGE_ACCOUNTS = 1;
+
+    @Inject
+    LinksPresenter linksPresenter;
+
+    @Inject
+    FavoritesPresenter favoritesPresenter;
+
+    @Inject
+    NotesPresenter notesPresenter;
+
+    private ActivityLaanoBinding binding;
+    // TODO: restore on orientation change
+    private int viewPagerCurrentTab;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        binding = DataBindingUtil.setContentView(this, R.layout.activity_laano);
+
+        // Toolbar
+        setSupportActionBar(binding.toolbar);
+        ActionBar actionBar = getSupportActionBar();
+        if (actionBar != null) {
+            actionBar.setHomeAsUpIndicator(R.drawable.ic_menu);
+            actionBar.setDisplayHomeAsUpEnabled(true);
+        }
+        // Navigation Drawer
+        if (binding.drawerLayout != null) {
+            setupDrawerLayout(binding.drawerLayout);
+        }
+        if (binding.navView != null) {
+            setupDrawerContent(binding.navView);
+        }
+        // Fragments
+        LaanoFragmentPagerAdapter adapter = new LaanoFragmentPagerAdapter(
+                getSupportFragmentManager(), getApplicationContext());
+        if (binding.laanoViewPager != null) {
+            ViewPager viewPager = binding.laanoViewPager;
+            viewPager.setAdapter(adapter);
+            // NOTE: Fragments are needed immediately to build Presenters
+            adapter.instantiateItem(viewPager, LaanoFragmentPagerAdapter.LINKS_TAB);
+            adapter.instantiateItem(viewPager, LaanoFragmentPagerAdapter.FAVORITES_TAB);
+            adapter.instantiateItem(viewPager, LaanoFragmentPagerAdapter.NOTES_TAB);
+            adapter.finishUpdate(viewPager);
+            setupViewPagerListener(viewPager);
+            viewPagerCurrentTab = viewPager.getCurrentItem();
+            if (binding.tabLayout != null) {
+                setupTabsContent(binding.tabLayout, viewPager);
+            }
+        }
+        // Presenters
+        LaanoApplication application = (LaanoApplication) getApplication();
+        application.getApplicationComponent()
+                .getLaanoComponent(
+                        new LinksPresenterModule(adapter.getLinksFragment()),
+                        new FavoritesPresenterModule(this, adapter.getFavoritesFragment()),
+                        new NotesPresenterModule(adapter.getNotesFragment()))
+                .inject(this);
+        // FAB
+        if (binding.fabAdd != null) {
+            setupFabAdd(binding.fabAdd);
+        }
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        DrawerLayout drawerLayout = binding.drawerLayout;
+        switch (item.getItemId()) {
+            case android.R.id.home:
+                drawerLayout.openDrawer(GravityCompat.START);
+                return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (ACTION_MANAGE_ACCOUNTS == requestCode && RESULT_OK == resultCode
+                && data.getBooleanExtra(ManageAccountsActivity.KEY_ACCOUNT_LIST_CHANGED, false)) {
+            updateAccountList();
+        }
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        MenuInflater inflater = getMenuInflater();
+        inflater.inflate(R.menu.toolbar_laano, menu);
+        return true;
+    }
+
+    private void updateAccountList() {
+        // TODO: update status in Navigation Drawer
+    }
+
+    // Get Accounts Permission
+
+    public void checkGetAccountsPermissionAndLaunchActivity() {
+        if (ActivityCompat.checkSelfPermission(this, PERMISSION_GET_ACCOUNTS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestGetAccountsPermission();
+        } else {
+            startManageAccountsActivity();
+        }
+    }
+
+    private void requestGetAccountsPermission() {
+        if (ActivityCompat.shouldShowRequestPermissionRationale(this, PERMISSION_GET_ACCOUNTS)) {
+            Snackbar.make(binding.laanoViewPager,
+                    R.string.laano_permission_get_accounts,
+                    Snackbar.LENGTH_INDEFINITE)
+                    .setAction(R.string.snackbar_button_ok, view ->
+                            requestPermissions(PERMISSIONS_GET_ACCOUNTS, REQUEST_GET_ACCOUNTS))
+                    .show();
+        } else {
+            requestPermissions(PERMISSIONS_GET_ACCOUNTS, REQUEST_GET_ACCOUNTS);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        if (requestCode == REQUEST_GET_ACCOUNTS) {
+            if (grantResults.length == 1 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startManageAccountsActivity();
+            } else {
+                showPermissionDeniedSnackbar();
+            }
+        } else {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }
+    }
+
+    private void notifyTabSelected(int position) {
+        switch (position) {
+            case LaanoFragmentPagerAdapter.LINKS_TAB:
+                break;
+            case LaanoFragmentPagerAdapter.FAVORITES_TAB:
+                favoritesPresenter.onTabSelected();
+                break;
+            case LaanoFragmentPagerAdapter.NOTES_TAB:
+                break;
+            default:
+                throw new IllegalStateException("Unexpected tab was selected");
+        }
+    }
+
+    private void notifyTabDeselected(int position) {
+        switch (position) {
+            case LaanoFragmentPagerAdapter.LINKS_TAB:
+                break;
+            case LaanoFragmentPagerAdapter.FAVORITES_TAB:
+                favoritesPresenter.onTabDeselected();
+                break;
+            case LaanoFragmentPagerAdapter.NOTES_TAB:
+                break;
+            default:
+                throw new IllegalStateException("Unexpected tab was selected");
+        }
+    }
+
+    // Setup
+
+    private void setupViewPagerListener(ViewPager viewPager) {
+        viewPager.addOnPageChangeListener(new ViewPager.OnPageChangeListener() {
+
+            @Override
+            public void onPageScrolled(int position, float positionOffset, int positionOffsetPixels) {
+            }
+
+            @Override
+            public void onPageSelected(int position) {
+                if (viewPagerCurrentTab != position) {
+                    notifyTabDeselected(viewPagerCurrentTab);
+                    notifyTabSelected(position);
+                    viewPagerCurrentTab = position;
+                }
+            }
+
+            @Override
+            public void onPageScrollStateChanged(int state) {
+            }
+        });
+    }
+
+    private void setupDrawerLayout(@NonNull final DrawerLayout drawerLayout) {
+        checkNotNull(drawerLayout);
+
+        // NOTE: untestable behavior (swipeRight() doesn't open Drawer)
+        drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
+        ActionBarDrawerToggle drawerToggle = new ActionBarDrawerToggle(
+                this, drawerLayout, R.string.drawer_open, R.string.drawer_close) {
+
+            @Override
+            public void onDrawerOpened(View drawerView) {
+                super.onDrawerOpened(drawerView);
+                drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED);
+            }
+
+            @Override
+            public void onDrawerClosed(View drawerView) {
+                super.onDrawerClosed(drawerView);
+                drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED);
+            }
+        };
+        drawerLayout.addDrawerListener(drawerToggle);
+    }
+
+    private void startManageAccountsActivity() {
+        Intent manageAccountsIntent =
+                new Intent(getApplicationContext(), ManageAccountsActivity.class);
+        startActivityForResult(manageAccountsIntent, ACTION_MANAGE_ACCOUNTS);
+    }
+
+    private void setupDrawerContent(@NonNull NavigationView navigationView) {
+        checkNotNull(navigationView);
+
+        DrawerLayout drawerLayout = binding.drawerLayout;
+        navigationView.setNavigationItemSelectedListener(
+                (menuItem) -> {
+                    switch (menuItem.getItemId()) {
+                        case R.id.settings_menu_item:
+                            Intent settingsIntent =
+                                    new Intent(getApplicationContext(), SettingsActivity.class);
+                            startActivity(settingsIntent);
+                            break;
+                        case R.id.add_account_menu_item:
+                            Context context = getApplicationContext();
+                            AccountManager accountManager = AccountManager.get(context);
+                            accountManager.addAccount(getAccountType(context),
+                                    null, null, null, this, addAccountCallback, new Handler());
+                            break;
+                        case R.id.manage_accounts_menu_item:
+                            checkGetAccountsPermissionAndLaunchActivity();
+                            break;
+                        default:
+                            break;
+                    }
+                    menuItem.setChecked(true);
+                    drawerLayout.closeDrawers();
+
+                    return true;
+                }
+        );
+    }
+
+    private void setupTabsContent(@NonNull TabLayout tabLayout, @NonNull ViewPager viewPager) {
+        checkNotNull(tabLayout);
+        checkNotNull(viewPager);
+
+        tabLayout.setupWithViewPager(viewPager);
+        tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
+
+            @Override
+            public void onTabSelected(TabLayout.Tab tab) {
+                viewPager.setCurrentItem(tab.getPosition());
+            }
+
+            @Override
+            public void onTabUnselected(TabLayout.Tab tab) {
+            }
+
+            @Override
+            public void onTabReselected(TabLayout.Tab tab) {
+            }
+        });
+    }
+
+    private void setupFabAdd(@NonNull FloatingActionButton fab) {
+        checkNotNull(fab);
+
+        fab.setOnClickListener(v -> {
+                    switch (viewPagerCurrentTab) {
+                        case LaanoFragmentPagerAdapter.LINKS_TAB:
+                            linksPresenter.addLink();
+                            break;
+                        case LaanoFragmentPagerAdapter.FAVORITES_TAB:
+                            favoritesPresenter.addFavorite();
+                            break;
+                        case LaanoFragmentPagerAdapter.NOTES_TAB:
+                            notesPresenter.addNote();
+                            break;
+                        default:
+                            throw new IllegalStateException("Unexpected tab was selected");
+                    }
+                }
+        );
+    }
+
+    // Callbacks
+
+    private AccountManagerCallback<Bundle> addAccountCallback = future -> {
+        if (future == null) return;
+        try {
+            future.getResult(); // NOTE: see exceptions
+            showAccountSuccessfullyAddedSnackbar();
+        } catch (OperationCanceledException e) {
+            Log.d(TAG, "Account creation canceled");
+        } catch (IOException | AuthenticatorException e) {
+            Log.e(TAG, "Account creation finished with an exception", e);
+        }
+    };
+
+    // SnackBars
+
+    private void showPermissionDeniedSnackbar() {
+        Snackbar.make(binding.laanoViewPager, R.string.snackbar_no_permission, Snackbar.LENGTH_LONG)
+                .show();
+    }
+
+    private void showAccountSuccessfullyAddedSnackbar() {
+        Snackbar.make(binding.laanoViewPager, R.string.laano_account_added, Snackbar.LENGTH_LONG)
+                .show();
+    }
+
+    // Testing
+
+    @VisibleForTesting
+    public BaseFragment getCurrentFragment() {
+        ViewPager viewPager = binding.laanoViewPager;
+        int position = viewPager.getCurrentItem();
+        LaanoFragmentPagerAdapter adapter = (LaanoFragmentPagerAdapter) viewPager.getAdapter();
+
+        return adapter.getFragment(position);
+    }
+
+    @VisibleForTesting
+    public IdlingResource getCountingIdlingResource() {
+        return EspressoIdlingResource.getIdlingResource();
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+1
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.amaze.filemanager.fragments.preference_fragments;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.preference.Preference;
+import android.preference.PreferenceFragment;
+import android.preference.PreferenceManager;
+import android.support.annotation.ColorInt;
+import android.support.annotation.ColorRes;
+import android.support.annotation.NonNull;
+import android.view.LayoutInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.GridView;
+import android.widget.ImageView;
+import android.widget.Toast;
+
+import com.afollestad.materialdialogs.MaterialDialog;
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.activities.PreferencesActivity;
+import com.amaze.filemanager.fragments.preference_fragments.specialpreferences.ColorPickerDialog;
+import com.amaze.filemanager.fragments.preference_fragments.specialpreferences.InvalidablePreferenceCategory;
+import com.amaze.filemanager.utils.Utils;
+import com.amaze.filemanager.utils.color.ColorPreference;
+import com.amaze.filemanager.utils.color.ColorUsage;
+
+import java.util.List;
+
+/**
+ * This class uses two sections, so that there doesn't need to be two different Fragments.
+ * For sections info check switchSections() below.
+ *
+ * Created by Arpit on 21-06-2015 edited by Emmanuel Messulam <emmanuelbendavid@gmail.com>
+ */
+public class ColorPref extends PreferenceFragment implements Preference.OnPreferenceClickListener {
+
+    private static final int SECTION_0 = 0, SECTION_1 = 1;
+
+    private static final String KEY_PRESELECTED_CONFIGS = "preselectedconfigs";
+    private static final String KEY_COLOREDNAV = "colorednavigation";
+
+    private static final String[] PREFERENCE_KEYS_SECTION_0 = {KEY_COLOREDNAV,
+            "selectcolorconfig"};
+    private static final String[] PREFERENCE_KEYS_SECTION_1 = {KEY_PRESELECTED_CONFIGS,
+            PreferencesConstants.PREFERENCE_SKIN, PreferencesConstants.PREFERENCE_SKIN_TWO,
+            PreferencesConstants.PREFERENCE_ACCENT, PreferencesConstants.PREFERENCE_ICON_SKIN};
+
+    private static final String KEY_SECTION = "section";
+
+    private int currentSection = SECTION_0;
+
+    private MaterialDialog dialog;
+    private SharedPreferences sharedPref;
+    private PreferencesActivity activity;
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        activity = (PreferencesActivity) getActivity();
+        sharedPref = PreferenceManager.getDefaultSharedPreferences(getActivity());
+
+        if(savedInstanceState == null) {
+            loadSection0();
+            reloadListeners();
+        } else {
+            onRestoreInstanceState(savedInstanceState);
+        }
+    }
+
+    @Override
+    public void onPause() {
+        if (dialog != null) dialog.dismiss();
+        super.onPause();
+    }
+
+    /**
+     * Deal with the "up" button going to last fragment, instead of section 0.
+     */
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == android.R.id.home && currentSection != SECTION_0) {
+            switchSections();
+            return true;
+        }
+
+        return super.onOptionsItemSelected(item);
+    }
+
+    public boolean onBackPressed() {
+        if(currentSection != SECTION_0) {
+            switchSections();
+            return true;//dealt with click
+        } else {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean onPreferenceClick(final Preference preference) {
+        switch(preference.getKey()) {
+            case KEY_COLOREDNAV:
+                if (activity != null) activity.setChanged();
+                invalidateEverything();
+                break;
+            case PreferencesConstants.PREFERENCE_SKIN:
+            case PreferencesConstants.PREFERENCE_SKIN_TWO:
+            case PreferencesConstants.PREFERENCE_ACCENT:
+            case PreferencesConstants.PREFERENCE_ICON_SKIN:
+                final ColorUsage usage = ColorUsage.fromString(preference.getKey());
+                if (usage != null) {
+                    ColorAdapter adapter = new ColorAdapter(getActivity(), ColorPreference.availableColors, usage);
+
+                    GridView v = (GridView) getActivity().getLayoutInflater().inflate(R.layout.dialog_grid, null);
+                    v.setAdapter(adapter);
+                    v.setOnItemClickListener(adapter);
+
+                    int fab_skin = activity.getColorPreference().getColor(ColorUsage.ACCENT);
+                    dialog = new MaterialDialog.Builder(getActivity())
+                            .positiveText(R.string.cancel)
+                            .title(R.string.choose_color)
+                            .theme(activity.getAppTheme().getMaterialDialogTheme())
+                            .autoDismiss(true)
+                            .positiveColor(fab_skin)
+                            .neutralColor(fab_skin)
+                            .neutralText(R.string.defualt)
+                            .callback(new MaterialDialog.ButtonCallback() {
+                                @Override
+                                public void onNeutral(MaterialDialog dialog) {
+                                    super.onNeutral(dialog);
+                                    if (activity != null) activity.setChanged();
+                                    activity.getColorPreference()
+                                            .setRes(usage, usage.getDefaultColor())
+                                            .saveToPreferences(sharedPref);
+                                    invalidateEverything();
+                                }
+                            })
+                            .customView(v, false)
+                            .build();
+
+                    adapter.setDialog(dialog);
+                    dialog.show();
+                }
+                return false;
+            case "selectcolorconfig":
+                switchSections();
+                return true;
+        }
+
+        return false;
+    }
+
+    private void switchSections() {
+        getPreferenceScreen().removeAll();
+
+        if(currentSection == SECTION_0) {
+            currentSection = SECTION_1;
+            loadSection1();
+        } else if(currentSection == SECTION_1) {
+            currentSection = SECTION_0;
+            loadSection0();
+        }
+
+        reloadListeners();
+    }
+
+    private void loadSection0() {
+        addPreferencesFromResource(R.xml.color_prefs);
+        if (Build.VERSION.SDK_INT >= 21) {
+            findPreference(KEY_COLOREDNAV).setEnabled(true);
+        }
+    }
+
+    private void loadSection1() {
+        addPreferencesFromResource(R.xml.conficolor_prefs);
+
+        ColorPickerDialog selectedColors = (ColorPickerDialog) findPreference(KEY_PRESELECTED_CONFIGS);
+        invalidateColorPreference(selectedColors);
+        selectedColors.setColorPreference(activity.getColorPreference());
+        selectedColors.setListener(() -> {
+            if (activity != null) activity.setChanged();
+            checkCustomization();
+            invalidateEverything();
+
+            int colorPickerPref = sharedPref.getInt(PreferencesConstants.PREFERENCE_COLOR_CONFIG, ColorPickerDialog.NO_DATA);
+            if(colorPickerPref == ColorPickerDialog.RANDOM_INDEX) {
+                Toast.makeText(getActivity(), R.string.setRandom, Toast.LENGTH_LONG).show();
+            }
+        });
+
+        checkCustomization();
+    }
+
+    private void checkCustomization() {
+        boolean enableCustomization =
+                sharedPref.getInt(PreferencesConstants.PREFERENCE_COLOR_CONFIG, ColorPickerDialog.NO_DATA) == ColorPickerDialog.CUSTOM_INDEX;
+
+        findPreference(PreferencesConstants.PREFERENCE_SKIN).setEnabled(enableCustomization);
+        findPreference(PreferencesConstants.PREFERENCE_SKIN_TWO).setEnabled(enableCustomization);
+        findPreference(PreferencesConstants.PREFERENCE_ACCENT).setEnabled(enableCustomization);
+        findPreference(PreferencesConstants.PREFERENCE_ICON_SKIN).setEnabled(enableCustomization);
+    }
+
+    private void reloadListeners() {
+        for (final String PREFERENCE_KEY :
+                (currentSection == SECTION_0? PREFERENCE_KEYS_SECTION_0:PREFERENCE_KEYS_SECTION_1)) {
+            findPreference(PREFERENCE_KEY).setOnPreferenceClickListener(this);
+        }
+    }
+
+    private void invalidateEverything() {
+        activity.invalidateActionBar();
+        activity.invalidateStatusBar();
+        if(currentSection == SECTION_1) {
+            ColorPickerDialog selectedColors = (ColorPickerDialog) findPreference(KEY_PRESELECTED_CONFIGS);
+            if (selectedColors != null) {
+                invalidateColorPreference(selectedColors);
+                selectedColors.invalidateColors();
+            }
+
+            ((InvalidablePreferenceCategory) findPreference("category")).invalidate(activity.getColorPreference());
+        }
+    }
+
+    private void invalidateColorPreference(ColorPickerDialog selectedColors) {
+        int colorPickerPref = sharedPref.getInt(PreferencesConstants.PREFERENCE_COLOR_CONFIG, ColorPickerDialog.NO_DATA);
+        boolean isColor = colorPickerPref != ColorPickerDialog.CUSTOM_INDEX
+                && colorPickerPref != ColorPickerDialog.RANDOM_INDEX;
+
+        if(isColor) {
+            selectedColors.setColorsVisibility(View.VISIBLE);
+
+            int skin = activity.getColorPreference().getColor(ColorUsage.PRIMARY);
+            int skin_two = activity.getColorPreference().getColor(ColorUsage.PRIMARY_TWO);
+            int accent_skin = activity.getColorPreference().getColor(ColorUsage.ACCENT);
+            int icon_skin = activity.getColorPreference().getColor(ColorUsage.ICON_SKIN);
+
+            selectedColors.setColors(skin, skin_two, accent_skin, icon_skin);
+        } else{
+            selectedColors.setColorsVisibility(View.GONE);
+        }
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+
+        outState.putInt(KEY_SECTION, currentSection);
+    }
+
+    private void onRestoreInstanceState(Bundle inState) {
+        currentSection = inState.getInt(KEY_SECTION, SECTION_0);
+        if(currentSection == SECTION_0) {
+            loadSection0();
+            reloadListeners();
+        } else {
+            loadSection1();
+            reloadListeners();
+        }
+    }
+
+    private class ColorAdapter extends ArrayAdapter<Integer> implements AdapterView.OnItemClickListener {
+        private ColorUsage usage;
+        @ColorInt
+        private int selectedColor;
+        private MaterialDialog dialog;
+
+        public void setDialog(MaterialDialog b) {
+            this.dialog = b;
+        }
+
+        /**
+         * Constructor for adapter that handles the view creation of color chooser dialog in preferences
+         *
+         * @param context the context
+         * @param colors  array list of color hex values in form of string; for the views
+         * @param usage   the preference usage for setting new selected color preference value
+         */
+        ColorAdapter(Context context, List<Integer> colors, ColorUsage usage) {
+            super(context, R.layout.rowlayout, colors);
+            this.usage = usage;
+            this.selectedColor = activity.getColorPreference().getColor(usage);
+        }
+
+        @ColorInt
+        private int getColor(@ColorRes int colorRes) {
+            return Utils.getColor(getContext(), colorRes);
+        }
+
+        @ColorRes
+        private int getColorResAt(int position) {
+            Integer item = getItem(position);
+
+            if (item == null) {
+                return usage.getDefaultColor();
+            } else {
+                return item;
+            }
+        }
+
+        @NonNull
+        @Override
+        public View getView(final int position, View convertView, @NonNull ViewGroup parent) {
+            LayoutInflater inflater = (LayoutInflater) getContext().getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+            //TODO solve unconditional layout inflation
+            View rowView = inflater.inflate(R.layout.dialog_grid_item, parent, false);
+
+            int color = getColor(getColorResAt(position));
+
+            ImageView imageView = (ImageView) rowView.findViewById(R.id.icon);
+            if (color == selectedColor)
+                imageView.setImageResource(R.drawable.ic_checkmark_selected);
+            GradientDrawable gradientDrawable = (GradientDrawable) imageView.getBackground();
+
+            gradientDrawable.setColor(color);
+
+            return rowView;
+        }
+
+        @Override
+        public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+            int selectedColorRes = getColorResAt(position);
+
+            activity.getColorPreference().setRes(usage, selectedColorRes).saveToPreferences(sharedPref);
+
+            if (dialog != null) dialog.dismiss();
+        }
+    }
+}
+
+    
+    Sample 2:
+    
+    package com.amaze.filemanager.fragments.preference_fragments;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.preference.Preference;
+import android.preference.PreferenceFragment;
+import android.preference.PreferenceManager;
+import android.support.annotation.ColorInt;
+import android.support.annotation.ColorRes;
+import android.support.annotation.NonNull;
+import android.view.LayoutInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.GridView;
+import android.widget.ImageView;
+import android.widget.Toast;
+
+import com.afollestad.materialdialogs.MaterialDialog;
+import com.amaze.filemanager.R;
+import com.amaze.filemanager.activities.PreferencesActivity;
+import com.amaze.filemanager.fragments.preference_fragments.specialpreferences.ColorPickerDialog;
+import com.amaze.filemanager.fragments.preference_fragments.specialpreferences.InvalidablePreferenceCategory;
+import com.amaze.filemanager.utils.Utils;
+import com.amaze.filemanager.utils.color.ColorPreference;
+import com.amaze.filemanager.utils.color.ColorUsage;
+
+import java.util.List;
+
+/**
+ * This class uses two sections, so that there doesn't need to be two different Fragments.
+ * For sections info check switchSections() below.
+ *
+ * Created by Arpit on 21-06-2015 edited by Emmanuel Messulam <emmanuelbendavid@gmail.com>
+ */
+public class ColorPref extends PreferenceFragment implements Preference.OnPreferenceClickListener {
+
+    private static final int SECTION_0 = 0, SECTION_1 = 1;
+
+    private static final String KEY_PRESELECTED_CONFIGS = "preselectedconfigs";
+    private static final String KEY_COLOREDNAV = "colorednavigation";
+
+    private static final String[] PREFERENCE_KEYS_SECTION_0 = {KEY_COLOREDNAV,
+            "selectcolorconfig"};
+    private static final String[] PREFERENCE_KEYS_SECTION_1 = {KEY_PRESELECTED_CONFIGS,
+            PreferencesConstants.PREFERENCE_SKIN, PreferencesConstants.PREFERENCE_SKIN_TWO,
+            PreferencesConstants.PREFERENCE_ACCENT, PreferencesConstants.PREFERENCE_ICON_SKIN};
+
+    private int currentSection = SECTION_0;
+
+    private MaterialDialog dialog;
+    private SharedPreferences sharedPref;
+    private PreferencesActivity activity;
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        activity = (PreferencesActivity) getActivity();
+        sharedPref = PreferenceManager.getDefaultSharedPreferences(getActivity());
+
+        loadSection0();
+        reloadListeners();
+    }
+
+    @Override
+    public void onPause() {
+        if (dialog != null) dialog.dismiss();
+        super.onPause();
+    }
+
+    /**
+     * Deal with the "up" button going to last fragment, instead of section 0.
+     */
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == android.R.id.home && currentSection != SECTION_0) {
+            switchSections();
+            return true;
+        }
+
+        return super.onOptionsItemSelected(item);
+    }
+
+    public boolean onBackPressed() {
+        if(currentSection != SECTION_0) {
+            switchSections();
+            return true;//dealt with click
+        } else {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean onPreferenceClick(final Preference preference) {
+        switch(preference.getKey()) {
+            case KEY_COLOREDNAV:
+                if (activity != null) activity.setChanged();
+                invalidateEverything();
+                break;
+            case PreferencesConstants.PREFERENCE_SKIN:
+            case PreferencesConstants.PREFERENCE_SKIN_TWO:
+            case PreferencesConstants.PREFERENCE_ACCENT:
+            case PreferencesConstants.PREFERENCE_ICON_SKIN:
+                final ColorUsage usage = ColorUsage.fromString(preference.getKey());
+                if (usage != null) {
+                    ColorAdapter adapter = new ColorAdapter(getActivity(), ColorPreference.availableColors, usage);
+
+                    GridView v = (GridView) getActivity().getLayoutInflater().inflate(R.layout.dialog_grid, null);
+                    v.setAdapter(adapter);
+                    v.setOnItemClickListener(adapter);
+
+                    int fab_skin = activity.getColorPreference().getColor(ColorUsage.ACCENT);
+                    dialog = new MaterialDialog.Builder(getActivity())
+                            .positiveText(R.string.cancel)
+                            .title(R.string.choose_color)
+                            .theme(activity.getAppTheme().getMaterialDialogTheme())
+                            .autoDismiss(true)
+                            .positiveColor(fab_skin)
+                            .neutralColor(fab_skin)
+                            .neutralText(R.string.defualt)
+                            .callback(new MaterialDialog.ButtonCallback() {
+                                @Override
+                                public void onNeutral(MaterialDialog dialog) {
+                                    super.onNeutral(dialog);
+                                    if (activity != null) activity.setChanged();
+                                    activity.getColorPreference()
+                                            .setRes(usage, usage.getDefaultColor())
+                                            .saveToPreferences(sharedPref);
+                                    invalidateEverything();
+                                }
+                            })
+                            .customView(v, false)
+                            .build();
+
+                    adapter.setDialog(dialog);
+                    dialog.show();
+                }
+                return false;
+            case "selectcolorconfig":
+                switchSections();
+                return true;
+        }
+
+        return false;
+    }
+
+    private void switchSections() {
+        getPreferenceScreen().removeAll();
+
+        if(currentSection == SECTION_0) {
+            currentSection = SECTION_1;
+            loadSection1();
+        } else if(currentSection == SECTION_1) {
+            currentSection = SECTION_0;
+            loadSection0();
+        }
+
+        reloadListeners();
+    }
+
+    private void loadSection0() {
+        addPreferencesFromResource(R.xml.color_prefs);
+        if (Build.VERSION.SDK_INT >= 21) {
+            findPreference(KEY_COLOREDNAV).setEnabled(true);
+        }
+    }
+
+    private void loadSection1() {
+        addPreferencesFromResource(R.xml.conficolor_prefs);
+
+        ColorPickerDialog selectedColors = (ColorPickerDialog) findPreference(KEY_PRESELECTED_CONFIGS);
+        invalidateColorPreference(selectedColors);
+        selectedColors.setColorPreference(activity.getColorPreference());
+        selectedColors.setListener(() -> {
+            if (activity != null) activity.setChanged();
+            checkCustomization();
+            invalidateEverything();
+
+            int colorPickerPref = sharedPref.getInt(PreferencesConstants.PREFERENCE_COLOR_CONFIG, ColorPickerDialog.NO_DATA);
+            if(colorPickerPref == ColorPickerDialog.RANDOM_INDEX) {
+                Toast.makeText(getActivity(), R.string.setRandom, Toast.LENGTH_LONG).show();
+            }
+        });
+
+        checkCustomization();
+    }
+
+    private void checkCustomization() {
+        boolean enableCustomization =
+                sharedPref.getInt(PreferencesConstants.PREFERENCE_COLOR_CONFIG, ColorPickerDialog.NO_DATA) == ColorPickerDialog.CUSTOM_INDEX;
+
+        findPreference(PreferencesConstants.PREFERENCE_SKIN).setEnabled(enableCustomization);
+        findPreference(PreferencesConstants.PREFERENCE_SKIN_TWO).setEnabled(enableCustomization);
+        findPreference(PreferencesConstants.PREFERENCE_ACCENT).setEnabled(enableCustomization);
+        findPreference(PreferencesConstants.PREFERENCE_ICON_SKIN).setEnabled(enableCustomization);
+    }
+
+    private void reloadListeners() {
+        for (final String PREFERENCE_KEY :
+                (currentSection == SECTION_0? PREFERENCE_KEYS_SECTION_0:PREFERENCE_KEYS_SECTION_1)) {
+            findPreference(PREFERENCE_KEY).setOnPreferenceClickListener(this);
+        }
+    }
+
+    private void invalidateEverything() {
+        activity.invalidateActionBar();
+        activity.invalidateStatusBar();
+        if(currentSection == SECTION_1) {
+            ColorPickerDialog selectedColors = (ColorPickerDialog) findPreference(KEY_PRESELECTED_CONFIGS);
+            if (selectedColors != null) {
+                invalidateColorPreference(selectedColors);
+                selectedColors.invalidateColors();
+            }
+
+            ((InvalidablePreferenceCategory) findPreference("category")).invalidate(activity.getColorPreference());
+        }
+    }
+
+    private void invalidateColorPreference(ColorPickerDialog selectedColors) {
+        int colorPickerPref = sharedPref.getInt(PreferencesConstants.PREFERENCE_COLOR_CONFIG, ColorPickerDialog.NO_DATA);
+        boolean isColor = colorPickerPref != ColorPickerDialog.CUSTOM_INDEX
+                && colorPickerPref != ColorPickerDialog.RANDOM_INDEX;
+
+        if(isColor) {
+            selectedColors.setColorsVisibility(View.VISIBLE);
+
+            int skin = activity.getColorPreference().getColor(ColorUsage.PRIMARY);
+            int skin_two = activity.getColorPreference().getColor(ColorUsage.PRIMARY_TWO);
+            int accent_skin = activity.getColorPreference().getColor(ColorUsage.ACCENT);
+            int icon_skin = activity.getColorPreference().getColor(ColorUsage.ICON_SKIN);
+
+            selectedColors.setColors(skin, skin_two, accent_skin, icon_skin);
+        } else{
+            selectedColors.setColorsVisibility(View.GONE);
+        }
+    }
+
+    private class ColorAdapter extends ArrayAdapter<Integer> implements AdapterView.OnItemClickListener {
+        private ColorUsage usage;
+        @ColorInt
+        private int selectedColor;
+        private MaterialDialog dialog;
+
+        public void setDialog(MaterialDialog b) {
+            this.dialog = b;
+        }
+
+        /**
+         * Constructor for adapter that handles the view creation of color chooser dialog in preferences
+         *
+         * @param context the context
+         * @param colors  array list of color hex values in form of string; for the views
+         * @param usage   the preference usage for setting new selected color preference value
+         */
+        ColorAdapter(Context context, List<Integer> colors, ColorUsage usage) {
+            super(context, R.layout.rowlayout, colors);
+            this.usage = usage;
+            this.selectedColor = activity.getColorPreference().getColor(usage);
+        }
+
+        @ColorInt
+        private int getColor(@ColorRes int colorRes) {
+            return Utils.getColor(getContext(), colorRes);
+        }
+
+        @ColorRes
+        private int getColorResAt(int position) {
+            Integer item = getItem(position);
+
+            if (item == null) {
+                return usage.getDefaultColor();
+            } else {
+                return item;
+            }
+        }
+
+        @NonNull
+        @Override
+        public View getView(final int position, View convertView, @NonNull ViewGroup parent) {
+            LayoutInflater inflater = (LayoutInflater) getContext().getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+            //TODO solve unconditional layout inflation
+            View rowView = inflater.inflate(R.layout.dialog_grid_item, parent, false);
+
+            int color = getColor(getColorResAt(position));
+
+            ImageView imageView = (ImageView) rowView.findViewById(R.id.icon);
+            if (color == selectedColor)
+                imageView.setImageResource(R.drawable.ic_checkmark_selected);
+            GradientDrawable gradientDrawable = (GradientDrawable) imageView.getBackground();
+
+            gradientDrawable.setColor(color);
+
+            return rowView;
+        }
+
+        @Override
+        public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+            int selectedColorRes = getColorResAt(position);
+
+            activity.getColorPreference().setRes(usage, selectedColorRes).saveToPreferences(sharedPref);
+
+            if (dialog != null) dialog.dismiss();
+        }
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+1

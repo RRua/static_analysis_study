@@ -1,0 +1,599 @@
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    /* SeekableMediaPlayer.java
+
+   Copyright (c) 2010 Ethan Chen
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License along
+   with this program; if not, write to the Free Software Foundation, Inc.,
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
+
+package com.intervigil.micdroid;
+
+import android.media.MediaPlayer;
+import android.media.MediaPlayer.OnCompletionListener;
+import android.os.Handler;
+import android.os.Message;
+import android.widget.SeekBar;
+import android.widget.SeekBar.OnSeekBarChangeListener;
+
+import java.io.FileInputStream;
+import java.io.IOException;
+
+public class SeekableMediaPlayer {
+
+    private static final int REFRESH = 1;
+    private static final int DEFAULT_INCREMENT = 500;
+
+    private MediaPlayer mediaPlayer;
+    private SeekBar seekBar;
+    private RefreshHandler refreshHandler;
+
+    private boolean isPaused;
+
+    public SeekableMediaPlayer(String filePath, SeekBar seekBar) {
+        this.seekBar = seekBar;
+        this.seekBar.setOnSeekBarChangeListener(mediaSeekListener);
+
+        refreshHandler = new RefreshHandler();
+
+        mediaPlayer = new MediaPlayer();
+        mediaPlayer.setOnCompletionListener(playbackCompletionListener);
+
+        try {
+            // mediaPlayer seems to like file descriptors a lot more than giving
+            // it a file path
+            FileInputStream file = new FileInputStream(filePath);
+            mediaPlayer.setDataSource(file.getFD());
+            mediaPlayer.prepare();
+            file.close();
+        } catch (IllegalArgumentException e) {
+            // TODO Auto-generated catch block
+            e.printStackTrace();
+        } catch (IllegalStateException e) {
+            // TODO Auto-generated catch block
+            e.printStackTrace();
+        } catch (IOException e) {
+            // TODO Auto-generated catch block
+            e.printStackTrace();
+        }
+
+        isPaused = false;
+    }
+
+    public void bindSeekBar(SeekBar seekBar) {
+        this.seekBar = seekBar;
+        this.seekBar.setOnSeekBarChangeListener(mediaSeekListener);
+    }
+
+    public void play() {
+        if (!mediaPlayer.isPlaying() || isPaused) {
+            mediaPlayer.start();
+
+            isPaused = false;
+
+            long refreshDelay = onRefresh();
+            queueNextRefresh(refreshDelay);
+        }
+    }
+
+    public void pause() {
+        if (mediaPlayer.isPlaying()) {
+            mediaPlayer.pause();
+
+            isPaused = true;
+        }
+    }
+
+    public void stop() {
+        if (mediaPlayer.isPlaying() || isPaused) {
+            try {
+                mediaPlayer.stop();
+                mediaPlayer.prepare();
+                mediaPlayer.seekTo(0);
+            } catch (IllegalStateException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            } catch (IOException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            }
+
+            isPaused = false;
+        }
+    }
+
+    public void close() {
+        if (mediaPlayer != null) {
+            if (mediaPlayer.isPlaying()) {
+                mediaPlayer.stop();
+            }
+            mediaPlayer.release();
+        }
+        mediaPlayer = null;
+
+        refreshHandler.removeMessages(REFRESH);
+
+        isPaused = true;
+    }
+
+    private OnSeekBarChangeListener mediaSeekListener = new OnSeekBarChangeListener() {
+
+        public void onStopTrackingTouch(SeekBar seekBar) {
+            if (isPaused) {
+                play();
+            }
+        }
+
+        public void onStartTrackingTouch(SeekBar seekBar) {
+            if (mediaPlayer.isPlaying()) {
+                pause();
+            }
+        }
+
+        public void onProgressChanged(SeekBar seekBar, int progress,
+                                      boolean fromUser) {
+            if (fromUser) {
+                int progressMs = (progress * mediaPlayer.getDuration())
+                        / seekBar.getMax();
+                mediaPlayer.seekTo(progressMs);
+            }
+        }
+    };
+
+    private OnCompletionListener playbackCompletionListener = new OnCompletionListener() {
+        public void onCompletion(MediaPlayer mp) {
+            try {
+                mp.stop();
+                mp.prepare();
+            } catch (IllegalStateException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            } catch (IOException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            }
+        }
+    };
+
+    private class RefreshHandler extends Handler {
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case REFRESH:
+                    long delay = onRefresh();
+                    queueNextRefresh(delay);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    private void queueNextRefresh(long delay) {
+        if (mediaPlayer.isPlaying()) {
+            Message msg = refreshHandler.obtainMessage(REFRESH);
+            refreshHandler.removeMessages(REFRESH);
+            refreshHandler.sendMessageDelayed(msg, delay);
+        }
+    }
+
+    private long onRefresh() {
+        if (mediaPlayer != null && mediaPlayer.getDuration() > 0) {
+            int progress = (mediaPlayer.getCurrentPosition() * seekBar.getMax())
+                    / mediaPlayer.getDuration();
+            seekBar.setProgress((int) progress);
+        }
+        return DEFAULT_INCREMENT;
+    }
+}
+
+    
+    Sample 2:
+    
+    /* SeekableMediaPlayer.java
+
+   Copyright (c) 2010 Ethan Chen
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License along
+   with this program; if not, write to the Free Software Foundation, Inc.,
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
+
+package com.intervigil.micdroid;
+
+import android.media.MediaPlayer;
+import android.media.MediaPlayer.OnCompletionListener;
+import android.os.Handler;
+import android.os.Message;
+import android.widget.SeekBar;
+import android.widget.SeekBar.OnSeekBarChangeListener;
+
+import java.io.FileInputStream;
+import java.io.IOException;
+
+public class SeekableMediaPlayer {
+
+    private static final int REFRESH = 1;
+    private static final int DEFAULT_INCREMENT = 500;
+
+    private MediaPlayer mediaPlayer;
+    private SeekBar seekBar;
+    private RefreshHandler refreshHandler;
+
+    private boolean isPaused;
+
+    public SeekableMediaPlayer(String filePath, SeekBar seekBar) {
+        this.seekBar = seekBar;
+        this.seekBar.setOnSeekBarChangeListener(mediaSeekListener);
+
+        refreshHandler = new RefreshHandler();
+
+        mediaPlayer = new MediaPlayer();
+        mediaPlayer.setOnCompletionListener(playbackCompletionListener);
+
+        try {
+            // mediaPlayer seems to like file descriptors a lot more than giving
+            // it a file path
+            FileInputStream file = new FileInputStream(filePath);
+            mediaPlayer.setDataSource(file.getFD());
+            mediaPlayer.prepare();
+            file.close();
+        } catch (IllegalArgumentException e) {
+            // TODO Auto-generated catch block
+            e.printStackTrace();
+        } catch (IllegalStateException e) {
+            // TODO Auto-generated catch block
+            e.printStackTrace();
+        } catch (IOException e) {
+            // TODO Auto-generated catch block
+            e.printStackTrace();
+        }
+
+        isPaused = false;
+    }
+
+    public void bindSeekBar(SeekBar seekBar) {
+        this.seekBar = seekBar;
+        this.seekBar.setOnSeekBarChangeListener(mediaSeekListener);
+    }
+
+    public void play() {
+        if (!mediaPlayer.isPlaying() || isPaused) {
+            mediaPlayer.start();
+
+            isPaused = false;
+
+            long refreshDelay = onRefresh();
+            queueNextRefresh(refreshDelay);
+        }
+    }
+
+    public void pause() {
+        if (mediaPlayer.isPlaying()) {
+            mediaPlayer.pause();
+
+            isPaused = true;
+        }
+    }
+
+    public void stop() {
+        if (mediaPlayer.isPlaying() || isPaused) {
+            try {
+                mediaPlayer.stop();
+                mediaPlayer.prepare();
+                mediaPlayer.seekTo(0);
+            } catch (IllegalStateException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            } catch (IOException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            }
+
+            isPaused = false;
+        }
+    }
+
+    public void close() {
+        if (mediaPlayer != null) {
+            if (mediaPlayer.isPlaying()) {
+                mediaPlayer.stop();
+            }
+            mediaPlayer.release();
+        }
+        mediaPlayer = null;
+
+        refreshHandler.removeMessages(REFRESH);
+
+        isPaused = true;
+    }
+
+    private OnSeekBarChangeListener mediaSeekListener = new OnSeekBarChangeListener() {
+
+        public void onStopTrackingTouch(SeekBar seekBar) {
+            if (isPaused) {
+                play();
+            }
+        }
+
+        public void onStartTrackingTouch(SeekBar seekBar) {
+            if (mediaPlayer.isPlaying()) {
+                pause();
+            }
+        }
+
+        public void onProgressChanged(SeekBar seekBar, int progress,
+                                      boolean fromUser) {
+            if (fromUser) {
+                int progressMs = (progress * mediaPlayer.getDuration())
+                        / seekBar.getMax();
+                mediaPlayer.seekTo(progressMs);
+            }
+        }
+    };
+
+    private OnCompletionListener playbackCompletionListener = new OnCompletionListener() {
+        public void onCompletion(MediaPlayer mp) {
+            try {
+                mp.stop();
+                mp.prepare();
+            } catch (IllegalStateException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            } catch (IOException e) {
+                // TODO Auto-generated catch block
+                e.printStackTrace();
+            }
+        }
+    };
+
+    private class RefreshHandler extends Handler {
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case REFRESH:
+                    long delay = onRefresh();
+                    queueNextRefresh(delay);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    private void queueNextRefresh(long delay) {
+        if (mediaPlayer.isPlaying()) {
+            Message msg = refreshHandler.obtainMessage(REFRESH);
+            refreshHandler.removeMessages(REFRESH);
+            refreshHandler.sendMessageDelayed(msg, delay);
+        }
+    }
+
+    private long onRefresh() {
+        if (mediaPlayer != null && mediaPlayer.getDuration() > 0) {
+            int progress = (mediaPlayer.getCurrentPosition() * seekBar.getMax())
+                    / mediaPlayer.getDuration();
+            seekBar.setProgress((int) progress);
+        }
+        return DEFAULT_INCREMENT;
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+
+    Analyze the following alternative solutions for Android.
+    Sample 1:
+    package com.innodroid.mongobrowser.ui;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.util.MongoHelper;
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.util.SafeAsyncTask;
+
+import butterknife.Bind;
+
+public class DocumentEditFragment extends BaseFragment {
+	@Bind(R.id.document_edit_content) EditText mContentEdit;
+
+	private String mCollectionName;
+
+    public DocumentEditFragment() {
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+    	super.onCreate(savedInstanceState);
+
+    	mCollectionName = getArguments().getString(Constants.ARG_COLLECTION_NAME);
+
+    	setHasOptionsMenu(true);
+    }
+    
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+    	View view = super.onCreateView(R.layout.fragment_document_edit, inflater, container, savedInstanceState);
+
+    	String json = getArguments().getString(Constants.ARG_DOCUMENT_CONTENT);
+    	mContentEdit.setText(json);
+		getActivity().setProgressBarIndeterminateVisibility(false);
+
+        return view;
+    }
+    
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.document_edit_menu, menu);
+    }    
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+    	switch (item.getItemId()) {
+    		case R.id.menu_document_edit_save:
+    			new SaveDocumentTask().execute(mContentEdit.getText().toString());
+    			return true;
+    		default:
+    	    	return super.onOptionsItemSelected(item);    		
+    	}
+    }
+    
+    public class SaveDocumentTask extends SafeAsyncTask<String, Void, String> {
+    	public SaveDocumentTask() {
+			super(getActivity());
+		}
+
+		@Override
+		protected String safeDoInBackground(String... content) {
+			return MongoHelper.saveDocument(mCollectionName, content[0]);
+		}
+		
+		@Override
+		protected void safeOnPostExecute(String result) {			
+			Events.postDocumentEdited(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Save";
+		}
+		
+		@Override
+		protected String getProgressMessage() {
+			return "Saving";
+		}
+    }
+}
+
+    
+    Sample 2:
+    
+    package com.innodroid.mongobrowser.ui;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.util.MongoHelper;
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.util.SafeAsyncTask;
+
+import butterknife.Bind;
+
+public class DocumentEditFragment extends BaseFragment {
+	@Bind(R.id.document_edit_content) EditText mContentEdit;
+
+	private String mCollectionName;
+
+    public DocumentEditFragment() {
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+    	super.onCreate(savedInstanceState);
+
+    	mCollectionName = getArguments().getString(Constants.ARG_COLLECTION_NAME);
+
+    	setHasOptionsMenu(true);
+    }
+    
+    @Override
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+    	View view = super.onCreateView(R.layout.fragment_document_edit, inflater, container, savedInstanceState);
+
+    	String json = getArguments().getString(Constants.ARG_DOCUMENT_CONTENT);
+    	mContentEdit.setText(json);
+		getActivity().setProgressBarIndeterminateVisibility(false);
+
+        return view;
+    }
+    
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.document_edit_menu, menu);
+    }    
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+    	switch (item.getItemId()) {
+    		case R.id.menu_document_edit_save:
+    			new SaveDocumentTask().execute(mContentEdit.getText().toString());
+    			return true;
+    		default:
+    	    	return super.onOptionsItemSelected(item);    		
+    	}
+    }
+    
+    public class SaveDocumentTask extends SafeAsyncTask<String, Void, String> {
+    	public SaveDocumentTask() {
+			super(getActivity());
+		}
+
+		@Override
+		protected String safeDoInBackground(String... content) {
+			return MongoHelper.saveDocument(mCollectionName, content[0]);
+		}
+		
+		@Override
+		protected void safeOnPostExecute(String result) {			
+			Events.postDocumentEdited(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Save";
+		}
+		
+		@Override
+		protected String getProgressMessage() {
+			return "Saving";
+		}
+    }
+}
+
+
+     I want to know which option is the most efficient. Respond with only one of the following options: "1" or "2", without any additional explanations
+    
+1

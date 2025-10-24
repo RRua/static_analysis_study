@@ -1,0 +1,136 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    And the following code to be analyzed:
+    
+    package com.gabm.tapandturn.sensors;
+
+import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.view.OrientationEventListener;
+
+import com.gabm.tapandturn.TapAndTurnApplication;
+import com.gabm.tapandturn.settings.SettingsKeys;
+
+/**
+ * Created by gabm on 30.10.16.
+ */
+
+// borrowed from: http://stackoverflow.com/questions/9021890/get-phone-orientation-but-fix-screen-orientation-to-portrait
+public class PhysicalOrientationSensor extends OrientationEventListener {
+
+    private int curScreenOrientation;
+    private OrientationListener listener;
+
+    public PhysicalOrientationSensor(Context context, int rate, OrientationListener listener) {
+        super(context, rate);
+        setListener(listener);
+    }
+
+    public PhysicalOrientationSensor(Context context, int rate) {
+        super(context, rate);
+    }
+
+    public PhysicalOrientationSensor(Context context) {
+        super(context);
+    }
+
+    @Override
+    public void onOrientationChanged(int orientation) {
+        if (orientation == -1){
+            return;
+        }
+
+        int newOrientation;
+        if (orientation >= 60 && orientation <= 140){
+            newOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+        } else if (orientation >= 140 && orientation <= 220) {
+            newOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT;
+        } else if (orientation >= 220 && orientation <= 300) {
+            newOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+        } else {
+            newOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        }
+
+        if(newOrientation != curScreenOrientation) {
+
+            // if the device is in reverse portrait mode
+            if (newOrientation == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT)
+                // and reverse portrait mode got disabled
+                if (!TapAndTurnApplication.settings.getBoolean(SettingsKeys.USE_REVERSE_PORTRAIT, false))
+                    // then ignore
+                    return;
+
+            curScreenOrientation = newOrientation;
+            if(listener != null){
+                listener.onOrientationChange(curScreenOrientation);
+            }
+        }
+    }
+
+    public void setListener(OrientationListener listener){
+        this.listener = listener;
+    }
+
+    public int getCurScreenOrientation(){
+        return curScreenOrientation;
+    }
+
+    public interface OrientationListener {
+        void onOrientationChange(int screenOrientation);
+    }
+}
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the PhysicalOrientationSensor class has a LeakingInnerClass issue. From what I remember, this issue happens when non-static inner classes hold a reference to their outer class, which can cause memory leaks, especially in Android where Activities might get destroyed but the inner class keeps them alive.  Looking at the code, PhysicalOrientationSensor extends OrientationEventListener. It has a listener interface and a setListener method. The onOrientationChanged method calls this listener if it's not null.   I don't see any inner classes in this code. PhysicalOrientationSensor itself is a top-level class, not an inner class. It doesn't have any nested classes either. So, since there are no inner classes, there's nothing that could be holding a reference to an outer Activity or Context in a way that would cause a leak.  Wait, but the listener is set by the user. If someone passes an Activity as the listener, that could cause a leak if not handled properly. But that's more about how the listener is used elsewhere, not about PhysicalOrientationSensor itself having a leaking inner class.  So, in this case, since there are no inner classes, the LeakingInnerClass issue doesn't exist here.   The PhysicalOrientationSensor class does not contain any inner classes, so the LeakingInnerClass issue does not exist in this code.  Does not exist

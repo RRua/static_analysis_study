@@ -1,0 +1,403 @@
+
+    Given the following performance issue:
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package axp.tool.apkextractor;
+
+import android.app.Activity;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.support.v7.widget.RecyclerView;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.View.OnClickListener;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class ApkList extends RecyclerView.Adapter<ApkList.ViewHolder> {
+	private ArrayList<ApplicationInfo> list            = new ArrayList<ApplicationInfo>();
+	private ExecutorService            executorService = Executors.newFixedThreadPool(5);
+	private Handler                    handler         = new Handler();
+	public       Activity       mActivity;
+	public final PackageManager pm;
+
+	private Map<String, String>   cache_appName = Collections.synchronizedMap(new LinkedHashMap<String, String>(10, 1.5f, true));
+	private Map<String, Drawable> cache_appIcon = Collections.synchronizedMap(new LinkedHashMap<String, Drawable>(10, 1.5f, true));
+
+	public ApkList(Activity activity) {
+		this.pm = activity.getPackageManager();
+		mActivity = activity;
+	}
+
+	class InfoLoader implements Runnable {
+		private       ViewHolder      viewHolder;
+		private       ApplicationInfo applicationInfo;
+		final private PackageManager  packageManager;
+
+		public InfoLoader(final PackageManager pm, ViewHolder h, ApplicationInfo info) {
+			packageManager = pm;
+			viewHolder = h;
+			applicationInfo = info;
+		}
+
+		@Override
+		public void run() {
+			boolean first = true;
+			do {
+				try {
+					final String appName = (String)applicationInfo.loadLabel(packageManager);
+					final Drawable icon = applicationInfo.loadIcon(packageManager);
+					cache_appName.put(applicationInfo.packageName, appName);
+					cache_appIcon.put(applicationInfo.packageName, icon);
+					handler.post(new Runnable() {
+						@Override
+						public void run() {
+							viewHolder.txtAppName.setText(appName);
+							viewHolder.imgIcon.setImageDrawable(icon);
+						}
+					});
+
+
+				} catch (OutOfMemoryError ex) {
+					cache_appIcon.clear();
+					cache_appName.clear();
+					if (first) {
+						first = false;
+						continue;
+					}
+				}
+				break;
+			} while (true);
+		}
+	}
+
+	static class ViewHolder extends RecyclerView.ViewHolder implements OnClickListener {
+		public  TextView  txtPackageName;
+		public  ImageView imgIcon;
+		public  TextView  txtAppName;
+		private ApkList   adapter;
+
+		public ViewHolder(View v, ApkList adapter) {
+			super(v);
+			this.adapter = adapter;
+			txtPackageName = (TextView)v.findViewById(R.id.txtPackageName);
+			imgIcon = (ImageView)v.findViewById(R.id.imgIcon);
+			txtAppName = (TextView)v.findViewById(R.id.txtAppName);
+			v.setOnClickListener(this);
+		}
+
+		@Override
+		public void onClick(View v) {
+			ApplicationInfo item = adapter.getItem(getPosition());
+			new Extractor(adapter.mActivity).extract(item);
+		}
+	}
+
+	@Override
+	public ViewHolder onCreateViewHolder(ViewGroup viewGroup, int i) {
+		return new ViewHolder(LayoutInflater.from(viewGroup.getContext()).inflate(R.layout.list_item, viewGroup, false), this);
+	}
+
+	@Override
+	public void onBindViewHolder(ViewHolder holder, int i) {
+		ApplicationInfo item = list.get(i);
+		holder.txtPackageName.setText(item.packageName);
+		if (cache_appIcon.containsKey(item.packageName) && cache_appName.containsKey(item.packageName)) {
+			holder.txtAppName.setText(cache_appName.get(item.packageName));
+			holder.imgIcon.setImageDrawable(cache_appIcon.get(item.packageName));
+		} else {
+			holder.txtAppName.setText(item.packageName);
+			holder.imgIcon.setImageDrawable(null);
+			executorService.submit(new InfoLoader(pm, holder, item));
+		}
+	}
+
+	public ApplicationInfo getItem(int pos) {
+		return list.get(pos);
+	}
+
+	@Override
+	public int getItemCount() {
+		return list.size();
+	}
+
+	public void addItem(ApplicationInfo item) {
+		list.add(item);
+		notifyDataSetChanged();
+	}
+}
+Does not exist
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2020-2022 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.utils;
+
+import org.junit.Test;
+
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+import androidx.annotation.NonNull;
+
+import static junit.framework.TestCase.assertTrue;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.fail;
+
+public class CloseableReadWriteLockTest {
+	static class WriteLocker extends Thread {
+		private final @NonNull CloseableReadWriteLock lock;
+		private boolean shutdown = false;
+
+		public WriteLocker(@NonNull CloseableReadWriteLock writeLock) {
+			this.lock = writeLock;
+		}
+
+		@Override
+		public void run() {
+			try (CloseableLock writeLock = this.lock.write()) {
+				while (!shutdown) {
+					try {
+						Thread.sleep(50);
+					} catch (InterruptedException ignored) { }
+				}
+			}
+		}
+
+		public void shutdown() {
+			this.shutdown = true;
+		}
+	}
+
+	@Test
+	public void testLockingType() {
+		final ReentrantReadWriteLock innerLock = new ReentrantReadWriteLock();
+		final CloseableReadWriteLock lock = new CloseableReadWriteLock(innerLock);
+
+		// Lock for reading
+		try (CloseableLock readLock = lock.read()) {
+			assertFalse(innerLock.isWriteLocked());
+		}
+
+		// Lock for writing
+		try (CloseableLock writeLock = lock.write()) {
+			assertTrue(innerLock.isWriteLocked());
+			assertTrue(innerLock.isWriteLockedByCurrentThread());
+		}
+	}
+
+	@Test
+	public void testWriteLock() throws InterruptedException {
+		final ReentrantReadWriteLock innerLock = new ReentrantReadWriteLock();
+		final Lock readLock = innerLock.readLock();
+		final Lock writeLock = innerLock.writeLock();
+
+		final WriteLocker t = new WriteLocker(new CloseableReadWriteLock(innerLock));
+
+		// Thread hasn't been started yet, locking should still work
+		assertFalse(innerLock.isWriteLocked());
+		writeLock.lock();
+		assertTrue(innerLock.isWriteLocked());
+		writeLock.unlock();
+		assertFalse(innerLock.isWriteLocked());
+
+		// Start thread, now the lock should be locked
+		t.start();
+		Thread.sleep(100);
+		assertTrue(innerLock.isWriteLocked());
+		assertFalse(readLock.tryLock(50, TimeUnit.MILLISECONDS));
+		assertFalse(writeLock.tryLock(50, TimeUnit.MILLISECONDS));
+
+		// Stop thread, this should unlock the lock
+		t.shutdown();
+		assertTrue(readLock.tryLock(100, TimeUnit.MILLISECONDS));
+		readLock.unlock();
+		assertTrue(writeLock.tryLock(50, TimeUnit.MILLISECONDS));
+		writeLock.unlock();
+	}
+
+	@Test
+	public void testAutoUnlocking() {
+		final ReentrantReadWriteLock innerLock = new ReentrantReadWriteLock();
+		final CloseableReadWriteLock lock = new CloseableReadWriteLock(innerLock);
+
+		try {
+			try (CloseableLock writeLock = lock.write()) {
+				assertTrue(innerLock.isWriteLocked());
+				assertTrue(innerLock.isWriteLockedByCurrentThread());
+				throw new RuntimeException("Oh no!!! Will it be unlocked?");
+			}
+		} catch (RuntimeException ignored) { }
+		assertFalse(innerLock.isWriteLocked());
+	}
+
+	@Test
+	public void testTry() throws InterruptedException {
+		final ReentrantReadWriteLock innerLock = new ReentrantReadWriteLock();
+		final CloseableReadWriteLock lock = new CloseableReadWriteLock(innerLock);
+
+		// Lock lock
+		final WriteLocker t = new WriteLocker(lock);
+		t.start();
+		Thread.sleep(100);
+
+		// Ensure it's locked
+		assertTrue(innerLock.isWriteLocked());
+		assertFalse(innerLock.isWriteLockedByCurrentThread());
+
+		// Try locking
+		try (CloseableLock locked = lock.tryWrite(100, TimeUnit.MILLISECONDS)) {
+			fail("Lock should not have been locked");
+		} catch (CloseableReadWriteLock.NotLocked notLocked) {
+			// Yep
+		}
+
+		// Unlock
+		t.shutdown();
+
+		// Try locking
+		try (CloseableLock locked = lock.tryWrite(100, TimeUnit.MILLISECONDS)) {
+			// Yep
+		} catch (CloseableReadWriteLock.NotLocked notLocked) {
+			fail("Lock should have been locked");
+		}
+	}
+}
+
+Does not exist

@@ -1,0 +1,908 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.fsck.k9.view;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.URL;
+import java.net.URLConnection;
+
+import android.app.Activity;
+import android.app.Fragment;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.AsyncTask;
+import android.os.Parcel;
+import android.os.Parcelable;
+import android.util.AttributeSet;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.ContextMenu;
+import android.view.ContextMenu.ContextMenuInfo;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.MenuItem.OnMenuItemClickListener;
+import android.view.View;
+import android.view.View.OnClickListener;
+import android.view.View.OnCreateContextMenuListener;
+import android.webkit.WebView;
+import android.webkit.WebView.HitTestResult;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.Toast;
+
+import com.fsck.k9.Account;
+import com.fsck.k9.K9;
+import com.fsck.k9.R;
+import com.fsck.k9.controller.MessagingController;
+import com.fsck.k9.controller.MessagingListener;
+import com.fsck.k9.crypto.PgpData;
+import com.fsck.k9.fragment.MessageViewFragment;
+import com.fsck.k9.helper.ClipboardManager;
+import com.fsck.k9.helper.Contacts;
+import com.fsck.k9.helper.FileHelper;
+import com.fsck.k9.helper.HtmlConverter;
+import com.fsck.k9.helper.UrlEncodingHelper;
+import com.fsck.k9.helper.Utility;
+import com.fsck.k9.mail.Address;
+import com.fsck.k9.mail.Flag;
+import com.fsck.k9.mail.Message;
+import com.fsck.k9.mail.MessagingException;
+import com.fsck.k9.mail.Multipart;
+import com.fsck.k9.mail.Part;
+import com.fsck.k9.mail.internet.MimeUtility;
+import com.fsck.k9.mailstore.LocalAttachmentBodyPart;
+import com.fsck.k9.mailstore.LocalMessage;
+import com.fsck.k9.provider.AttachmentProvider.AttachmentProviderColumns;
+
+import org.apache.commons.io.IOUtils;
+
+
+public class SingleMessageView extends LinearLayout implements OnClickListener,
+        MessageHeader.OnLayoutChangedListener, OnCreateContextMenuListener {
+    private static final int MENU_ITEM_LINK_VIEW = Menu.FIRST;
+    private static final int MENU_ITEM_LINK_SHARE = Menu.FIRST + 1;
+    private static final int MENU_ITEM_LINK_COPY = Menu.FIRST + 2;
+
+    private static final int MENU_ITEM_IMAGE_VIEW = Menu.FIRST;
+    private static final int MENU_ITEM_IMAGE_SAVE = Menu.FIRST + 1;
+    private static final int MENU_ITEM_IMAGE_COPY = Menu.FIRST + 2;
+
+    private static final int MENU_ITEM_PHONE_CALL = Menu.FIRST;
+    private static final int MENU_ITEM_PHONE_SAVE = Menu.FIRST + 1;
+    private static final int MENU_ITEM_PHONE_COPY = Menu.FIRST + 2;
+
+    private static final int MENU_ITEM_EMAIL_SEND = Menu.FIRST;
+    private static final int MENU_ITEM_EMAIL_SAVE = Menu.FIRST + 1;
+    private static final int MENU_ITEM_EMAIL_COPY = Menu.FIRST + 2;
+
+    private static final String[] ATTACHMENT_PROJECTION = new String[] {
+        AttachmentProviderColumns._ID,
+        AttachmentProviderColumns.DISPLAY_NAME
+    };
+    private static final int DISPLAY_NAME_INDEX = 1;
+
+
+    private MessageOpenPgpView mOpenPgpView;
+    private MessageWebView mMessageContentView;
+    private MessageHeader mHeaderContainer;
+    private LinearLayout mAttachments;
+    private Button mShowHiddenAttachments;
+    private LinearLayout mHiddenAttachments;
+    private View mShowPicturesAction;
+    private View mShowMessageAction;
+    private View mShowAttachmentsAction;
+    private boolean mShowPictures;
+    private boolean mHasAttachments;
+    private Button mDownloadRemainder;
+    private LayoutInflater mInflater;
+    private Contacts mContacts;
+    private AttachmentView.AttachmentFileDownloadCallback attachmentCallback;
+    private View mAttachmentsContainer;
+    private SavedState mSavedState;
+    private ClipboardManager mClipboardManager;
+    private String mText;
+
+
+    public void initialize(Fragment fragment) {
+        Activity activity = fragment.getActivity();
+        mMessageContentView = (MessageWebView) findViewById(R.id.message_content);
+        mMessageContentView.configure();
+        activity.registerForContextMenu(mMessageContentView);
+        mMessageContentView.setOnCreateContextMenuListener(this);
+
+        mHeaderContainer = (MessageHeader) findViewById(R.id.header_container);
+        mHeaderContainer.setOnLayoutChangedListener(this);
+
+        mAttachmentsContainer = findViewById(R.id.attachments_container);
+        mAttachments = (LinearLayout) findViewById(R.id.attachments);
+        mHiddenAttachments = (LinearLayout) findViewById(R.id.hidden_attachments);
+        mHiddenAttachments.setVisibility(View.GONE);
+        mShowHiddenAttachments = (Button) findViewById(R.id.show_hidden_attachments);
+        mShowHiddenAttachments.setVisibility(View.GONE);
+        mOpenPgpView = (MessageOpenPgpView) findViewById(R.id.layout_decrypt_openpgp);
+        mOpenPgpView.setFragment(fragment);
+        mOpenPgpView.setupChildViews();
+        mShowPicturesAction = findViewById(R.id.show_pictures);
+        mShowMessageAction = findViewById(R.id.show_message);
+
+        mShowAttachmentsAction = findViewById(R.id.show_attachments);
+
+        mShowPictures = false;
+
+        mContacts = Contacts.getInstance(activity);
+
+        mInflater = ((MessageViewFragment) fragment).getFragmentLayoutInflater();
+        mDownloadRemainder = (Button) findViewById(R.id.download_remainder);
+        mDownloadRemainder.setVisibility(View.GONE);
+        mAttachmentsContainer.setVisibility(View.GONE);
+        mMessageContentView.setVisibility(View.VISIBLE);
+
+        // the HTC version of WebView tries to force the background of the
+        // titlebar, which is really unfair.
+        TypedValue outValue = new TypedValue();
+        getContext().getTheme().resolveAttribute(R.attr.messageViewHeaderBackgroundColor, outValue, true);
+        mHeaderContainer.setBackgroundColor(outValue.data);
+        // also set background of the whole view (including the attachments view)
+        setBackgroundColor(outValue.data);
+
+        mShowHiddenAttachments.setOnClickListener(this);
+        mShowMessageAction.setOnClickListener(this);
+        mShowAttachmentsAction.setOnClickListener(this);
+        mShowPicturesAction.setOnClickListener(this);
+
+        mClipboardManager = ClipboardManager.getInstance(activity);
+    }
+
+    @Override
+    public void onCreateContextMenu(ContextMenu menu, View v, ContextMenuInfo menuInfo) {
+        super.onCreateContextMenu(menu);
+
+        WebView webview = (WebView) v;
+        WebView.HitTestResult result = webview.getHitTestResult();
+
+        if (result == null) {
+            return;
+        }
+
+        int type = result.getType();
+        Context context = getContext();
+
+        switch (type) {
+            case HitTestResult.SRC_ANCHOR_TYPE: {
+                final String url = result.getExtra();
+                OnMenuItemClickListener listener = new OnMenuItemClickListener() {
+                    @Override
+                    public boolean onMenuItemClick(MenuItem item) {
+                        switch (item.getItemId()) {
+                            case MENU_ITEM_LINK_VIEW: {
+                                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                                startActivityIfAvailable(getContext(), intent);
+                                break;
+                            }
+                            case MENU_ITEM_LINK_SHARE: {
+                                Intent intent = new Intent(Intent.ACTION_SEND);
+                                intent.setType("text/plain");
+                                intent.putExtra(Intent.EXTRA_TEXT, url);
+                                startActivityIfAvailable(getContext(), intent);
+                                break;
+                            }
+                            case MENU_ITEM_LINK_COPY: {
+                                String label = getContext().getString(
+                                        R.string.webview_contextmenu_link_clipboard_label);
+                                mClipboardManager.setText(label, url);
+                                break;
+                            }
+                        }
+                        return true;
+                    }
+                };
+
+                menu.setHeaderTitle(url);
+
+                menu.add(Menu.NONE, MENU_ITEM_LINK_VIEW, 0,
+                        context.getString(R.string.webview_contextmenu_link_view_action))
+                        .setOnMenuItemClickListener(listener);
+
+                menu.add(Menu.NONE, MENU_ITEM_LINK_SHARE, 1,
+                        context.getString(R.string.webview_contextmenu_link_share_action))
+                        .setOnMenuItemClickListener(listener);
+
+                menu.add(Menu.NONE, MENU_ITEM_LINK_COPY, 2,
+                        context.getString(R.string.webview_contextmenu_link_copy_action))
+                        .setOnMenuItemClickListener(listener);
+
+                break;
+            }
+            case HitTestResult.IMAGE_TYPE:
+            case HitTestResult.SRC_IMAGE_ANCHOR_TYPE: {
+                final String url = result.getExtra();
+                final boolean externalImage = url.startsWith("http");
+                OnMenuItemClickListener listener = new OnMenuItemClickListener() {
+                    @Override
+                    public boolean onMenuItemClick(MenuItem item) {
+                        switch (item.getItemId()) {
+                            case MENU_ITEM_IMAGE_VIEW: {
+                                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                                if (!externalImage) {
+                                    // Grant read permission if this points to our
+                                    // AttachmentProvider
+                                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                }
+                                startActivityIfAvailable(getContext(), intent);
+                                break;
+                            }
+                            case MENU_ITEM_IMAGE_SAVE: {
+                                new DownloadImageTask().execute(url);
+                                break;
+                            }
+                            case MENU_ITEM_IMAGE_COPY: {
+                                String label = getContext().getString(
+                                        R.string.webview_contextmenu_image_clipboard_label);
+                                mClipboardManager.setText(label, url);
+                                break;
+                            }
+                        }
+                        return true;
+                    }
+                };
+
+                menu.setHeaderTitle((externalImage) ?
+                        url : context.getString(R.string.webview_contextmenu_image_title));
+
+                menu.add(Menu.NONE, MENU_ITEM_IMAGE_VIEW, 0,
+                        context.getString(R.string.webview_contextmenu_image_view_action))
+                        .setOnMenuItemClickListener(listener);
+
+                menu.add(Menu.NONE, MENU_ITEM_IMAGE_SAVE, 1,
+                        (externalImage) ?
+                            context.getString(R.string.webview_contextmenu_image_download_action) :
+                            context.getString(R.string.webview_contextmenu_image_save_action))
+                        .setOnMenuItemClickListener(listener);
+
+                if (externalImage) {
+                    menu.add(Menu.NONE, MENU_ITEM_IMAGE_COPY, 2,
+                            context.getString(R.string.webview_contextmenu_image_copy_action))
+                            .setOnMenuItemClickListener(listener);
+                }
+
+                break;
+            }
+            case HitTestResult.PHONE_TYPE: {
+                final String phoneNumber = result.getExtra();
+                OnMenuItemClickListener listener = new OnMenuItemClickListener() {
+                    @Override
+                    public boolean onMenuItemClick(MenuItem item) {
+                        switch (item.getItemId()) {
+                            case MENU_ITEM_PHONE_CALL: {
+                                Uri uri = Uri.parse(WebView.SCHEME_TEL + phoneNumber);
+                                Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                                startActivityIfAvailable(getContext(), intent);
+                                break;
+                            }
+                            case MENU_ITEM_PHONE_SAVE: {
+                                Contacts contacts = Contacts.getInstance(getContext());
+                                contacts.addPhoneContact(phoneNumber);
+                                break;
+                            }
+                            case MENU_ITEM_PHONE_COPY: {
+                                String label = getContext().getString(
+                                        R.string.webview_contextmenu_phone_clipboard_label);
+                                mClipboardManager.setText(label, phoneNumber);
+                                break;
+                            }
+                        }
+
+                        return true;
+                    }
+                };
+
+                menu.setHeaderTitle(phoneNumber);
+
+                menu.add(Menu.NONE, MENU_ITEM_PHONE_CALL, 0,
+                        context.getString(R.string.webview_contextmenu_phone_call_action))
+                        .setOnMenuItemClickListener(listener);
+
+                menu.add(Menu.NONE, MENU_ITEM_PHONE_SAVE, 1,
+                        context.getString(R.string.webview_contextmenu_phone_save_action))
+                        .setOnMenuItemClickListener(listener);
+
+                menu.add(Menu.NONE, MENU_ITEM_PHONE_COPY, 2,
+                        context.getString(R.string.webview_contextmenu_phone_copy_action))
+                        .setOnMenuItemClickListener(listener);
+
+                break;
+            }
+            case WebView.HitTestResult.EMAIL_TYPE: {
+                final String email = result.getExtra();
+                OnMenuItemClickListener listener = new OnMenuItemClickListener() {
+                    @Override
+                    public boolean onMenuItemClick(MenuItem item) {
+                        switch (item.getItemId()) {
+                            case MENU_ITEM_EMAIL_SEND: {
+                                Uri uri = Uri.parse(WebView.SCHEME_MAILTO + email);
+                                Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                                startActivityIfAvailable(getContext(), intent);
+                                break;
+                            }
+                            case MENU_ITEM_EMAIL_SAVE: {
+                                Contacts contacts = Contacts.getInstance(getContext());
+                                contacts.createContact(new Address(email));
+                                break;
+                            }
+                            case MENU_ITEM_EMAIL_COPY: {
+                                String label = getContext().getString(
+                                        R.string.webview_contextmenu_email_clipboard_label);
+                                mClipboardManager.setText(label, email);
+                                break;
+                            }
+                        }
+
+                        return true;
+                    }
+                };
+
+                menu.setHeaderTitle(email);
+
+                menu.add(Menu.NONE, MENU_ITEM_EMAIL_SEND, 0,
+                        context.getString(R.string.webview_contextmenu_email_send_action))
+                        .setOnMenuItemClickListener(listener);
+
+                menu.add(Menu.NONE, MENU_ITEM_EMAIL_SAVE, 1,
+                        context.getString(R.string.webview_contextmenu_email_save_action))
+                        .setOnMenuItemClickListener(listener);
+
+                menu.add(Menu.NONE, MENU_ITEM_EMAIL_COPY, 2,
+                        context.getString(R.string.webview_contextmenu_email_copy_action))
+                        .setOnMenuItemClickListener(listener);
+
+                break;
+            }
+        }
+    }
+
+    private void startActivityIfAvailable(Context context, Intent intent) {
+        try {
+            context.startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(context, R.string.error_activity_not_found, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    public void onClick(View view) {
+        switch (view.getId()) {
+            case R.id.show_hidden_attachments: {
+                onShowHiddenAttachments();
+                break;
+            }
+            case R.id.show_message: {
+                onShowMessage();
+                break;
+            }
+            case R.id.show_attachments: {
+                onShowAttachments();
+                break;
+            }
+            case R.id.show_pictures: {
+                // Allow network access first...
+                setLoadPictures(true);
+                // ...then re-populate the WebView with the message text
+                loadBodyFromText(mText);
+                break;
+            }
+        }
+    }
+
+    private void onShowHiddenAttachments() {
+        mShowHiddenAttachments.setVisibility(View.GONE);
+        mHiddenAttachments.setVisibility(View.VISIBLE);
+    }
+
+    public void onShowMessage() {
+        showShowMessageAction(false);
+        showAttachments(false);
+        showShowAttachmentsAction(mHasAttachments);
+        showMessageWebView(true);
+    }
+
+    public void onShowAttachments() {
+        showMessageWebView(false);
+        showShowAttachmentsAction(false);
+        showShowMessageAction(true);
+        showAttachments(true);
+    }
+
+    public SingleMessageView(Context context, AttributeSet attrs) {
+        super(context, attrs);
+    }
+
+
+    public boolean showPictures() {
+        return mShowPictures;
+    }
+
+    public void setShowPictures(Boolean show) {
+        mShowPictures = show;
+    }
+
+    /**
+     * Enable/disable image loading of the WebView. But always hide the
+     * "Show pictures" button!
+     *
+     * @param enable true, if (network) images should be loaded.
+     *               false, otherwise.
+     */
+    public void setLoadPictures(boolean enable) {
+        mMessageContentView.blockNetworkData(!enable);
+        setShowPictures(enable);
+        showShowPicturesAction(false);
+    }
+
+    public Button downloadRemainderButton() {
+        return  mDownloadRemainder;
+    }
+
+    public void showShowPicturesAction(boolean show) {
+        mShowPicturesAction.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+    public void showShowMessageAction(boolean show) {
+        mShowMessageAction.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+    public void showShowAttachmentsAction(boolean show) {
+        mShowAttachmentsAction.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * Fetch the message header view.  This is not the same as the message headers; this is the View shown at the top
+     * of messages.
+     * @return MessageHeader View.
+     */
+    public MessageHeader getMessageHeaderView() {
+        return mHeaderContainer;
+    }
+
+    public void setHeaders(final Message message, Account account) {
+        try {
+            mHeaderContainer.populate(message, account);
+            mHeaderContainer.setVisibility(View.VISIBLE);
+
+
+        } catch (Exception me) {
+            Log.e(K9.LOG_TAG, "setHeaders - error", me);
+        }
+    }
+
+    public void setShowDownloadButton(Message message) {
+        if (message.isSet(Flag.X_DOWNLOADED_FULL)) {
+            mDownloadRemainder.setVisibility(View.GONE);
+        } else {
+            mDownloadRemainder.setEnabled(true);
+            mDownloadRemainder.setVisibility(View.VISIBLE);
+        }
+    }
+
+    public void setOnFlagListener(OnClickListener listener) {
+        mHeaderContainer.setOnFlagListener(listener);
+    }
+
+    public void showAllHeaders() {
+        mHeaderContainer.onShowAdditionalHeaders();
+    }
+
+    public boolean additionalHeadersVisible() {
+        return mHeaderContainer.additionalHeadersVisible();
+    }
+    
+    public void setMessage(Account account, LocalMessage message, PgpData pgpData,
+            MessagingController controller, MessagingListener listener) throws MessagingException {
+        resetView();
+
+        String text = null;
+        if (pgpData != null) {
+            text = pgpData.getDecryptedData();
+            if (text != null) {
+                text = HtmlConverter.textToHtml(text);
+            }
+        }
+
+        if (text == null) {
+            text = message.getTextForDisplay();
+        }
+
+        // Save the text so we can reset the WebView when the user clicks the "Show pictures" button
+        mText = text;
+
+        mHasAttachments = message.hasAttachments();
+
+        if (mHasAttachments) {
+            renderAttachments(message, 0, message, account, controller, listener);
+        }
+
+        mHiddenAttachments.setVisibility(View.GONE);
+
+        boolean lookForImages = true;
+        if (mSavedState != null) {
+            if (mSavedState.showPictures) {
+                setLoadPictures(true);
+                lookForImages = false;
+            }
+
+            if (mSavedState.attachmentViewVisible) {
+                onShowAttachments();
+            } else {
+                onShowMessage();
+            }
+
+            if (mSavedState.hiddenAttachmentsVisible) {
+                onShowHiddenAttachments();
+            }
+
+            mSavedState = null;
+        } else {
+            onShowMessage();
+        }
+
+        if (text != null && lookForImages) {
+            // If the message contains external pictures and the "Show pictures"
+            // button wasn't already pressed, see if the user's preferences has us
+            // showing them anyway.
+            if (Utility.hasExternalImages(text) && !showPictures()) {
+                Address[] from = message.getFrom();
+                if ((account.getShowPictures() == Account.ShowPictures.ALWAYS) ||
+                        ((account.getShowPictures() == Account.ShowPictures.ONLY_FROM_CONTACTS) &&
+                         // Make sure we have at least one from address
+                         (from != null && from.length > 0) &&
+                         mContacts.isInContacts(from[0].getAddress()))) {
+                    setLoadPictures(true);
+                } else {
+                    showShowPicturesAction(true);
+                }
+            }
+        }
+
+        if (text != null) {
+            loadBodyFromText(text);
+            mOpenPgpView.updateLayout(account, pgpData.getDecryptedData(),
+                    pgpData.getSignatureResult(), message);
+        } else {
+            showStatusMessage(getContext().getString(R.string.webview_empty_message));
+        }
+    }
+
+    public void showStatusMessage(String status) {
+        String text = "<div style=\"text-align:center; color: grey;\">" + status + "</div>";
+        loadBodyFromText(text);
+    }
+
+    private void loadBodyFromText(String emailText) {
+        mMessageContentView.setText(emailText);
+    }
+
+    public void showAttachments(boolean show) {
+        mAttachmentsContainer.setVisibility(show ? View.VISIBLE : View.GONE);
+        boolean showHidden = (show && mHiddenAttachments.getVisibility() == View.GONE &&
+                mHiddenAttachments.getChildCount() > 0);
+        mShowHiddenAttachments.setVisibility(showHidden ? View.VISIBLE : View.GONE);
+    }
+
+    public void showMessageWebView(boolean show) {
+        mMessageContentView.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    public void setAttachmentsEnabled(boolean enabled) {
+        for (int i = 0, count = mAttachments.getChildCount(); i < count; i++) {
+            AttachmentView attachment = (AttachmentView) mAttachments.getChildAt(i);
+            attachment.setButtonsEnabled(enabled);
+        }
+    }
+
+    public void removeAllAttachments() {
+        for (int i = 0, count = mAttachments.getChildCount(); i < count; i++) {
+            mAttachments.removeView(mAttachments.getChildAt(i));
+        }
+    }
+
+    public void renderAttachments(Part part, int depth, Message message, Account account,
+                                  MessagingController controller, MessagingListener listener) throws MessagingException {
+
+        if (part.getBody() instanceof Multipart) {
+            Multipart mp = (Multipart) part.getBody();
+            for (int i = 0; i < mp.getCount(); i++) {
+                renderAttachments(mp.getBodyPart(i), depth + 1, message, account, controller, listener);
+            }
+        } else if (part instanceof LocalAttachmentBodyPart) {
+            AttachmentView view = (AttachmentView)mInflater.inflate(R.layout.message_view_attachment, null);
+            view.setCallback(attachmentCallback);
+
+            try {
+                if (view.populateFromPart(part, message, account, controller, listener)) {
+                    addAttachment(view);
+                } else {
+                    addHiddenAttachment(view);
+                }
+            } catch (Exception e) {
+                Log.e(K9.LOG_TAG, "Error adding attachment view", e);
+            }
+        }
+    }
+
+    public void addAttachment(View attachmentView) {
+        mAttachments.addView(attachmentView);
+    }
+
+    public void addHiddenAttachment(View attachmentView) {
+        mHiddenAttachments.addView(attachmentView);
+    }
+
+    public void zoom(KeyEvent event) {
+        if (event.isShiftPressed()) {
+            mMessageContentView.zoomIn();
+        } else {
+            mMessageContentView.zoomOut();
+        }
+    }
+
+    public void beginSelectingText() {
+        mMessageContentView.emulateShiftHeld();
+    }
+
+    public void resetView() {
+        mDownloadRemainder.setVisibility(View.GONE);
+        setLoadPictures(false);
+        showShowAttachmentsAction(false);
+        showShowMessageAction(false);
+        showShowPicturesAction(false);
+        mAttachments.removeAllViews();
+        mHiddenAttachments.removeAllViews();
+
+        /*
+         * Clear the WebView content
+         *
+         * For some reason WebView.clearView() doesn't clear the contents when the WebView changes
+         * its size because the button to download the complete message was previously shown and
+         * is now hidden.
+         */
+        loadBodyFromText("");
+    }
+
+    public void resetHeaderView() {
+        mHeaderContainer.setVisibility(View.GONE);
+    }
+
+    public AttachmentView.AttachmentFileDownloadCallback getAttachmentCallback() {
+        return attachmentCallback;
+    }
+
+    public void setAttachmentCallback(
+        AttachmentView.AttachmentFileDownloadCallback attachmentCallback) {
+        this.attachmentCallback = attachmentCallback;
+    }
+
+    @Override
+    public Parcelable onSaveInstanceState() {
+        Parcelable superState = super.onSaveInstanceState();
+
+        SavedState savedState = new SavedState(superState);
+
+        savedState.attachmentViewVisible = (mAttachmentsContainer != null &&
+                mAttachmentsContainer.getVisibility() == View.VISIBLE);
+        savedState.hiddenAttachmentsVisible = (mHiddenAttachments != null &&
+                mHiddenAttachments.getVisibility() == View.VISIBLE);
+        savedState.showPictures = mShowPictures;
+
+        return savedState;
+    }
+
+    @Override
+    public void onRestoreInstanceState(Parcelable state) {
+        if(!(state instanceof SavedState)) {
+            super.onRestoreInstanceState(state);
+            return;
+        }
+
+        SavedState savedState = (SavedState)state;
+        super.onRestoreInstanceState(savedState.getSuperState());
+
+        mSavedState = savedState;
+    }
+
+    @Override
+    public void onLayoutChanged() {
+        if (mMessageContentView != null) {
+            mMessageContentView.invalidate();
+        }
+    }
+
+    static class SavedState extends BaseSavedState {
+        boolean attachmentViewVisible;
+        boolean hiddenAttachmentsVisible;
+        boolean showPictures;
+
+        public static final Parcelable.Creator<SavedState> CREATOR =
+                new Parcelable.Creator<SavedState>() {
+            @Override
+            public SavedState createFromParcel(Parcel in) {
+                return new SavedState(in);
+            }
+
+            @Override
+            public SavedState[] newArray(int size) {
+                return new SavedState[size];
+            }
+        };
+
+
+        SavedState(Parcelable superState) {
+            super(superState);
+        }
+
+        private SavedState(Parcel in) {
+            super(in);
+            this.attachmentViewVisible = (in.readInt() != 0);
+            this.hiddenAttachmentsVisible = (in.readInt() != 0);
+            this.showPictures = (in.readInt() != 0);
+        }
+
+        @Override
+        public void writeToParcel(Parcel out, int flags) {
+            super.writeToParcel(out, flags);
+            out.writeInt((this.attachmentViewVisible) ? 1 : 0);
+            out.writeInt((this.hiddenAttachmentsVisible) ? 1 : 0);
+            out.writeInt((this.showPictures) ? 1 : 0);
+        }
+    }
+
+    class DownloadImageTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... params) {
+            String urlString = params[0];
+            try {
+                boolean externalImage = urlString.startsWith("http");
+
+                String filename = null;
+                String mimeType = null;
+                InputStream in = null;
+
+                try {
+                    if (externalImage) {
+                        URL url = new URL(urlString);
+                        URLConnection conn = url.openConnection();
+                        in = conn.getInputStream();
+
+                        String path = url.getPath();
+
+                        // Try to get the filename from the URL
+                        int start = path.lastIndexOf("/");
+                        if (start != -1 && start + 1 < path.length()) {
+                            filename = UrlEncodingHelper.decodeUtf8(path.substring(start + 1));
+                        } else {
+                            // Use a dummy filename if necessary
+                            filename = "saved_image";
+                        }
+
+                        // Get the MIME type if we couldn't find a file extension
+                        if (filename.indexOf('.') == -1) {
+                            mimeType = conn.getContentType();
+                        }
+                    } else {
+                        ContentResolver contentResolver = getContext().getContentResolver();
+                        Uri uri = Uri.parse(urlString);
+
+                        // Get the filename from AttachmentProvider
+                        Cursor cursor = contentResolver.query(uri, ATTACHMENT_PROJECTION, null, null, null);
+                        if (cursor != null) {
+                            try {
+                                if (cursor.moveToNext()) {
+                                    filename = cursor.getString(DISPLAY_NAME_INDEX);
+                                }
+                            } finally {
+                                cursor.close();
+                            }
+                        }
+
+                        // Use a dummy filename if necessary
+                        if (filename == null) {
+                            filename = "saved_image";
+                        }
+
+                        // Get the MIME type if we couldn't find a file extension
+                        if (filename.indexOf('.') == -1) {
+                            mimeType = contentResolver.getType(uri);
+                        }
+
+                        in = contentResolver.openInputStream(uri);
+                    }
+
+                    // Do we still need an extension?
+                    if (filename.indexOf('.') == -1) {
+                        // Use JPEG as fallback
+                        String extension = "jpeg";
+                        if (mimeType != null) {
+                            // Try to find an extension for the given MIME type
+                            String ext = MimeUtility.getExtensionByMimeType(mimeType);
+                            if (ext != null) {
+                                extension = ext;
+                            }
+                        }
+                        filename += "." + extension;
+                    }
+
+                    String sanitized = FileHelper.sanitizeFilename(filename);
+
+                    File directory = new File(K9.getAttachmentDefaultPath());
+                    File file = FileHelper.createUniqueFile(directory, sanitized);
+                    FileOutputStream out = new FileOutputStream(file);
+                    try {
+                        IOUtils.copy(in, out);
+                        out.flush();
+                    } finally {
+                        out.close();
+                    }
+
+                    return file.getName();
+
+                } finally {
+                    if (in != null) {
+                        in.close();
+                    }
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+                return null;
+            }
+        }
+
+        @Override
+        protected void onPostExecute(String filename) {
+            String text;
+            if (filename == null) {
+                text = getContext().getString(R.string.image_saving_failed);
+            } else {
+                text = getContext().getString(R.string.image_saved_as, filename);
+            }
+
+            Toast.makeText(getContext(), text, Toast.LENGTH_LONG).show();
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+WearableBindListener: BIND_LISTENER receives all Android Wear events whether the application needs them or not. This can be inefficient and cause applications to wake up unnecessarily. With Google Play Services 8.2.0 or later it is recommended to use a more efficient combination of manifest listeners and api-based live listeners filtered by action, path and/or path prefix.
+UsableSpace: When you need to allocate disk space for large files, consider using the new allocateBytes(FileDescriptor, long) API, which will automatically clear cached files belonging to other apps (as needed) to meet your request. When deciding if the device has enough disk space to hold your new data, call getAllocatableBytes(UUID) instead of using getUsableSpace(), since the former will consider any cached data that the system is willing to clear on your behalf.Note that these methods require API level 26. If your app is running on older devices, you will probably need to use both APIs, conditionally switching on Build.VERSION.SDK_INT. Lint only looks in the same compilation unit to see if you are already using both APIs, so if it warns even though you are already using the new API, consider moving the calls to the same file or suppressing the warning.
+VectorPath: Using long vector paths is bad for performance. There are several ways to make the pathData shorter:Using less precision, Removing some minor details, Using the Android Studio vector conversion tool, Rasterizing the image (converting to PNG)
+UnusedNamespace: Unused namespace declarations take up space and require processing that is not necessary.
+RedundantNamespace: In Android XML documents, only specify the namespace on the root/document element. Namespace declarations elsewhere in the document are typically accidental leftovers from copy/pasting XML from other files or documentation.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+No issues detected

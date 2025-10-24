@@ -1,0 +1,215 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package menion.android.locus.addon.publiclib;
+
+import android.content.Context;
+import android.content.Intent;
+import android.location.Location;
+import android.os.Parcelable;
+
+public class PeriodicUpdate {
+
+	private Location mLastMapCenter;
+	private Location mLastGps;
+	private int mLastZoomLevel;
+	
+	private double mLocMinDistance;
+	
+	private static PeriodicUpdate mPU;
+	public static PeriodicUpdate getInstance() {
+		if (mPU == null) {
+			mPU = new PeriodicUpdate();
+		}
+		return mPU;
+	}
+	
+	private PeriodicUpdate() {
+		this.mLocMinDistance = 1.0;
+		this.mLastZoomLevel = -1;
+	}
+	
+	/**
+	 * Set notification limit used for check if distance between previous and
+	 * new location is higher than this value. So new locations is market as NEW 
+	 * @param minDistance distance in metres
+	 */
+	public void setLocNotificationLimit(double locMinDistance) {
+		this.mLocMinDistance = locMinDistance;
+	}
+	
+	public Location getLastMapCenter() {
+		return mLastMapCenter;
+	}
+	
+	public Location getLastGps() {
+		return mLastGps;
+	}
+	
+	public interface OnUpdate {
+		
+		public void onUpdate(UpdateContainer update);
+		
+		public void onIncorrectData();
+	}
+	
+	public class UpdateContainer {
+		
+		// is map currently visible
+		public boolean mapVisible = false;
+
+		// is new map center available
+		public boolean newMapCenter = false;
+		// is new GPS location available
+		public boolean newGps = false;
+		// is new zoom level on map
+		public boolean newZoomLevel;
+
+		// current map zoom level (zoom 8 == whole world (1 tile 256x256px))
+		public int mapZoomLevel;
+		// location of top-left map corner
+		public Location mapTopLeft = null;
+		// location of bottom-right map corner
+		public Location mapBottomRight = null;
+		
+		// is track recording enabled
+		public boolean trackRecRecording = false;
+		// if track rec is enabled, is running or paused
+		public boolean trackRecPaused = false;
+		// already recorded distance in metres
+		public double trackRecDist = 0.0;
+		// already recorded times in ms
+		public long trackRecTime = 0L;
+		// already recorded points
+		public int trackRecPoints = 0;
+		
+		@Override
+		public String toString() {
+			StringBuilder sb = new StringBuilder();
+			sb.append("UpdateContainer [");
+			sb.append("mapVisible:" + mapVisible).append(", ");
+			sb.append("newMapCenter:" + newMapCenter).append(", ");
+			sb.append("newGps:" + newGps).append(", ");
+			sb.append("newZoomLevel:" + newZoomLevel).append(", ");
+			sb.append("mapZoomLevel:" + mapZoomLevel).append(", ");
+			sb.append("mapTopLeft:" + (mapTopLeft != null)).append(", ");
+			sb.append("mapBottomRight:" + (mapBottomRight != null)).append(", ");
+			sb.append("trackRecRecording:" + trackRecRecording).append(", ");
+			sb.append("trackRecPaused:" + trackRecPaused).append(", ");
+			sb.append("trackRecDist:" + trackRecDist).append(", ");
+			sb.append("trackRecTime:" + trackRecTime).append(", ");
+			sb.append("trackRecPoints:" + trackRecPoints);
+			sb.append("]");
+			return sb.toString();
+		}
+	}
+	
+	public void onReceive(final Context context, Intent intent, OnUpdate handler) {
+		if (context == null || intent == null || handler == null)
+			throw new IllegalArgumentException("Incorrect arguments");
+		
+		if (!intent.getAction().equals(LocusConst.ACTION_PERIODIC_UPDATE)) {
+			handler.onIncorrectData();
+			return;
+		}
+		
+		// print content of object, for debug only
+//		Bundle extra = intent.getExtras();
+//		Iterator<String> keys = extra.keySet().iterator();
+//		while (keys.hasNext()) {
+//			String key = keys.next();
+//			Object object = extra.get(key);
+//			Log.w("INFO", "key:" + key + ", obj:" + object);	
+//		}
+
+		UpdateContainer update = new UpdateContainer();
+		
+		// check VISIBILITY
+		update.mapVisible = intent.getBooleanExtra(
+				LocusConst.PUE_VISIBILITY_MAP_SCREEN, false);
+		
+		// check LOCATIONS
+		update.newMapCenter = false;
+		if (intent.hasExtra(LocusConst.PUE_LOCATION_MAP_CENTER)) {
+			Location loc = intent.getParcelableExtra(LocusConst.PUE_LOCATION_MAP_CENTER);
+			if (mLastMapCenter == null ||
+					mLastMapCenter.distanceTo(loc) > mLocMinDistance) {
+				mLastMapCenter = loc;
+				update.newMapCenter = true;
+			} 
+		}
+
+		update.newGps = false;
+		if (intent.hasExtra(LocusConst.PUE_LOCATION_GPS)) {
+			Location loc = intent.getParcelableExtra(LocusConst.PUE_LOCATION_GPS);
+			if (mLastGps == null ||
+					mLastGps.distanceTo(loc) > mLocMinDistance) {
+				mLastGps = loc;
+				update.newGps = true;
+			} 
+		}
+		
+		// check MAP
+		update.mapZoomLevel = intent.getIntExtra(LocusConst.PUE_MAP_ZOOM_LEVEL, 0);
+		update.newZoomLevel = update.mapZoomLevel != mLastZoomLevel;
+		mLastZoomLevel = update.mapZoomLevel;
+
+		if (intent.hasExtra(LocusConst.PUE_MAP_BOUNDING_BOX)) {
+			// direct conversion not work, so use this hack
+			Parcelable[] locs = intent.getParcelableArrayExtra(
+					LocusConst.PUE_MAP_BOUNDING_BOX);
+			
+			if (locs != null && locs.length == 2) {
+				update.mapTopLeft = (Location) locs[0];
+				update.mapBottomRight = (Location) locs[1];
+			}
+		}
+		
+		// check TRACK RECORD
+		update.trackRecRecording = intent.getBooleanExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_RECORDING, false); 
+		update.trackRecPaused = intent.getBooleanExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_PAUSED, false);
+		update.trackRecDist = intent.getDoubleExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_DISTANCE, 0.0);
+		update.trackRecTime = intent.getLongExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_TIME, 0L);
+		update.trackRecPoints = intent.getIntExtra(
+				LocusConst.PUE_ACTIVITY_TRACK_RECORD_POINTS, 0);
+		
+		// send update back by handler
+		handler.onUpdate(update);
+	}
+}
+
+
+    Identify any of these issues:
+    InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+Error code: 429 - {"message": "You are on tier Limited, which offers 0.6 queries and 45000 tokens per minute for this model. Please upgrade to higher tier for higher rate limit at https://api.together.ai/settings/billing.", "type_": "model_rate_limit"}

@@ -1,0 +1,349 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.innodroid.mongobrowser.ui;
+
+
+import java.util.ArrayList;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.ListFragment;
+import android.util.Log;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.innodroid.mongobrowser.Events;
+import com.innodroid.mongobrowser.util.MongoHelper;
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.util.SafeAsyncTask;
+import com.innodroid.mongobrowser.util.UiUtils;
+
+import butterknife.Bind;
+import butterknife.OnItemClick;
+
+public class CollectionListFragment extends BaseFragment {
+	@Bind(android.R.id.list) ListView mList;
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private long mConnectionId;
+	private boolean mActivateOnClick;
+    private MongoCollectionAdapter mAdapter;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+
+    public CollectionListFragment() {
+    }
+
+	@NonNull
+	public static CollectionListFragment newInstance(long connectionId, boolean activateOnClick) {
+		Bundle arguments = new Bundle();
+		CollectionListFragment fragment = new CollectionListFragment();
+		arguments.putBoolean(Constants.ARG_ACTIVATE_ON_CLICK, activateOnClick);
+		arguments.putLong(Constants.ARG_CONNECTION_ID, connectionId);
+		fragment.setArguments(arguments);
+		return fragment;
+	}
+
+	@Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		mActivateOnClick = getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK);
+        mConnectionId = getArguments().getLong(Constants.ARG_CONNECTION_ID);
+		setHasOptionsMenu(true);
+
+		if (savedInstanceState != null) {
+			mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+		}
+	}
+
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = super.onCreateView(R.layout.fragment_generic_list, inflater, container, savedInstanceState);
+
+		if (mAdapter == null) {
+			mAdapter = new MongoCollectionAdapter(getActivity());
+			reloadList();
+		}
+
+		mList.setAdapter(mAdapter);
+
+		mList.setChoiceMode(mActivateOnClick
+				? ListView.CHOICE_MODE_SINGLE
+				: ListView.CHOICE_MODE_NONE);
+
+		if (mActivatedPosition != ListView.INVALID_POSITION) {
+			setActivatedPosition(mActivatedPosition);
+		}
+
+		return view;
+	}
+
+	public void onEvent(Events.DocumentCreated e) {
+		reloadList();
+	}
+
+	public void onEvent(Events.DocumentDeleted e) {
+		reloadList();
+	}
+
+	public void reloadList() {
+    	new LoadNamesTask().execute();
+	}
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.collection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_collection_list_add:
+            	addCollection();
+                return true;
+            case R.id.menu_collection_list_change_db:
+            	changeDatabase();
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+    
+    private void addCollection() {
+        DialogFragment fragment = CollectionEditDialogFragment.newInstance("", true);
+        fragment.setTargetFragment(this, 0);
+        fragment.show(getFragmentManager(), null);
+	}
+
+	private void insertCollection(String name) {
+		mAdapter.add(0, name);
+
+		if (mActivateOnClick) {
+			setActivatedPosition(0);
+			Events.postCollectionSelected(mConnectionId, name);
+		}
+	}
+
+    private void changeDatabase() {
+    	new GetDatabasesTask().execute();
+    }
+
+	@OnItemClick(android.R.id.list)
+    public void onItemClick(int position) {
+        setActivatedPosition(position);
+
+		Events.postCollectionSelected(mConnectionId, mAdapter.getCollectionName(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+    
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            mList.setItemChecked(mActivatedPosition, false);
+        } else {
+			mList.setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+
+	public void onEvent(Events.CreateCollection e) {
+		new AddCollectionTask().execute(e.Name);
+	}
+
+	public void onEvent(Events.CollectionRenamed e) {
+		mAdapter.setItemName(mActivatedPosition, e.Name);
+	}
+	
+	public void onEvent(Events.ChangeDatabase e) {
+		new ChangeDatabaseTask().execute(e.Name);
+	}
+
+	public void onEvent(Events.CollectionDropped e) {
+		mAdapter.delete(mActivatedPosition);
+
+		if (mActivateOnClick && mActivatedPosition < mAdapter.getCount())
+			Events.postCollectionSelected(mConnectionId, mAdapter.getItem(mActivatedPosition).Name);
+		else {
+			Events.postCollectionSelected(mConnectionId, null);
+			mActivatedPosition = ListView.INVALID_POSITION;
+		}
+	}
+
+    private class AddCollectionTask extends SafeAsyncTask<String, Void, String> {
+    	public AddCollectionTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+			MongoHelper.createCollection(args[0]);
+			return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			insertCollection(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Add";
+		}		
+    }
+	
+    private class LoadNamesTask extends SafeAsyncTask<Void, Void, String[]> {
+    	public LoadNamesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String[] safeDoInBackground(Void... arg0) {
+			boolean includeSystem = PreferenceManager.getDefaultSharedPreferences(getActivity()).getBoolean(Constants.PrefShowSystemCollections, false);
+			return MongoHelper.getCollectionNames(includeSystem);
+		}
+
+		@Override
+		protected void safeOnPostExecute(String[] result) {
+			mAdapter.loadItems(result);
+			new LoadCountsTask().execute(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Names";
+		}		
+    }
+
+    private class LoadCountsTask extends SafeAsyncTask<String, Long, Void> {
+    	public LoadCountsTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected Void safeDoInBackground(String... names) {    		
+			for (int i = 0; i<names.length; i++) {
+				publishProgress(new Long[] { (long)i, MongoHelper.getCollectionCount(names[i])});
+			}
+			
+			return null;
+		}
+		
+		@Override
+		protected void onProgressUpdate(Long... values) {
+			super.onProgressUpdate(values);
+			
+			int index = (int)(long)values[0];
+			mAdapter.setItemCount(index, values[1]);
+		}
+		
+		@Override
+		protected void safeOnPostExecute(Void result) {
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Counts";
+		}
+    }
+    
+    private class GetDatabasesTask extends SafeAsyncTask<String, Void, ArrayList<String>> {
+    	public GetDatabasesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected ArrayList<String> safeDoInBackground(String... args) throws Exception {
+			return MongoHelper.getDatabaseNames();
+		}
+
+		@Override
+		protected void safeOnPostExecute(ArrayList<String> result) {
+			if (result == null || result.size() == 0) {
+				UiUtils.message(getActivity(), R.string.title_no_databases, R.string.message_no_databases);
+				return;
+			}
+
+	        DialogFragment fragment = ChangeDatabaseDialogFragment.newInstance(result);
+	        fragment.setTargetFragment(CollectionListFragment.this, 0);
+	        fragment.show(getFragmentManager(), null);    	
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to get database list";
+		}		
+    }
+    
+    private class ChangeDatabaseTask extends SafeAsyncTask<String, Void, String> {
+    	public ChangeDatabaseTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+    		MongoHelper.changeDatabase(args[0]);
+    		return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			reloadList();
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Change DB";
+		}		
+    }
+}
+
+
+    Identify any of these issues:
+    CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+StaticFieldLeak

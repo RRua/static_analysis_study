@@ -1,0 +1,159 @@
+
+    Given the following performance issue:
+    The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Uses setRepeating for frequent alarms
+alarmManager.setRepeating(ELAPSED_REALTIME_WAKEUP, 
+    SystemClock.elapsedRealtime(), 15*60*1000, pendingIntent);
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses setInexactRepeating for battery-friendly alarms
+alarmManager.setInexactRepeating(ELAPSED_REALTIME_WAKEUP, 
+    SystemClock.elapsedRealtime(), AlarmManager.INTERVAL_HOUR, pendingIntent);
+
+
+Example 2:
+alarmManager.setExact(..., timezoneCheckTime, ...);
+
+
+
+
+Expected fix:
+
+
+JobInfo.Builder builder = new JobInfo.Builder(...)
+    .setRequiredNetworkType(NETWORK_TYPE_ANY);
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /*
+ * French Revolutionary Calendar Android Widget
+ * Copyright (C) 2011 - 2014 Carmen Alvarez
+ * 
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ * 
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ * 
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package ca.rmen.android.frcwidget;
+
+import java.util.Calendar;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetProvider;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.util.Log;
+import ca.rmen.android.frcwidget.prefs.FRCPreferences;
+
+/**
+ * 
+ * Periodically forces an update of all the widgets, depending on if they are set
+ * to be updated once a minute, or once a day.
+ * 
+ * The update is done by sending a broadcast which will be received by the {@link AppWidgetProvider}s.
+ * 
+ * @author calvarez
+ * 
+ */
+public class FRCScheduler {
+    private static final String TAG = Constants.TAG + FRCScheduler.class.getSimpleName();
+    static final String BROADCAST_MESSAGE_UPDATE = "ca.rmen.android.frcwidget.UPDATE_WIDGET";
+
+    private static FRCScheduler INSTANCE;
+    private final Context context;
+    private final PendingIntent updatePendingIntent;
+
+    private FRCScheduler(Context context) {
+        this.context = context.getApplicationContext();
+        Intent updateIntent = new Intent(BROADCAST_MESSAGE_UPDATE);
+        updatePendingIntent = PendingIntent.getBroadcast(context, 0, updateIntent, 0);
+        IntentFilter filterOn = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        IntentFilter filterOff = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        context.getApplicationContext().registerReceiver(screenBroadcastReceiver, filterOn);
+        context.getApplicationContext().registerReceiver(screenBroadcastReceiver, filterOff);
+    }
+
+    public synchronized static FRCScheduler getInstance(Context context) {
+        if (INSTANCE == null) INSTANCE = new FRCScheduler(context);
+        return INSTANCE;
+    }
+
+    /**
+     * Cancel any scheduled update alarms, reschedule an update alarm, and force an update now.
+     */
+    public void schedule() {
+        Log.v(TAG, "schedule");
+
+        int frequency = FRCPreferences.getInstance(context).getUpdateFrequency();
+        Log.v(TAG, "Start alarm with frequency " + frequency);
+        // If we show the time, we will update the widget every decimal "minute" (86.4 Gregorian seconds) starting 
+        // one decimal "minute" from now.
+        long nextAlarmTime = System.currentTimeMillis() + frequency;
+        AlarmManager mgr = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        // If we only show the date, we will update the widget every day just before midnight
+        if (frequency == FRCPreferences.FREQUENCY_DAYS) {
+            Calendar cal = Calendar.getInstance();
+            cal.set(Calendar.HOUR_OF_DAY, 23);
+            cal.set(Calendar.MINUTE, 59);
+            cal.add(Calendar.MINUTE, 1);
+            nextAlarmTime = cal.getTimeInMillis();
+        }
+
+        // Schedule the periodic updates.
+        mgr.setRepeating(AlarmManager.RTC, nextAlarmTime, frequency, updatePendingIntent);
+
+        // Also send a broadcast to force an update now.
+        Intent updateIntent = new Intent(BROADCAST_MESSAGE_UPDATE);
+        context.sendBroadcast(updateIntent);
+
+        Log.v(TAG, "Started updater");
+    }
+
+    /**
+     * Cancel any scheduled update alarms.
+     */
+    void cancel() {
+        Log.v(TAG, "cancel");
+        AlarmManager mgr = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        mgr.cancel(updatePendingIntent);
+    }
+
+    /**
+     * We only want to be updating the widgets when the screen is on.
+     */
+    private final BroadcastReceiver screenBroadcastReceiver = new BroadcastReceiver() {
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            Log.v(TAG, "onReceive: intent = " + intent);
+
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                cancel();
+            } else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                schedule();
+            }
+        }
+    };
+
+}
+
+Alright, I'm trying to figure out if the given Android code has a performance issue related to the use of AlarmManager. From the problem description, I understand that using AlarmManager.setRepeating() can be inefficient because it doesn't allow the system to batch updates, which can drain the battery and consume more memory. Instead, it's recommended to use setInexactRepeating() for better energy efficiency.  Looking at the code provided, I see that the FRCScheduler class uses AlarmManager. Specifically, in the schedule() method, there's a call to mgr.setRepeating(). The parameters used are AlarmManager.RTC, nextAlarmTime, frequency, and updatePendingIntent.   I need to check if setRepeating() is being used where setInexactRepeating() would be more appropriate. The problem mentions that a code smell exists if a class using AlarmManager doesn't define the setInexactRepeating method. In this case, the code does use setRepeating(), which is the method that's considered inefficient.  So, the code is using setRepeating(), which means it's not following the recommended practice for battery and memory efficiency. Therefore, the performance issue exists in this code.   The code uses `AlarmManager.setRepeating()`, which is less efficient than `setInexactRepeating()`. This indicates the presence of the performance issue.  Exists

@@ -1,0 +1,358 @@
+
+    Given the following performance issue:
+    Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Redundant field initializers
+boolean b   = false;   
+byte by     = 0;
+short s     = 0;
+char c      = 0;
+int i       = 0;
+long l      = 0;
+
+
+
+
+Expected fix:
+
+
+// Efficient: Removed redundant initializers
+boolean b;
+byte by;
+short s;
+char c;
+int i;
+long l;
+
+
+Example 2:
+// Inefficient: Redundant field initializers
+MyClass mca[] = null;
+int i1 = 0, ia1[] = null;
+
+class Nested {
+    boolean b = false;
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Removed redundant initializers
+MyClass mca[];
+int i1, ia1[];
+
+class Nested {
+    boolean b;
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.innodroid.mongobrowser.ui;
+
+
+import java.util.ArrayList;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.preference.PreferenceManager;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.ListFragment;
+import android.util.Log;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.ListView;
+
+import com.innodroid.mongobrowser.util.MongoHelper;
+import com.innodroid.mongobrowser.Constants;
+import com.innodroid.mongobrowser.R;
+import com.innodroid.mongobrowser.data.MongoCollectionAdapter;
+import com.innodroid.mongobrowser.util.SafeAsyncTask;
+import com.innodroid.mongobrowser.util.UiUtils;
+
+public class CollectionListFragment extends ListFragment implements CollectionEditDialogFragment.Callbacks, ChangeDatabaseDialogFragment.Callbacks {
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private long mConnectionId;
+    private MongoCollectionAdapter mAdapter;
+    private Callbacks mCallbacks = null;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+
+    public interface Callbacks {
+        public void onCollectionItemSelected(long connectionId, String name);
+    }
+
+    public CollectionListFragment() {
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        mConnectionId = getArguments().getLong(Constants.ARG_CONNECTION_ID);
+		mAdapter = new MongoCollectionAdapter(getActivity());
+		setListAdapter(mAdapter);
+		setHasOptionsMenu(true);
+
+		if (savedInstanceState != null)
+			mActivatedPosition = savedInstanceState.getInt(STATE_ACTIVATED_POSITION);
+
+		reloadList();
+    }
+
+	public void reloadList() {
+    	new LoadNamesTask().execute();
+	}
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+    	inflater.inflate(R.menu.collection_list_menu, menu);
+    }
+    
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.menu_collection_list_add:
+            	addCollection();
+                return true;
+            case R.id.menu_collection_list_change_db:
+            	changeDatabase();
+                return true;
+        }
+
+    	return super.onOptionsItemSelected(item);
+    }
+    
+    private void addCollection() {
+        DialogFragment fragment = CollectionEditDialogFragment.create("", true);
+        fragment.setTargetFragment(this, 0);
+        fragment.show(getFragmentManager(), null);
+	}
+    
+    private void changeDatabase() {
+    	new GetDatabasesTask().execute();
+    }
+    
+    @Override
+    public void onViewCreated(View view, Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+
+        getListView().setChoiceMode(getArguments().getBoolean(Constants.ARG_ACTIVATE_ON_CLICK)
+                ? ListView.CHOICE_MODE_SINGLE
+                : ListView.CHOICE_MODE_NONE);
+        
+        if (mActivatedPosition != ListView.INVALID_POSITION)
+            setActivatedPosition(mActivatedPosition);
+    }
+    
+    @Override
+    public void onAttach(Activity activity) {
+        super.onAttach(activity);
+
+        if (!(activity instanceof Callbacks)) {
+            throw new IllegalStateException("Activity must implement fragment's callbacks.");
+        }
+
+        mCallbacks = (Callbacks) activity;
+    }
+
+    @Override
+    public void onDetach() {
+        mCallbacks = null;
+        super.onDetach();
+    }
+
+    @Override
+    public void onListItemClick(ListView listView, View view, int position, long id) {
+        super.onListItemClick(listView, view, position, id);
+        
+        setActivatedPosition(position);
+        
+        if (mCallbacks != null)
+        	mCallbacks.onCollectionItemSelected(mConnectionId, mAdapter.getCollectionName(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+    
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            getListView().setItemChecked(mActivatedPosition, false);
+        } else {
+            getListView().setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+    
+	@Override
+	public void onCreateCollection(String name) {
+		new AddCollectionTask().execute(name);
+	}
+
+	@Override
+	public void onRenameCollection(String name) {
+		Log.e("ERR", "Shouldnt get here");
+	}
+	
+	public void onCollectionEdited(String name) {
+		mAdapter.setItemName(mActivatedPosition, name);
+	}
+	
+	@Override
+	public void onChangeDatabase(String name) {
+		new ChangeDatabaseTask().execute(name);
+	}
+
+	public void onCollectionDropped() {
+		mAdapter.delete(mActivatedPosition);
+
+		if (mActivatedPosition < mAdapter.getCount())
+			mCallbacks.onCollectionItemSelected(mConnectionId, mAdapter.getItem(mActivatedPosition).Name);
+		else {
+			mCallbacks.onCollectionItemSelected(mConnectionId, null);
+			mActivatedPosition = ListView.INVALID_POSITION;
+		}
+	}
+
+    private class AddCollectionTask extends SafeAsyncTask<String, Void, String> {
+    	public AddCollectionTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+			MongoHelper.createCollection(args[0]);
+			return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			mAdapter.add(0, result);
+			setActivatedPosition(0);
+			mCallbacks.onCollectionItemSelected(mConnectionId, result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Add";
+		}		
+    }
+	
+    private class LoadNamesTask extends SafeAsyncTask<Void, Void, String[]> {
+    	public LoadNamesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String[] safeDoInBackground(Void... arg0) {
+			boolean includeSystem = PreferenceManager.getDefaultSharedPreferences(getActivity()).getBoolean(Constants.PrefShowSystemCollections, false);
+			return MongoHelper.getCollectionNames(includeSystem);
+		}
+
+		@Override
+		protected void safeOnPostExecute(String[] result) {
+			mAdapter.loadItems(result);
+			new LoadCountsTask().execute(result);
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Names";
+		}		
+    }
+
+    private class LoadCountsTask extends SafeAsyncTask<String, Long, Void> {
+    	public LoadCountsTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected Void safeDoInBackground(String... names) {    		
+			for (int i = 0; i<names.length; i++) {
+				publishProgress(new Long[] { (long)i, MongoHelper.getCollectionCount(names[i])});
+			}
+			
+			return null;
+		}
+		
+		@Override
+		protected void onProgressUpdate(Long... values) {
+			super.onProgressUpdate(values);
+			
+			int index = (int)(long)values[0];
+			mAdapter.setItemCount(index, values[1]);
+		}
+		
+		@Override
+		protected void safeOnPostExecute(Void result) {
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Get Counts";
+		}
+    }
+    
+    private class GetDatabasesTask extends SafeAsyncTask<String, Void, ArrayList<String>> {
+    	public GetDatabasesTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected ArrayList<String> safeDoInBackground(String... args) throws Exception {
+			return MongoHelper.getDatabaseNames();
+		}
+
+		@Override
+		protected void safeOnPostExecute(ArrayList<String> result) {
+			if (result == null || result.size() == 0) {
+				UiUtils.message(getActivity(), R.string.title_no_databases, R.string.message_no_databases);
+				return;
+			}
+
+	        DialogFragment fragment = ChangeDatabaseDialogFragment.create(result);
+	        fragment.setTargetFragment(CollectionListFragment.this, 0);
+	        fragment.show(getFragmentManager(), null);    	
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to get database list";
+		}		
+    }
+    
+    private class ChangeDatabaseTask extends SafeAsyncTask<String, Void, String> {
+    	public ChangeDatabaseTask() {
+			super(getActivity());
+		}
+
+    	@Override
+		protected String safeDoInBackground(String... args) throws Exception {
+    		MongoHelper.changeDatabase(args[0]);
+    		return args[0];
+		}
+
+		@Override
+		protected void safeOnPostExecute(String result) {
+			reloadList();
+		}
+
+		@Override
+		protected String getErrorTitle() {
+			return "Failed to Change DB";
+		}		
+    }
+}
+
+Okay, so I'm trying to figure out if the given Android code has this performance issue where Java initializes fields with default values redundantly, leading to a larger class file. From the examples provided, it looks like the problem is when fields are explicitly set to their default values, like boolean b = false; instead of just boolean b;. The fix is to remove those redundant initializations.  First, I'll look through the code to see if there are any fields that are being initialized with their default values. Let's start from the top.  The class is CollectionListFragment, which extends ListFragment and implements some interfaces. I see several fields declared:  private long mConnectionId; private MongoCollectionAdapter mAdapter; private Callbacks mCallbacks = null; private int mActivatedPosition = ListView.INVALID_POSITION;  Wait, mCallbacks is initialized to null, which is the default for object references. So that's redundant. Similarly, mActivatedPosition is set to ListView.INVALID_POSITION, which is a constant, probably -1. Since int defaults to 0, but in this case, the default might not be -1, so maybe that's not redundant. Or is it? Wait, no, because the default for int is 0, so initializing it to -1 is necessary if that's the intended initial value. So maybe that's not redundant.  Looking further down, in the inner classes like AddCollectionTask, LoadNamesTask, etc., I don't see any fields being initialized with defaults. They all have constructors that call super, but the fields are either final or not initialized to defaults.  Wait, in the AddCollectionTask, the constructor is public AddCollectionTask() { super(getActivity()); } — that's fine, no redundant initializations there.  In the LoadNamesTask, same thing. No fields are being initialized with default values.  Looking back at the main class, the fields mCallbacks is set to null, which is redundant because if you don't initialize it, it will be null by default. So that's one instance of the issue.  Are there any other fields? Let's see:  private long mConnectionId; — long defaults to 0L, but it's assigned a value in onCreate, so initializing it to 0 would be redundant, but it's not done here.  private MongoCollectionAdapter mAdapter; — this is a reference, defaults to null, and is assigned in onCreate, so no redundancy.  So the main issue is with mCallbacks being initialized to null. That's one instance.  Are there any other fields? Let me check again.  In the ChangeDatabaseTask, the constructor is public ChangeDatabaseTask() { super(getActivity()); }, no fields initialized redundantly.  In GetDatabasesTask, same as above.  In LoadCountsTask, same.  So the only field that's redundantly initialized is mCallbacks = null;.  Therefore, the performance issue exists in this code because of that line. So the answer should be "Exists".   Exists

@@ -1,0 +1,391 @@
+
+    Given the following performance issue:
+    CollectionOfBitmaps
+    The collection of bitmaps is a resource intensive process and should be avoided
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+
+Expected fix:
+
+
+
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+Example 2:
+List<Bitmap> images = new ArrayList<>();
+images.add(BitmapFactory.decodeResource(...));
+
+
+
+
+Expected fix:
+
+
+
+LruCache<String, Bitmap> imageCache = new LruCache<>(maxMemory / 8);
+imageCache.put("key", bitmap);
+
+
+    And the following code to be analyzed:
+    
+    package ch.logixisland.anuto.game.objects;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Color;
+import android.support.v4.content.ContextCompat;
+
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+
+import ch.logixisland.anuto.R;
+import ch.logixisland.anuto.game.GameEngine;
+import ch.logixisland.anuto.game.GameManager;
+import ch.logixisland.anuto.game.TickTimer;
+import ch.logixisland.anuto.util.math.Vector2;
+import ch.logixisland.anuto.util.theme.Theme;
+
+public class Sprite {
+
+    /*
+    ------ Static ------
+     */
+
+    private static HashMap<Integer, Sprite> sSpriteCache = new HashMap<>();
+
+    public static Sprite fromResources(int id, int count) {
+
+        id = GameEngine.getInstance().getTheme().resourceMap(id);
+        if (sSpriteCache.containsKey(id)) {
+            return new Sprite(sSpriteCache.get(id));
+        } else {
+
+            Resources res = GameEngine.getInstance().getResources();
+            Bitmap[] bmps;
+
+            if (count > 1) {
+                Bitmap sheet = BitmapFactory.decodeResource(res, id);
+                bmps = new Bitmap[count];
+                int spriteWidth = sheet.getWidth() / count;
+                int spriteHeight = sheet.getHeight();
+
+                for (int i = 0; i < count; i++) {
+                    bmps[i] = Bitmap.createBitmap(sheet, spriteWidth * i, 0, spriteWidth, spriteHeight);
+                }
+            } else {
+                bmps = new Bitmap[1];
+                bmps[0] = BitmapFactory.decodeResource(res, id);
+            }
+
+            sSpriteCache.put(id, new Sprite(bmps));
+            return fromResources(id, count);
+        }
+    }
+
+
+    /*
+    ------ Listener Interface ------
+     */
+
+    public interface Listener {
+        void onDraw(DrawObject sprite, Canvas canvas);
+    }
+
+    /*
+    ------ Instance Classes ------
+     */
+
+    public abstract class Instance extends DrawObject {
+        private final int mLayer;
+
+        private Paint mPaint;
+        private Listener mListener;
+
+        private Instance(int layer) {
+            mLayer = layer;
+        }
+
+        public Paint getPaint() {
+            return mPaint;
+        }
+
+        public void setPaint(Paint paint) {
+            mPaint = paint;
+        }
+
+        public Listener getListener() {
+            return mListener;
+        }
+
+        public void setListener(Listener listener) {
+            mListener = listener;
+        }
+
+        public Instance copycat() {
+            return new Instance(mLayer) {
+                @Override
+                public int getIndex() {
+                    return Instance.this.getIndex();
+                }
+            };
+        }
+
+        @Override
+        public int getLayer() {
+            return mLayer;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            canvas.save();
+
+            if (mListener != null) {
+                mListener.onDraw(this, canvas);
+            }
+
+            canvas.drawBitmap(mBitmaps.get(getIndex()), mMatrix, mPaint);
+            canvas.restore();
+        }
+
+        public abstract int getIndex();
+    }
+
+    public class FixedInstance extends Instance {
+
+        private int mIndex;
+
+        private FixedInstance(int layer) {
+            super(layer);
+        }
+
+        @Override
+        public int getIndex() {
+            return mIndex;
+        }
+
+        public void setIndex(int index) {
+            mIndex = index;
+        }
+    }
+
+    public class AnimatedInstance extends FixedInstance {
+
+        private int mPosition;
+        private int[] mSequence;
+
+        private final TickTimer mTimer = new TickTimer();
+
+
+        private AnimatedInstance(int layer) {
+            super(layer);
+        }
+
+
+        public void setSequence(int[] sequence) {
+            mSequence = sequence;
+            reset();
+        }
+
+        public void setFrequency(float frequency) {
+            mTimer.setFrequency(frequency * mSequence.length);
+        }
+
+        public void setInterval(float interval) {
+            mTimer.setInterval(interval / mSequence.length);
+        }
+
+        public void reset() {
+            mTimer.reset();
+            mPosition = 0;
+        }
+
+        public int getIndex() {
+            return mSequence[mPosition];
+        }
+
+        public int getSequencePosition() {
+            return mPosition;
+        }
+
+        public int getSequenceLength() {
+            return mSequence.length;
+        }
+
+        public boolean tick() {
+            boolean ret = false;
+
+            if (mTimer.tick()) {
+                if (mPosition >= mSequence.length - 1) {
+                    mPosition = 0;
+                    ret = true;
+                } else {
+                    mPosition++;
+                }
+            }
+
+            return ret;
+        }
+
+        public int[] sequenceForward() {
+            int ret[] = new int[count()];
+
+            for (int i = 0; i < ret.length; i++) {
+                ret[i] = i;
+            }
+
+            return ret;
+        }
+
+        public int[] sequenceForwardBackward() {
+            int ret[] = new int[count() * 2 - 2];
+
+            for (int i = 0; i < ret.length; i++) {
+                if (i < count()) {
+                    ret[i] = i;
+                } else {
+                    ret[i] = count() * 2 - 2 - i;
+                }
+            }
+
+            return ret;
+        }
+
+        public int[] sequenceBackward() {
+            int ret[] = new int[count()];
+
+            for (int i = 0; i < ret.length; i++) {
+                ret[i] = count() - 1 - i;
+            }
+
+            return ret;
+        }
+    }
+
+    /*
+    ------ Members ------
+     */
+
+    private final List<Bitmap> mBitmaps;
+    private final Matrix mMatrix = new Matrix();
+
+    /*
+    ------ Constructors ------
+     */
+
+    private Sprite(Bitmap... bitmaps) {
+        mBitmaps = new ArrayList<>(Arrays.asList(bitmaps));
+    }
+
+    private Sprite(Sprite src) {
+        mBitmaps = src.mBitmaps;
+    }
+
+    /*
+    ------ Methods ------
+     */
+
+    public Matrix getMatrix() {
+        return mMatrix;
+    }
+
+    public void setMatrix(Matrix src) {
+        mMatrix.set(src);
+    }
+
+    public void setMatrix(Float width, Float height, Vector2 center, Float rotate) {
+        float aspect = (float)mBitmaps.get(0).getWidth() / mBitmaps.get(0).getHeight();
+
+        if (width == null && height == null) {
+            height = 1f;
+        }
+
+        if (width == null) {
+            width = height * aspect;
+        }
+
+        if (height == null) {
+            height = width / aspect;
+        }
+
+        if (center == null) {
+            center = new Vector2(width / 2, height / 2);
+        }
+
+        float scaleX = width / mBitmaps.get(0).getWidth();
+        float scaleY = height / mBitmaps.get(0).getHeight();
+
+        mMatrix.reset();
+
+        mMatrix.postScale(1f, -1f);
+        mMatrix.postTranslate(0f, mBitmaps.get(0).getHeight());
+
+        mMatrix.postScale(scaleX, scaleY);
+        mMatrix.postTranslate(-center.x, -center.y);
+
+        if (rotate != null) {
+            mMatrix.postRotate(rotate);
+        }
+    }
+
+
+    public int count() {
+        return mBitmaps.size();
+    }
+
+
+    public FixedInstance yieldStatic(int layer) {
+        return new FixedInstance(layer);
+    }
+
+    public AnimatedInstance yieldAnimated(int layer) {
+        return new AnimatedInstance(layer);
+    }
+}
+
+    
+    Analyze the code above and evaluate if the CollectionOfBitmaps issue exists. Answer only with "Exists" or "Does not exist".
+    
+<!DOCTYPE html>
+<html class="h-full" lang="en-US" dir="ltr">
+  <head>
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/euclid-square/EuclidSquare-Regular-WebS.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/euclid-square/EuclidSquare-RegularItalic-WebS.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/euclid-square/EuclidSquare-Medium-WebS.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/euclid-square/EuclidSquare-Semibold-WebS.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/euclid-square/EuclidSquare-MediumItalic-WebS.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/ibm-plex-mono/IBMPlexMono-Text.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/ibm-plex-mono/IBMPlexMono-TextItalic.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/ibm-plex-mono/IBMPlexMono-SemiBold.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <link rel="preload" href="https://cdn.ngrok.com/static/fonts/ibm-plex-mono/IBMPlexMono-SemiBoldItalic.woff" as="font" type="font/woff" crossorigin="anonymous" />
+    <meta charset="utf-8">
+    <meta name="author" content="ngrok">
+    <meta name="description" content="ngrok is the fastest way to put anything on the internet with a single command.">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link id="style" rel="stylesheet" href="https://cdn.ngrok.com/static/css/error.css">
+    <noscript>Traffic successfully made it to the ngrok agent, but the agent failed to establish a connection to the upstream web service at localhost:1234. (ERR_NGROK_8012)</noscript>
+    <script id="script" src="https://cdn.ngrok.com/static/js/error.js" type="text/javascript"></script>
+  </head>
+  <body class="h-full" id="ngrok">
+    <div id="root" data-payload="eyJhZGRyIjoibG9jYWxob3N0OjEyMzQiLCJjZG5CYXNlIjoiaHR0cHM6Ly9jZG4ubmdyb2suY29tLyIsImNvZGUiOiI4MDEyIiwiZXJyb3JUZXh0IjoiZGlhbCB0Y3AgWzo6MV06MTIzNDogY29ubmVjdDogY29ubmVjdGlvbiByZWZ1c2VkIiwibWVzc2FnZSI6IlRyYWZmaWMgc3VjY2Vzc2Z1bGx5IG1hZGUgaXQgdG8gdGhlIG5ncm9rIGFnZW50LCBidXQgdGhlIGFnZW50IGZhaWxlZCB0byBlc3RhYmxpc2ggYSBjb25uZWN0aW9uIHRvIHRoZSB1cHN0cmVhbSB3ZWIgc2VydmljZSBhdCBsb2NhbGhvc3Q6MTIzNC4iLCJzY2hlbWUiOiJodHRwIiwidGl0bGUiOiJCYWQgUmVxdWVzdCJ9"></div>
+  </body>
+</html>

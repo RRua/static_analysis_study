@@ -1,0 +1,126 @@
+
+    Given the following performance issue:
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Inner class holding implicit reference to outer Activity
+private class DownloadTask extends AsyncTask<String, Void, String> {
+    @Override
+    protected void onPostExecute(String result) {
+        updateUI(result); // Holds Activity reference
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static inner class with WeakReference to Activity
+private static class DownloadTask extends AsyncTask<String, Void, String> {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    DownloadTask(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    protected void onPostExecute(String result) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) activity.updateUI(result);
+    }
+}
+
+
+Example 2:
+// Inefficient: Inner class Handler holding implicit reference to outer Activity
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Static Handler class with WeakReference to Activity
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.github.ympavlov.minidoro;
+
+import org.junit.Test;
+
+import java.util.Observable;
+import java.util.Observer;
+
+import static org.junit.Assert.*;
+
+public class PomodoroStateTest
+{
+	private boolean observerWasNotified;
+
+	@Test
+	public void startFirstWork()
+	{
+		final long startTime = System.currentTimeMillis();
+		final int workDuration = 1;
+
+		PomodoroState s = new PomodoroState();
+
+		assertFalse(s.isTimerOn());
+
+		assertEquals(s.getDashes(), 0);
+		assertEquals(s.getQuotes(), 0);
+		assertTrue(s.noCurrDashes());
+		assertTrue(s.noCurrQuotes());
+		assertEquals(s.works, 0);
+		assertEquals(s.getWorksSinceLastLongBreak(), 0);
+
+		s.addObserver(new PomodoroStateTestObserver());
+
+		s.start(Stage.WORK, startTime, workDuration, 0);
+
+		assertTrue(s.isTimerOn());
+		assertFalse(observerWasNotified);
+		assertEquals(s.works, 0);
+
+		s.tick(startTime + workDuration * TimeTicker.SECOND);
+
+		assertTrue(s.isTimerOn());
+		assertFalse(observerWasNotified);
+		assertEquals(s.works, 0);
+
+		s.tick(startTime + TimeTicker.MINUTE);
+
+		assertFalse(s.isTimerOn());
+		assertTrue(observerWasNotified);
+		assertEquals(s.works, 1);
+		assertEquals(s.getWorksSinceLastLongBreak(), 1);
+	}
+
+	private class PomodoroStateTestObserver implements Observer
+	{
+		@Override
+		public void update(Observable observable, Object o) { observerWasNotified = true; }
+	}
+}
+
+Does not exist. The code does not contain any non-static inner or anonymous

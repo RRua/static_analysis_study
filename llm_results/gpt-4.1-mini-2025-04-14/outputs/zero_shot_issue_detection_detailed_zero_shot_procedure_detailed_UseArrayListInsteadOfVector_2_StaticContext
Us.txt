@@ -1,0 +1,575 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package app.crossword.yourealwaysbe.view;
+
+import app.crossword.yourealwaysbe.forkyz.R;
+import app.crossword.yourealwaysbe.puz.Playboard;
+import app.crossword.yourealwaysbe.puz.Playboard.Clue;
+import app.crossword.yourealwaysbe.puz.Playboard.Word;
+import app.crossword.yourealwaysbe.puz.Puzzle;
+import app.crossword.yourealwaysbe.puz.Puzzle.HistoryItem;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.preference.PreferenceManager;
+import android.util.AttributeSet;
+import android.view.GestureDetector;
+import android.view.GestureDetector.OnGestureListener;
+import android.view.GestureDetector.SimpleOnGestureListener;
+import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.CheckedTextView;
+import androidx.core.view.GestureDetectorCompat;
+import androidx.recyclerview.widget.DividerItemDecoration;
+import androidx.recyclerview.widget.DividerItemDecoration;
+import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.DefaultItemAnimator;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.viewpager2.widget.ViewPager2;
+
+import com.google.android.material.tabs.TabLayout;
+import com.google.android.material.tabs.TabLayoutMediator;
+
+import java.util.Arrays;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Vector;
+import java.util.logging.Logger;
+
+public class ClueTabs extends LinearLayout
+                      implements Playboard.PlayboardListener {
+    private static final Logger LOG = Logger.getLogger("app.crossword.yourealwaysbe");
+
+    private static final int ACROSS_PAGE_INDEX = 0;
+    private static final int DOWN_PAGE_INDEX = 1;
+    private static final int HISTORY_PAGE_INDEX = 2;
+
+    private static enum PageType {
+        ACROSS, DOWN, HISTORY;
+    }
+
+    private ViewPager2 viewPager;
+    private Playboard board;
+    private Context context;
+    private boolean listening = false;
+    private Vector<ClueTabsListener> listeners = new Vector<>();
+    private GestureDetectorCompat tabSwipeDetector;
+    private OnGestureListener tabSwipeListener;
+
+    public static interface ClueTabsListener {
+        /**
+         * When the user clicks a clue
+         *
+         * @param clue the clue clicked
+         * @param index the clue index in the across/down list
+         * @param across if the clue is an across clue (or down)
+         * @param view the view calling
+         */
+        default void onClueTabsClick(Clue clue,
+                                     int index,
+                                     boolean across,
+                                     ClueTabs view) { }
+
+        /**
+         * When the user long-presses a clue
+         *
+         * @param clue the clue clicked
+         * @param the clue index
+         * @param across if the clue is an across clue (or down)
+         * @param view the view calling
+         */
+        default void onClueTabsLongClick(Clue clue,
+                                         int index,
+                                         boolean across,
+                                         ClueTabs view) { }
+
+        /**
+         * When the user swipes up on the tab bar
+         *
+         * @param view the view calling
+         */
+        default void onClueTabsBarSwipeUp(ClueTabs view) { }
+
+        /**
+         * When the user swipes down on the tab bar
+         *
+         * @param view the view calling
+         */
+        default void onClueTabsBarSwipeDown(ClueTabs view) { }
+
+        /**
+         * When the user swipes down on the tab bar
+         *
+         * @param view the view calling
+         */
+        default void onClueTabsBarLongclick(ClueTabs view) { }
+    }
+
+    public ClueTabs(Context context, AttributeSet as) {
+        super(context, as);
+        this.context = context;
+        LayoutInflater.from(context).inflate(R.layout.clue_tabs, this);
+    }
+
+    public void setBoard(Playboard board) {
+        if (board == null)
+            return;
+
+        this.board = board;
+
+        TabLayout tabLayout = findViewById(R.id.clueTabsTabLayout);
+        viewPager = findViewById(R.id.clueTabsPager);
+
+        viewPager.setAdapter(new ClueTabsPagerAdapter());
+
+        new TabLayoutMediator(tabLayout, viewPager,
+            (tab, position) -> {
+                switch (position) {
+                case ACROSS_PAGE_INDEX: tab.setText("Across"); break;
+                case DOWN_PAGE_INDEX: tab.setText("Down"); break;
+                case HISTORY_PAGE_INDEX: tab.setText("History"); break;
+                }
+            }
+        ).attach();
+
+        tabLayout.setOnTouchListener(new OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                return tabSwipeDetector.onTouchEvent(e);
+            }
+        });
+
+        LinearLayout tabStrip = (LinearLayout) tabLayout.getChildAt(0);
+        for (int i = 0; i < tabStrip.getChildCount(); i++) {
+            tabStrip.getChildAt(i).setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    ClueTabs.this.notifyListenersTabsBarLongClick();
+                    return true;
+                }
+            });
+        }
+
+        tabSwipeListener = new SimpleOnGestureListener() {
+            // as recommended by the docs
+            // https://developer.android.com/training/gestures/detector
+            public boolean onDown(MotionEvent e) {
+                return true;
+            }
+
+            public boolean onFling(MotionEvent e1,
+                                   MotionEvent e2,
+                                   float velocityX,
+                                   float velocityY) {
+                if (Math.abs(velocityY) < Math.abs(velocityX))
+                    return false;
+
+                if (velocityY > 0)
+                    ClueTabs.this.notifyListenersTabsBarSwipeDown();
+                else
+                    ClueTabs.this.notifyListenersTabsBarSwipeUp();
+
+                return true;
+            }
+        };
+        tabSwipeDetector = new GestureDetectorCompat(tabLayout.getContext(),
+                                                     tabSwipeListener);
+    }
+
+    public void addListener(ClueTabsListener listener) {
+        listeners.add(listener);
+    }
+
+    public void removeListener(ClueTabsListener listener) {
+        listeners.remove(listener);
+    }
+
+    public void listenBoard() {
+        if (board != null && !listening) {
+            board.addListener(this);
+            listening = true;
+        }
+    }
+
+    public void unlistenBoard() {
+        if (board != null && listening) {
+            board.removeListener(this);
+            listening = false;
+        }
+    }
+
+    public void onResume() {
+
+    }
+
+    public void onPause() {
+
+    }
+
+    public void onPlayboardChange(Word currentWord, Word previousWord) {
+        if (viewPager != null) {
+            viewPager.getAdapter().notifyDataSetChanged();
+
+            SharedPreferences prefs
+                = PreferenceManager.getDefaultSharedPreferences(ClueTabs.this.context);
+
+            if (prefs.getBoolean("snapClue", false)) {
+                if (board.isAcross())
+                    viewPager.setCurrentItem(ACROSS_PAGE_INDEX);
+                else
+                    viewPager.setCurrentItem(DOWN_PAGE_INDEX);
+            }
+        }
+    }
+
+    private void notifyListenersClueClick(Clue clue,
+                                          int index,
+                                          boolean across) {
+        for (ClueTabsListener listener : listeners)
+            listener.onClueTabsClick(clue, index, across, this);
+    }
+
+    private void notifyListenersClueLongClick(Clue clue,
+                                              int index,
+                                              boolean across) {
+        for (ClueTabsListener listener : listeners)
+            listener.onClueTabsLongClick(clue, index, across, this);
+    }
+
+    private void notifyListenersTabsBarSwipeUp() {
+        for (ClueTabsListener listener : listeners)
+            listener.onClueTabsBarSwipeUp(this);
+    }
+
+    private void notifyListenersTabsBarSwipeDown() {
+        for (ClueTabsListener listener : listeners)
+            listener.onClueTabsBarSwipeDown(this);
+    }
+
+    private void notifyListenersTabsBarLongClick() {
+        for (ClueTabsListener listener : listeners)
+            listener.onClueTabsBarSwipeDown(this);
+    }
+
+    private class ClueTabsPagerAdapter extends RecyclerView.Adapter<ClueListHolder> {
+        @Override
+        public ClueListHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+            View page = LayoutInflater.from(parent.getContext())
+                                      .inflate(R.layout.clue_tabs_page,
+                                               parent,
+                                               false);
+            return new ClueListHolder(page);
+        }
+
+        @Override
+        public void onBindViewHolder(ClueListHolder holder, int position) {
+            Playboard board = ClueTabs.this.board;
+            switch (position) {
+            case ACROSS_PAGE_INDEX:
+                holder.setContents(PageType.ACROSS);
+                break;
+            case DOWN_PAGE_INDEX:
+                holder.setContents(PageType.DOWN);
+                break;
+            case HISTORY_PAGE_INDEX:
+                holder.setContents(PageType.HISTORY);
+                break;
+            }
+        }
+
+        @Override
+        public int getItemCount() {
+            return 3;
+        }
+    }
+
+    private class ClueListHolder extends RecyclerView.ViewHolder {
+        private RecyclerView clueList;
+        private ClueListAdapter clueListAdapter;
+        private LinearLayoutManager layoutManager;
+        private PageType pageType;
+
+        public ClueListHolder(View view) {
+            super(view);
+            Context context = itemView.getContext();
+            clueList = view.findViewById(R.id.tabClueList);
+
+            layoutManager
+                = new LinearLayoutManager(context);
+            clueList.setLayoutManager(layoutManager);
+            clueList.setItemAnimator(new DefaultItemAnimator());
+            clueList.addItemDecoration(
+                new DividerItemDecoration(context,
+                                          DividerItemDecoration.VERTICAL)
+            );
+        }
+
+        public void setContents(PageType pageType) {
+            Playboard board = ClueTabs.this.board;
+
+
+            if (board != null && this.pageType != pageType) {
+                switch (pageType) {
+                case ACROSS:
+                case DOWN:
+                    boolean across = pageType == PageType.ACROSS;
+
+                    List<Clue> clues = Arrays.asList(across ?
+                                                     board.getAcrossClues() :
+                                                     board.getDownClues());
+
+                    clueListAdapter = new AcrossDownAdapter(clues, across);
+                    clueList.setAdapter(clueListAdapter);
+                    break;
+
+                case HISTORY:
+                    Puzzle puz = board.getPuzzle();
+                    if (puz != null) {
+                        clueListAdapter = new HistoryListAdapter(puz.getHistory());
+                    } else {
+                        clueListAdapter
+                            = new HistoryListAdapter(new LinkedList<>());
+                    }
+                    clueList.setAdapter(clueListAdapter);
+                    break;
+                }
+
+                this.pageType = pageType;
+            }
+
+            clueListAdapter.notifyDataSetChanged();
+
+            if (board != null) {
+                SharedPreferences prefs
+                    = PreferenceManager.getDefaultSharedPreferences(ClueTabs.this.context);
+
+                if (prefs.getBoolean("snapClue", false)) {
+
+                    switch (pageType) {
+                    case ACROSS:
+                    case DOWN:
+                        int position = board.getCurrentClueIndex();
+                        layoutManager.scrollToPositionWithOffset(position, 5);
+                        break;
+                    case HISTORY:
+                        layoutManager.scrollToPositionWithOffset(0, 5);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private abstract class ClueListAdapter
+            extends RecyclerView.Adapter<ClueViewHolder> {
+        boolean showDirection;
+
+        public ClueListAdapter(boolean showDirection) {
+            this.showDirection = showDirection;
+        }
+
+        @Override
+        public ClueViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+            View clueView = LayoutInflater.from(parent.getContext())
+                                          .inflate(R.layout.clue_list_item,
+                                                   parent,
+                                                   false);
+            return new ClueViewHolder(clueView, showDirection);
+        }
+    }
+
+    private class AcrossDownAdapter extends ClueListAdapter {
+        private List<Clue> clueList;
+        private boolean across;
+
+        public AcrossDownAdapter(List<Clue> clueList,
+                                 boolean across) {
+            super(false);
+            this.clueList = clueList;
+            this.across = across;
+        }
+
+        @Override
+        public void onBindViewHolder(ClueViewHolder holder, int position) {
+            // plus one because first item not shown (it is current clue)
+            Clue clue = clueList.get(position);
+            holder.setClue(clue, across, position);
+        }
+
+        @Override
+        public int getItemCount() {
+            return clueList.size();
+        }
+    }
+
+    public class HistoryListAdapter
+           extends ClueListAdapter {
+
+        private List<HistoryItem> historyList;
+
+        public HistoryListAdapter(List<HistoryItem> historyList) {
+            super(true);
+            this.historyList = historyList;
+        }
+
+        @Override
+        public void onBindViewHolder(ClueViewHolder holder, int position) {
+            HistoryItem item = historyList.get(position);
+            Playboard board = ClueTabs.this.board;
+            if (board != null) {
+                int number = item.getClueNumber();
+                boolean across = item.getAcross();
+                Clue clue = board.getClue(number, across);
+                Puzzle puz = board.getPuzzle();
+                if (puz != null) {
+                    int idx = across ?
+                              puz.getAcrossClueIndex(number) :
+                              puz.getDownClueIndex(number);
+
+                    holder.setClue(clue, across, idx);
+                }
+            }
+        }
+
+        @Override
+        public int getItemCount() {
+            return historyList.size();
+        }
+    }
+
+    private class ClueViewHolder extends RecyclerView.ViewHolder {
+        private CheckedTextView clueView;
+        private Clue clue;
+        private boolean across;
+        private int index;
+        private boolean showDirection;
+
+        public ClueViewHolder(View view, boolean showDirection) {
+            super(view);
+            this.clueView = view.findViewById(R.id.clue_text_view);
+            this.showDirection = showDirection;
+
+            this.clueView.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    ClueTabs.this.notifyListenersClueClick(clue,
+                                                           index,
+                                                           across);
+                }
+            });
+
+            this.clueView.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View view) {
+                    ClueTabs.this.notifyListenersClueLongClick(clue,
+                                                               index,
+                                                               across);
+                    return true;
+                }
+            });
+        }
+
+        /**
+         * Set the clue in the holder
+         *
+         * @param clue the clue
+         * @param across if clue is across
+         * @param index the index of the clue in the across/down clues list
+         */
+        public void setClue(Clue clue, boolean across, int index) {
+            if (clue == null)
+                return;
+
+            Playboard board = ClueTabs.this.board;
+
+            this.clue = clue;
+            this.index = index;
+            this.across = across;
+
+            String direction = "";
+            if (showDirection)
+                direction = across ? "a" : "d";
+
+            clueView.setText(clue.number + direction + ". " + clue.hint);
+
+            int color = R.color.textColorPrimary;
+            if (board != null && board.isFilled(index, across)) {
+                color = R.color.textColorFilled;
+            }
+
+            clueView.setTextColor(itemView.getContext()
+                                          .getResources()
+                                          .getColor(color,
+                                                    itemView.getContext()
+                                                            .getTheme()));
+
+            if (board != null) {
+                Clue selectedClue = board.getClue();
+                clueView.setChecked(board.isAcross() == across &&
+                                    selectedClue.number == clue.number);
+            }
+        }
+    }
+}
+
+
+
+    Identify any of these issues:
+    LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class; In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler; Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext
+UseArrayListInsteadOfVector

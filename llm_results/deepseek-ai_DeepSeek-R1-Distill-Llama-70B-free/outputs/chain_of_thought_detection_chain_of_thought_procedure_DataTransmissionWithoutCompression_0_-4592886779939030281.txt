@@ -1,0 +1,353 @@
+
+    Given the following performance issue:
+    The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Sends uncompressed file data
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+FileInputStream fis = new FileInputStream(file);
+copyStream(fis, conn.getOutputStream());
+
+
+
+
+Example 2:
+// Inefficient: Sends uncompressed data
+String json = new JSONObject(data).toString();
+httpPost.setEntity(new StringEntity(json));
+
+
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package ch.bailu.aat.views;
+
+import android.content.Context;
+import android.database.DataSetObserver;
+import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.text.Html;
+import android.text.Spanned;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ListAdapter;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.caverock.androidsvg.SVG;
+import com.caverock.androidsvg.SVGParseException;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+
+import ch.bailu.aat.activities.ActivitySwitcher;
+import ch.bailu.aat.activities.HtmlViewActivity;
+import ch.bailu.aat.activities.MapFeatureListActivity;
+import ch.bailu.aat.util.AppBroadcaster;
+import ch.bailu.aat.util.fs.AppDirectory;
+import ch.bailu.aat.util.AppHtml;
+import ch.bailu.aat.util.graphic.SyncTileBitmap;
+import ch.bailu.aat.util.ui.AppDensity;
+import ch.bailu.aat.util.ui.AppLog;
+import ch.bailu.aat.util.ui.AppTheme;
+import ch.bailu.aat.util.fs.FileAccess;
+import ch.bailu.aat.osm_features.MapFeaturesParser;
+import ch.bailu.aat.osm_features.MapFeaturesParser.OnHaveFeature;
+import ch.bailu.aat.services.icons.IconMapService;
+
+public class FeaturesList extends ListView  {
+
+    private DataSetObserver observer=null;
+
+    private final int icon_size;//, sicon_size;
+
+    private final Drawable way, node, area, relation;
+
+    private static class ListData {
+        public String name, key, value;
+        public Spanned paragraph;
+    }
+
+    private final ArrayList<ListData> data = new ArrayList<>();
+
+
+    public FeaturesList(Context context) {
+        super(context);
+
+        icon_size = new AppDensity(context).toDPi(64);
+        int sicon_size = new AppDensity(context).toDPi(24);
+
+        way = toDrawable("symbols/way.svg", sicon_size, Color.WHITE);
+        node = toDrawable("symbols/node.svg", sicon_size, Color.WHITE);
+        area = toDrawable("symbols/area.svg", sicon_size, Color.WHITE);
+        relation = toDrawable("symbols/relation.svg", sicon_size, Color.WHITE);
+
+        final Adapter listAdapter = new Adapter();
+
+        AppTheme.themify(this, AppTheme.getHighlightColor());
+
+        setAdapter(listAdapter);
+        setOnItemClickListener(listAdapter);
+        setOnItemLongClickListener(listAdapter);
+
+    }
+
+
+
+
+
+    public class ListLoader implements OnHaveFeature {
+        private final IconMapService map;
+
+        public ListLoader(IconMapService m) {
+            map = m;
+        }
+
+
+        public void loadList() throws IOException {
+            File[] files = AppDirectory.getDataDirectory(getContext(), AppDirectory.DIR_OSM_FEATURES_PREPARSED).listFiles();
+
+            if (files != null) {
+                Arrays.sort(files, new Comparator<File>() {
+                    public int compare(File a, File b) {
+                        return a.getName().compareTo(b.getName());
+                    }
+                });
+
+                new MapFeaturesParser(this, files);
+            }
+        }
+
+        public void loadList(FileAccess file) throws IOException {
+            new MapFeaturesParser(this, file);
+        }
+
+
+        @Override
+        public void onHaveFeature(MapFeaturesParser parser) {
+            ListData d = new ListData();
+
+            d.name = parser.getName();
+            d.key = parser.getKey();
+            d.value = parser.getValue();
+
+            StringBuilder html=new StringBuilder();
+            map.iconify(html,parser.getKey(), parser.getValue());
+            parser.toHtml(html);
+
+            d.paragraph = AppHtml.fromHtml(html.toString(), new Html.ImageGetter() {
+
+                @Override
+                public Drawable getDrawable(String source) {
+
+                    if (source.endsWith(".svg")) {
+                        return toDrawable(source, icon_size, Color.TRANSPARENT);
+
+                    } else if (source.contains("way")) {
+                        return way;
+
+                    } else if (source.contains("node")) {
+                        return node;
+
+                    } else if (source.contains("area")) {
+                        return area;
+
+                    } else if (source.contains("relation")) {
+                        return relation;
+
+                    } else {
+                        AppLog.d(this, source);
+                    }
+
+
+                    return null;
+                }
+            });
+
+            data.add(d);
+        }
+
+    }
+
+    private Drawable toDrawable(String asset, int size, int color) {
+        try {
+            SVG svg = SVG.getFromAsset(getContext().getAssets(), asset);
+            return SyncTileBitmap.toDrawable(svg, size, getResources(), color);
+
+        } catch (SVGParseException | IOException e) {
+            AppLog.d(this, asset);
+        }
+        return null;
+    }
+
+    public void loadList(IconMapService map) {
+        try {
+            new ListLoader(map).loadList();
+            if (observer != null) observer.onChanged();
+        } catch (IOException e) {
+            AppLog.e(getContext(), this, e);
+        }
+    }
+
+
+
+    public void loadList(FileAccess file, IconMapService map) {
+        try {
+            new ListLoader(map).loadList(file);
+            if (observer != null) observer.onChanged();
+        } catch (IOException e) {
+            AppLog.e(getContext(), this, e);
+        }
+
+    }
+
+
+
+
+
+
+
+
+
+    private void broadcastKeyValue(CharSequence key, CharSequence value) {
+        String text = "["+key+"="+value+"]";
+        AppBroadcaster.broadcast(getContext(), AppBroadcaster.SELECT_MAP_FEATURE, text);
+    }
+
+
+    private void startFeatureListActivity(CharSequence name) {
+        try {
+            File file = new File(AppDirectory.getDataDirectory(getContext(), AppDirectory.DIR_OSM_FEATURES_PREPARSED),name.toString());
+
+            if (file.exists()) {
+                ActivitySwitcher.start(getContext(), MapFeatureListActivity.class, file);
+            }
+
+        } catch (Exception e) {
+            AppLog.e(getContext(), this, e);
+        }
+
+    }
+
+
+    private class Adapter implements ListAdapter, android.widget.AdapterView.OnItemClickListener,
+            android.widget.AdapterView.OnItemLongClickListener{
+
+
+        @Override
+        public int getCount() {
+            return data.size();
+        }
+
+
+        @Override
+        public View getView(int index, View v, ViewGroup p) {
+            TextView text = (TextView) v;
+            if (text==null) {
+                text = new TextView(getContext());
+            }
+            text.setText(data.get(index).paragraph);
+            return text;
+        }
+
+        @Override
+        public void registerDataSetObserver(DataSetObserver o) {
+            observer=o;
+        }
+
+        @Override
+        public void unregisterDataSetObserver(DataSetObserver o) {
+            observer = null;
+        }
+
+
+
+        @Override
+        public boolean onItemLongClick(AdapterView<?> v, View v1, int index,
+                                       long id) {
+            ListData d = data.get(index);
+
+            if (d.name.length()>1) {
+
+                File file;
+                try {
+                    file = new File(AppDirectory.getDataDirectory(getContext(), AppDirectory.DIR_OSM_FEATURES_PREPARSED), d.name);
+                    String content = new FileAccess(file).contentToString();
+                    ActivitySwitcher.start(getContext(), HtmlViewActivity.class, content);
+
+                } catch (Exception e) {
+                    AppLog.e(getContext(), this, e);
+                }
+            }
+
+            return false;
+        }
+
+        @Override
+        public void onItemClick(AdapterView<?> arg0, View arg1, int index, long arg3) {
+            ListData d = data.get(index);
+
+            if (d.name.length()>1) {
+                startFeatureListActivity(d.name);
+
+            } else if (d.key.length()>1
+                    && d.value.length()>1) {
+                broadcastKeyValue(d.key, d.value);
+            }
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return null;
+        }
+
+
+        @Override
+        public long getItemId(int position) {
+            return 0;
+        }
+
+
+        @Override
+        public int getItemViewType(int position) {
+            return 0;
+        }
+
+
+        @Override
+        public int getViewTypeCount() {
+            return 1;
+        }
+
+
+        @Override
+        public boolean hasStableIds() {
+            return false;
+        }
+
+
+        @Override
+        public boolean isEmpty() {
+            return getCount()==0;
+        }
+
+
+        @Override
+        public boolean areAllItemsEnabled() {
+            return true;
+        }
+
+
+        @Override
+        public boolean isEnabled(int index) {
+            return true;
+        }
+
+    }
+}
+
+Alright, let's tackle this problem step by step. So, the task is to determine whether a given Android code snippet suffers from a specific performance issue related to sending uncompressed files over a network without using compression libraries like ZLIB or Apache HTTP Client. The performance issue is known as "Inefficient File Transfer Without Compression."  First, I need to understand what the performance issue entails. From the description, it seems that the problem arises when a method sends a file over a network without compressing it, leading to increased communication overhead. ADOCTOR, the tool mentioned, detects this issue if a method performs an HTTP request involving a File object without utilizing a compression library.  Now, looking at the examples provided:  **Example 1:** ```java // Inefficient: Sends uncompressed file data HttpURLConnection conn = (HttpURLConnection) url.openConnection(); FileInputStream fis = new FileInputStream(file); copyStream(fis, conn.getOutputStream()); ``` Here, the code opens an HTTP connection, reads a file using `FileInputStream`, and copies the stream directly to the output stream of the connection. There's no indication of compression being applied to the data being sent.  **Example 2:** ```java // Inefficient: Sends uncompressed data String json = new JSONObject(data).toString(); httpPost.setEntity(new StringEntity(json)); ``` In this case, the code converts some data into a JSON string and sets it as the entity of an HTTP POST request. Again, there's no use of compression libraries to compress the JSON data before sending it over the network.  Given these examples, the key indicators of the performance issue are: 1. Use of HTTP requests (like `HttpURLConnection` or `httpPost`). 2. Involvement of a `File` object or sending data that could benefit from compression. 3. Absence of any compression mechanism (like ZLIB or Apache HTTP Client libraries).  Now, let's analyze the provided Android code to see if it exhibits these characteristics.  Looking at the code, it's a custom `ListView` called `FeaturesList` that seems to be part of an Android application. The class extends `ListView` and includes various methods for loading data, handling clicks, and displaying items.  Key sections to examine: 1. **Imports:** Check for any networking or file handling classes. 2. **Methods:** Look for methods that perform HTTP requests or file operations. 3. **Libraries:** Check if compression libraries like ZLIB or Apache HTTP Client are used.  From the imports, I notice: - `java.io.File` - `java.io.IOException` - `java.io.FileInputStream` (not directly imported but used in methods) - `android.util.Log` (for logging) - `ch.bailu.aat.util.fs.FileAccess` (custom file access utility)  There's no mention of `HttpURLConnection`, `httpPost`, or any compression libraries like `ZLIB` or `Apache HTTP Client`.  Looking at the methods: - `loadList()` methods that seem to load data from files or parse features. - `toDrawable()` method that handles SVG assets. - `onHaveFeature()` that processes parsed features and generates HTML content. - `broadcastKeyValue()` that sends broadcasts. - `startFeatureListActivity()` that starts a new activity. - The `Adapter` class that handles list view operations.  None of these methods seem to perform HTTP requests or involve sending files over a network. The `loadList()` methods deal with local file access and parsing, not with network communication.  Moreover, the `Adapter` class is focused on displaying data in the list view and handling user interactions like clicks. It doesn't involve any network operations.  Given this analysis, the code doesn't seem to perform any HTTP requests or send files over a network. Therefore, it doesn't exhibit the performance issue described.  However, to be thorough, I should double-check if there are any hidden networking operations within the custom classes or methods, such as `FileAccess`, `MapFeaturesParser`, or `IconMapService`. If these classes internally perform network requests without compression, that could be a point of concern. But based on the provided code snippet, there's no evidence of such behavior.  In conclusion, based on the visible code and the absence of any HTTP requests or file transfers over a network, the performance issue related to sending uncompressed files without using compression libraries does not exist in this code.   Does not exist

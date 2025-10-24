@@ -1,0 +1,116 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+
+Example 2:
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    // SPDX-FileCopyrightText: 2021 Michael Pöhn <michael.poehn@fsfe.org>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package at.h4x.amsprung.wienerlinienapi;
+
+import com.google.gson.Gson;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+import at.h4x.amsprung.room.model.Stair;
+import at.h4x.amsprung.util.MinLog;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
+/**
+ * Created by uniq on 26.04.17.
+ */
+
+public class MonitorInfosForStairsAsyncTask extends WienerLinienApiAsyncTask<List<Stair>, Void, List<MonitorInfoAsyncTask.MonitorInfo>>{
+
+    private final OkHttpClient okHttpClient;
+    private final Gson gson;
+
+    public MonitorInfosForStairsAsyncTask(OkHttpClient okHttpClient, Gson gson) {
+        this.okHttpClient = okHttpClient;
+        this.gson = gson;
+    }
+
+    @Override
+    protected List<MonitorInfoAsyncTask.MonitorInfo> doInBackground(List<Stair>... params) {
+        List<MonitorInfoAsyncTask.MonitorInfo> monitorInfos = new ArrayList<MonitorInfoAsyncTask.MonitorInfo>();
+        if (params != null) {
+            for (List<Stair> stairs : params) {
+                if (stairs != null) {
+                    for (Stair stair : stairs) {
+                        if (stair != null && stair.getRbl() != 0) {
+                            final String url = API_BASE_URL + "?rbl="
+                                    + stair.getRbl()
+                                    + "&activateTrafficInfo=stoerungkurz&activateTrafficInfo=stoerunglang&activateTrafficInfo=aufzugsinfo";
+                            MinLog.v("url: %s", url);
+
+                            Request request = new Request.Builder().url(url).build();
+                            try {
+                                Response response = okHttpClient.newCall(request).execute();
+                                String responseString = response.body().string();
+                                MinLog.v("response: %s", responseString);
+                                MonitorInfoAsyncTask.MonitorInfo i = gson.fromJson(responseString, MonitorInfoAsyncTask.MonitorInfo.class);
+                                if (i != null){
+                                    monitorInfos.add(i);
+                                }
+                            } catch (IOException e) {
+                                MinLog.e(e, "http request failed (url: '" + url + "')");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return monitorInfos;
+    }
+}
+
+Alright, let's tackle this problem. So, the user is asking me to analyze a piece of Android code to see if it has a specific performance issue called "AvoidInstantiatingObjectsInLoops." From what I remember, this issue is about creating new objects inside loops when it's not necessary, which can lead to performance problems because it's inefficient.  Looking at the code provided, I see that it's an AsyncTask class called MonitorInfosForStairsAsyncTask. The main method here is doInBackground, which takes a list of Stair objects and processes them. Inside this method, there's a nested loop: the outer loop iterates over each list of stairs, and the inner loop goes through each stair in the list.  Now, focusing on the inner loop, I notice that for each stair, the code constructs a URL string, creates a new Request object, executes a network call using OkHttpClient, gets the response, parses it with Gson, and adds the result to monitorInfos.   I need to check if any objects are being instantiated inside the loop that could be moved outside to improve performance. Let's go through each part:  1. **URL Construction**: The URL is built using stair.getRbl(), which is specific to each iteration. So, it's necessary to create it inside the loop.  2. **Request Object**: Each iteration creates a new Request.Builder() and builds a Request. Since each request is unique (different URL), it's unavoidable to create a new Request each time.  3. **Response Handling**: The response is handled inside the loop, which is also necessary because each response is specific to the request.  4. **Gson Parsing**: The Gson instance is used to parse the response string into a MonitorInfo object. Wait, the Gson instance is created outside the loop, right? Let me check the code again. Yes, the Gson is passed in the constructor and stored as a member variable, so it's reused in each iteration. That's good.  5. **MonitorInfo Object**: Each iteration creates a new MonitorInfo object using gson.fromJson(). This is necessary because each response is different, so we need a new object each time.  So, looking at these points, the only objects being created inside the loop are the Request and MonitorInfo, which are necessary because they depend on the loop's variables. The Gson instance is already outside the loop, so that's efficient.  Wait, but the user's examples showed moving objects outside the loop when possible. In this code, are there any objects that can be moved outside? Let me think again.  The Request.Builder is created inside the loop. Is there a way to reuse it? Well, each request has a different URL, so the Builder needs to be created each time. So, no, it can't be moved outside.  The response and responseString are also per iteration, so they have to be inside.  So, in this case, the code doesn't have any unnecessary object creations inside the loops. The only objects created are those that are required for each iteration, and there's no way to reuse them outside.  Therefore, the performance issue "AvoidInstantiatingObjectsInLoops" does not exist in this code because there are no objects being instantiated inside the loops that could be moved outside to improve performance.   Does not exist

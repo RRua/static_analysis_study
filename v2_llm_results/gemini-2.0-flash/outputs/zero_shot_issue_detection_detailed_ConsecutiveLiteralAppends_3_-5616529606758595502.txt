@@ -1,0 +1,189 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package nerd.tuxmobil.fahrplan.congress.net;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
+import androidx.fragment.app.DialogFragment;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+
+import nerd.tuxmobil.fahrplan.congress.BuildConfig;
+import nerd.tuxmobil.fahrplan.congress.R;
+import nerd.tuxmobil.fahrplan.congress.utils.AlertDialogHelper;
+
+public class CertificateDialogFragment extends DialogFragment {
+
+    public interface OnCertAccepted {
+
+        void onCertAccepted();
+    }
+
+    public static final String FRAGMENT_TAG =
+            BuildConfig.APPLICATION_ID + "CERTIFICATE_DIALOG_FRAGMENT_TAG";
+
+    private static final String BUNDLE_KEY_EXCEPTION_MESSAGE =
+            BuildConfig.APPLICATION_ID + ".BUNDLE_KEY_EXCEPTION_MESSAGE";
+
+    private OnCertAccepted listener;
+
+    private X509Certificate[] chain;
+
+    public static CertificateDialogFragment newInstance(String exceptionMessage) {
+        CertificateDialogFragment dialog = new CertificateDialogFragment();
+        Bundle args = new Bundle();
+        args.putString(BUNDLE_KEY_EXCEPTION_MESSAGE, exceptionMessage);
+        dialog.setArguments(args);
+        return dialog;
+    }
+
+    @Override
+    public void onAttach(Context context) {
+        super.onAttach(context);
+        listener = (OnCertAccepted) context;
+    }
+
+    private static String getFingerPrint(X509Certificate cert) {
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("SHA-1");
+        } catch (NoSuchAlgorithmException e) {
+            return "SHA-1 error";
+        }
+        byte[] der;
+        try {
+            der = cert.getEncoded();
+        } catch (CertificateEncodingException e) {
+            return "Reading CERT error";
+        }
+        md.update(der);
+        byte[] digest = md.digest();
+        StringBuilder hash = new StringBuilder();
+
+        for (int i = 0; i < digest.length; i++) {
+            hash.append(String.format("%02x", 0xFF & digest[i]));
+            if (i < digest.length - 1) {
+                hash.append(" ");
+            }
+        }
+        return hash.toString();
+    }
+
+    @NonNull
+    @Override
+    public Dialog onCreateDialog(Bundle savedInstanceState) {
+        Bundle args = getArguments();
+        String exceptionMessage = "Unknown Error";
+        if (args != null) {
+            String message = args.getString(BUNDLE_KEY_EXCEPTION_MESSAGE);
+            if (!TextUtils.isEmpty(message)) {
+                exceptionMessage = message;
+            }
+        }
+
+        chain = TrustManagerFactory.getLastCertChain();
+
+        StringBuffer chainInfo = new StringBuffer(100);
+        int chainLength = chain == null ? 0 : chain.length;
+        for (int i = 0; i < chainLength; i++) {
+            // display certificate chain information
+            chainInfo.append("Certificate chain[" + i + "]:\n");
+            chainInfo.append("Subject: " + chain[i].getSubjectDN().toString()).append("\n");
+            chainInfo.append("Issuer: " + chain[i].getIssuerDN().toString()).append("\n");
+            // TODO Use commons.temporal.Moment class
+            chainInfo.append("Issued On: " + String.format("%02d.%02d.%04d",
+                    chain[i].getNotBefore().getDate(),
+                    chain[i].getNotBefore().getMonth() + 1,
+                    chain[i].getNotBefore().getYear() + 1900)).append("\n");
+            chainInfo.append("Expires On: " + String.format("%02d.%02d.%04d",
+                    chain[i].getNotAfter().getDate(),
+                    chain[i].getNotAfter().getMonth() + 1,
+                    chain[i].getNotAfter().getYear() + 1900)).append("\n");
+            chainInfo.append("SHA1 Fingerprint: " + getFingerPrint(chain[i])).append("\n");
+            if (i + 1 < chainLength) {
+                chainInfo.append("\n");
+            }
+        }
+
+        Activity activity = requireActivity();
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+                .setTitle(getString(R.string.dlg_invalid_certificate_title))
+                .setCancelable(true)
+                .setPositiveButton(getString(android.R.string.yes), (dialog, which) -> onConfirm())
+                .setNegativeButton(getString(android.R.string.no), null);
+
+        LayoutInflater inflater = activity.getLayoutInflater();
+        View msgView = inflater.inflate(R.layout.cert_dialog, null);
+        TextView messageView = msgView.findViewById(R.id.cert);
+        String message = getString(R.string.dlg_certificate_message_fmt, exceptionMessage);
+        message += "\n\n" + chainInfo.toString();
+        messageView.setText(message);
+        builder.setView(msgView);
+        return builder.create();
+    }
+
+    private void onConfirm() {
+        try {
+            if (chain != null) {
+                TrustManagerFactory.addCertificateChain(chain);
+            }
+            if (listener != null) {
+                listener.onCertAccepted();
+            }
+        } catch (CertificateException e) {
+            String messageArguments = e.getMessage() == null ? "" : e.getMessage();
+            AlertDialogHelper.showErrorDialog(
+                    requireContext(),
+                    R.string.dlg_invalid_certificate_could_not_apply,
+                    R.string.dlg_certificate_message_fmt,
+                    messageArguments);
+        }
+    }
+
+}
+
+
+    Identify any of these issues:
+    ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+ConsecutiveAppendsShouldReuse, InsufficientStringBufferDeclaration, UseValueOf

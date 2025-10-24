@@ -1,0 +1,212 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.github.xfalcon.vhosts;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.*;
+import androidx.appcompat.app.AppCompatActivity;
+import com.github.xfalcon.vhosts.util.FileUtils;
+import com.github.xfalcon.vhosts.util.HttpUtils;
+import com.github.xfalcon.vhosts.util.LogUtils;
+import com.github.xfalcon.vhosts.vservice.DnsChange;
+
+import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static com.github.xfalcon.vhosts.VhostsActivity.IS_LOCAL;
+import static com.github.xfalcon.vhosts.VhostsActivity.PREFS_NAME;
+
+public class AdvanceActivity extends AppCompatActivity {
+    private static final String TAG = AdvanceActivity.class.getSimpleName();
+    private Handler handler=null;
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_advance);
+        Objects.requireNonNull(getSupportActionBar()).setDisplayHomeAsUpEnabled(true);
+        final Button confirm_button = findViewById(R.id.confirm_button);
+        final RadioButton local_radio_button = findViewById(R.id.local_radio_button);
+        final RadioButton net_radio_button = findViewById(R.id.net_radio_button);
+        final EditText url_edit_text = findViewById(R.id.url_edit_text);
+        final RadioGroup ln_radio_group = findViewById(R.id.ln_radio_group);
+        final ImageButton down_button = findViewById(R.id.down_button);
+        final ProgressBar progressBar = findViewById(R.id.progressBar);
+        SharedPreferences settings = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        url_edit_text.setText(settings.getString(VhostsActivity.HOSTS_URL,"https://raw.githubusercontent.com/x-falcon/tools/master/hosts"));
+        url_edit_text.setSelection(4);
+        boolean isLocal = settings.getBoolean(IS_LOCAL, true);
+        if (isLocal) local_radio_button.setChecked(true);
+        else net_radio_button.setChecked(true);
+        handler=new Handler();
+
+        confirm_button.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                finish();
+            }
+        });
+        down_button.setOnClickListener(new View.OnClickListener() {
+
+            @Override
+            public void onClick(View view) {
+                try {
+                    down_button.setEnabled(false);
+                    progressBar.setVisibility(View.VISIBLE);
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Looper.prepare();
+                            try {
+                                String result = HttpUtils.get(url_edit_text.getText().toString());
+                                FileUtils.writeFile(openFileOutput(VhostsActivity.NET_HOST_FILE, Context.MODE_PRIVATE), result);
+                                Toast.makeText(getApplication(), String.format(getString(R.string.down_success), DnsChange.handle_hosts(openFileInput(VhostsActivity.NET_HOST_FILE))), Toast.LENGTH_LONG).show();
+                                SharedPreferences settings = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                                SharedPreferences.Editor editor = settings.edit();
+                                editor.putString(VhostsActivity.HOSTS_URL,url_edit_text.getText().toString());
+                                editor.apply();
+                            } catch (Exception e) {
+                                Toast.makeText(getApplication(), getString(R.string.down_error), Toast.LENGTH_LONG).show();
+                                LogUtils.e(TAG, e.getMessage(), e);
+                            }
+                            handler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    down_button.setEnabled(true);
+                                    progressBar.setVisibility(View.GONE);
+                                }
+                            });
+                            Looper.loop();
+
+                        }
+                    }).start();
+
+                } catch (Exception e) {
+                    LogUtils.e(TAG, e.getMessage(), e);
+                }
+            }
+        });
+
+        url_edit_text.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence charSequence, int i, int i1, int i2) {
+
+            }
+
+            @Override
+            public void onTextChanged(CharSequence charSequence, int i, int i1, int i2) {
+
+            }
+
+            @Override
+            public void afterTextChanged(Editable editable) {
+                if (isUrl(editable.toString())) {
+                    url_edit_text.setError(null);
+                    down_button.setEnabled(true);
+                } else {
+                    url_edit_text.setError(getString(R.string.url_error));
+                    down_button.setEnabled(false);
+                }
+            }
+        });
+
+        ln_radio_group.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(RadioGroup group, int checkedId) {
+                SharedPreferences settings = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                SharedPreferences.Editor editor = settings.edit();
+                if (checkedId == R.id.local_radio_button) editor.putBoolean(IS_LOCAL, true);
+                else editor.putBoolean(IS_LOCAL, false);
+                editor.apply();
+            }
+        });
+
+
+    }
+
+    public boolean isUrl(String str) {
+        String regex = "http(s)?://([\\w-]+\\.)+[\\w-]+(/[\\w- ./?%&=]*)?";
+        return this.match(regex, str);
+    }
+
+    private boolean match(String regex, String str) {
+        Pattern pattern = Pattern.compile(regex);
+        Matcher matcher = pattern.matcher(str);
+        return matcher.matches();
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        int id = item.getItemId();
+        if (id == android.R.id.home) {
+            finish();
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+}
+
+Okay, so I'm trying to figure out if the given code has a performance issue called "LeakingThread." From what I understand, a LeakingThread happens when an Activity starts a thread but doesn't stop it properly, causing the thread to stay in memory and waste app resources.   Looking at the code, I see that in the `AdvanceActivity` class, there's an `onCreate` method where a `Thread` is started when the `down_button` is clicked. The thread is defined as an anonymous inner class implementing `Runnable`. Inside the `run` method, it does some network operations and file writing, and then updates the UI using a `Handler`.  I remember that in Android, if you start a thread in an Activity and don't manage it properly, especially when the Activity is destroyed, the thread might not be stopped, leading to a memory leak. The examples provided in the problem show that the fix involves using a `HandlerThread` with proper lifecycle management or using coroutines with a scope that can be canceled.  In the given code, the thread is started with `new Thread(...).start()`, but I don't see any code in `onDestroy` or other lifecycle methods that stops this thread. The thread runs an infinite loop with `while (true)`, but in this specific case, it's doing a one-time task and then exits, so maybe it's not an infinite loop. However, the way it's started doesn't have any mechanism to stop it if the Activity is destroyed before the thread finishes.  Wait, in the code, the thread doesn't have a loop; it's just doing some work and then posting back to the handler. So maybe it's not an infinite loop, but the thread is still started without any way to interrupt it if the Activity is closed. That could still be a problem because the thread might continue running in the background even after the Activity is gone, causing memory issues.  Also, the `Handler` is initialized in `onCreate`, but if the Activity is recreated (like due to a configuration change), multiple handlers might be created, but that's a separate issue.  So, the main problem is that the thread is started without any proper cleanup. In the examples, they use `HandlerThread` and call `quitSafely()` in `onDestroy`, or they use coroutines with a scope that's canceled in `onCleared()`. In this code, there's no such cleanup, so the thread might leak.  Therefore, the performance issue "LeakingThread" exists in this code because the thread isn't properly managed across the Activity's lifecycle.   Exists

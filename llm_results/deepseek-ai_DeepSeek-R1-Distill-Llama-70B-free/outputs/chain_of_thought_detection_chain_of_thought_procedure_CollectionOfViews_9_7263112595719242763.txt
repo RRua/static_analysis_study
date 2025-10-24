@@ -1,0 +1,269 @@
+
+    Given the following performance issue:
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Manual management of recycled views
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Example 2:
+// Inefficient: Stores strong references to views, potentially causing memory leaks
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.amaze.filemanager.utils;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Message;
+import android.support.v4.provider.DocumentFile;
+import android.util.Log;
+import android.widget.ImageView;
+
+import com.amaze.filemanager.adapters.RecyclerAdapter;
+import com.amaze.filemanager.adapters.data.IconDataParcelable;
+import com.amaze.filemanager.adapters.glide.RecyclerPreloadModelProvider;
+import com.amaze.filemanager.adapters.holders.ItemViewHolder;
+import com.amaze.filemanager.filesystem.HybridFile;
+import com.amaze.filemanager.filesystem.ssh.SFtpClientTemplate;
+import com.amaze.filemanager.filesystem.ssh.SshClientUtils;
+import com.amaze.filemanager.utils.cloud.CloudUtil;
+import com.bumptech.glide.request.FutureTarget;
+import com.bumptech.glide.request.RequestListener;
+import com.cloudrail.si.interfaces.CloudStorage;
+
+import net.schmizz.sshj.sftp.RemoteFile;
+import net.schmizz.sshj.sftp.SFTPClient;
+
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+
+import jcifs.smb.SmbFile;
+
+public class IconLoaderUtil {
+
+    private static HandlerThread workerHandlerThread, iconLoaderHandlerThread;
+    private static ConcurrentHashMap<ImageView, IconDataParcelable> requests = new ConcurrentHashMap<>();
+    private Context context;
+    private static IconLoaderUtil iconLoaderUtil;
+    private RecyclerAdapter.OnImageProcessed onImageProcessed;
+    private RequestListener<Drawable> requestListener;
+    private RecyclerPreloadModelProvider recyclerPreloadModelProvider;
+
+    private static final int SUCCESS = 1, DESTROY = 2, LOAD = 3;
+    private static final String WORKER_THREAD_ICON = "icon_worker_thread";
+
+    private IconLoaderUtil(Context context, RecyclerPreloadModelProvider recyclerPreloadModelProvider) {
+        this.context = context;
+        this.recyclerPreloadModelProvider = recyclerPreloadModelProvider;
+    }
+
+    public static IconLoaderUtil getInstance(Context context, RecyclerPreloadModelProvider recyclerPreloadModelProvider) {
+        if (iconLoaderUtil != null)
+            return iconLoaderUtil;
+        iconLoaderUtil = new IconLoaderUtil(context, recyclerPreloadModelProvider);
+        return iconLoaderUtil;
+    }
+
+    private Handler loaderHandler = new Handler() {
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case SUCCESS:
+                    publishResult((Result) msg.obj);
+                    sendEmptyMessageDelayed(DESTROY, 1000);
+                    break;
+                case DESTROY:
+                    cleanThreads();
+                    break;
+            }
+        }
+
+        private void publishResult(Result result) {
+            // find the request in the queue
+            for (Map.Entry<ImageView, IconDataParcelable> map : requests.entrySet()) {
+                if (map.getValue().equals(result.iconDataParcelable)) {
+                    map.getKey().setImageDrawable(result.drawable);
+                    requests.remove(map);
+                    break;
+                }
+            }
+        }
+    };
+
+    private Handler workerHandler = new Handler() {
+        @Override
+        public void handleMessage(Message msg) {
+            IconDataParcelable iconDataParcelable = (IconDataParcelable) msg.obj;
+            Drawable drawable = load(iconDataParcelable);
+
+            Result result = new Result();
+            result.drawable = drawable;
+            result.iconDataParcelable = iconDataParcelable;
+            if (drawable == null) {
+                loaderHandler.obtainMessage(DESTROY).sendToTarget();
+            } else {
+                loaderHandler.obtainMessage(SUCCESS, result).sendToTarget();
+            }
+        }
+    };
+
+    public void loadDrawable(ImageView imageView, IconDataParcelable iconDataParcelable,
+                             RecyclerAdapter.OnImageProcessed onImageProcessed,
+                             RequestListener<Drawable> requestListener) {
+        this.requestListener = requestListener;
+        this.onImageProcessed = onImageProcessed;
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+
+                if (workerHandler == null || workerHandlerThread == null) {
+                    workerHandlerThread = new HandlerThread(WORKER_THREAD_ICON);
+                    workerHandlerThread.start();
+                    workerHandler = new Handler(workerHandlerThread.getLooper());
+                }
+                requests.put(imageView, iconDataParcelable);
+                workerHandler.obtainMessage(LOAD, iconDataParcelable).sendToTarget();
+            }
+        }).start();
+    }
+
+    public void loadDrawable(IconDataParcelable iconDataParcelable, ImageView imageView) {
+
+
+        if (workerHandler == null || workerHandlerThread == null) {
+            workerHandlerThread = new HandlerThread(WORKER_THREAD_ICON);
+            workerHandlerThread.start();
+            workerHandler = new Handler(workerHandlerThread.getLooper());
+        }
+        requests.put(imageView, iconDataParcelable);
+    }
+
+    private Drawable load(IconDataParcelable iconDataParcelable) {
+        FutureTarget<Drawable> drawableFutureTarget;
+        if (requestListener != null && onImageProcessed != null) {
+            drawableFutureTarget = recyclerPreloadModelProvider
+                    .getPreloadRequestBuilder(iconDataParcelable)
+                    .listener(requestListener).submit();
+        } else {
+            drawableFutureTarget = recyclerPreloadModelProvider.getPreloadRequestBuilder(iconDataParcelable).submit();
+        }
+        try {
+            Drawable drawable = drawableFutureTarget.get();
+            return drawable;
+        } catch (InterruptedException e) {
+            e.printStackTrace();
+        } catch (ExecutionException e) {
+            e.printStackTrace();
+        }
+        return null;
+    }
+
+    private void cleanThreads() {
+        if (workerHandlerThread != null) {
+
+            workerHandlerThread.getLooper().quit();
+            workerHandlerThread = null;
+            workerHandler = null;
+        }
+    }
+
+    private static class Result {
+        Drawable drawable;
+        IconDataParcelable iconDataParcelable;
+    }
+
+    public static InputStream getInputStreamForCloud(Context context, IconDataParcelable iconDataParcelable) {
+        InputStream inputStream;
+        HybridFile hybridFile = new HybridFile(OpenMode.UNKNOWN, iconDataParcelable.path);
+        hybridFile.generateMode(context);
+        DataUtils dataUtils = DataUtils.getInstance();
+
+        switch (hybridFile.getMode()) {
+            case SFTP:
+                inputStream = SshClientUtils.execute(new SFtpClientTemplate(hybridFile.getPath(), false) {
+                    @Override
+                    public InputStream execute(final SFTPClient client) throws IOException {
+                        final RemoteFile rf = client.open(SshClientUtils.extractRemotePathFrom(hybridFile.getPath()));
+                        return rf. new RemoteFileInputStream(){
+                            @Override
+                            public void close() throws IOException {
+                                try
+                                {
+                                    super.close();
+                                }
+                                finally
+                                {
+                                    rf.close();
+                                    client.close();
+                                }
+                            }
+                        };
+                    }
+                });
+                break;
+            case SMB:
+                try {
+                    inputStream = new SmbFile(hybridFile.getPath()).getInputStream();
+                } catch (IOException e) {
+                    inputStream = null;
+                    e.printStackTrace();
+                }
+                break;
+            case OTG:
+                ContentResolver contentResolver = context.getContentResolver();
+                DocumentFile documentSourceFile = OTGUtil.getDocumentFile(hybridFile.getPath(),
+                        context, false);
+                try {
+                    inputStream = contentResolver.openInputStream(documentSourceFile.getUri());
+                } catch (FileNotFoundException e) {
+                    e.printStackTrace();
+                    inputStream = null;
+                }
+                break;
+            case DROPBOX:
+                CloudStorage cloudStorageDropbox = dataUtils.getAccount(OpenMode.DROPBOX);
+                inputStream = cloudStorageDropbox.download(CloudUtil.stripPath(OpenMode.DROPBOX, hybridFile.getPath()));
+                break;
+            case BOX:
+                CloudStorage cloudStorageBox = dataUtils.getAccount(OpenMode.BOX);
+                inputStream = cloudStorageBox.download(CloudUtil.stripPath(OpenMode.BOX, hybridFile.getPath()));
+                break;
+            case GDRIVE:
+                CloudStorage cloudStorageGDrive = dataUtils.getAccount(OpenMode.GDRIVE);
+                inputStream = cloudStorageGDrive.download(CloudUtil.stripPath(OpenMode.GDRIVE, hybridFile.getPath()));
+                break;
+            case ONEDRIVE:
+                CloudStorage cloudStorageOneDrive = dataUtils.getAccount(OpenMode.ONEDRIVE);
+                inputStream = cloudStorageOneDrive.download(CloudUtil.stripPath(OpenMode.ONEDRIVE, hybridFile.getPath()));
+                break;
+            default:
+                try {
+                    inputStream = new FileInputStream(hybridFile.getPath());
+                } catch (FileNotFoundException e) {
+                    inputStream = null;
+                    e.printStackTrace();
+                }
+                break;
+        }
+        return inputStream;
+    }
+}
+
+Okay, so I'm trying to figure out if the provided Android code has a performance issue related to the collection of views being resource-intensive and if it's using manual management of recycled views or storing strong references, which could cause memory leaks. Let me go through the code step by step.  First, I see that the code is part of a utility class called `IconLoaderUtil`. It's responsible for loading icons asynchronously using handlers and threads. There's a `ConcurrentHashMap` called `requests` that maps `ImageView` objects to `IconDataParcelable` objects. This map is used to keep track of ongoing requests.  Looking at the `loadDrawable` methods, they both add entries to the `requests` map. The first `loadDrawable` method starts a new thread that initializes a `HandlerThread` and a `Handler` if they're null. It then sends a message to the `workerHandler` to process the icon loading. The second `loadDrawable` method does something similar but without starting a new thread.  In the `loaderHandler`, there's a `handleMessage` method that processes messages. When it receives a `SUCCESS` message, it publishes the result by finding the corresponding `ImageView` in the `requests` map, sets the drawable, and removes the entry from the map. If it receives a `DESTROY` message, it calls `cleanThreads()`, which quits the `workerHandlerThread` and sets the `workerHandler` and `workerHandlerThread` to null.  Now, the potential issues I'm looking for are:  1. **Manual Management of Recycled Views**: This refers to situations where the code is handling view recycling explicitly, which can be inefficient. In the provided code, the `requests` map stores `ImageView` objects. If these views are recycled or reused, and the map still holds references to them, it could prevent the views from being garbage collected, leading to memory leaks.  2. **Storing Strong References to Views**: If the `requests` map holds strong references to `ImageView` objects, it could prevent those views from being garbage collected even when they're no longer in use. This is a common source of memory leaks in Android applications.  In the code, the `requests` map is a `ConcurrentHashMap`, which by default holds strong references to its keys and values. Since the keys are `ImageView` objects, and these are part of the UI, holding strong references could indeed prevent them from being garbage collected when the views are destroyed or recycled.  Moreover, in the `publishResult` method, when a result is processed, the corresponding entry is removed from the `requests` map. However, if for any reason the result is not processed (for example, if the `ImageView` is no longer attached to the window or has been recycled), the entry might remain in the map, leading to a memory leak.  Additionally, the `cleanThreads()` method quits the `workerHandlerThread` and sets the handlers to null. However, this doesn't directly address the issue of clearing the `requests` map. If the map still contains references to `ImageView` objects, those references will persist even after the threads are cleaned up.  Another point to consider is that the `ImageView` objects are part of the UI and are typically tied to the activity's lifecycle. If the activity is destroyed and recreated (for example, due to a configuration change), the old `ImageView` objects might still be referenced in the `requests` map, leading to memory leaks.  To mitigate these issues, the code should ensure that:  1. The `requests` map does not hold strong references to `ImageView` objects. Using weak references would allow the garbage collector to collect the views when they're no longer in use.  2. There's a mechanism to clear or remove entries from the `requests` map when the corresponding `ImageView` is no longer valid or when the activity is destroyed.  3. Proper synchronization and thread safety are ensured when modifying the `requests` map to prevent race conditions.  In summary, the current implementation uses a `ConcurrentHashMap` with strong references to `ImageView` objects, which can lead to memory leaks and inefficient memory management, especially if the views are recycled or if the activity is destroyed and recreated.   The performance issue exists in the provided code. The `IconLoaderUtil` class uses a `ConcurrentHashMap` to store strong references to `ImageView` objects, which can lead to memory leaks and inefficient memory management, especially when views are recycled or the activity is destroyed.   **Answer: Exists**

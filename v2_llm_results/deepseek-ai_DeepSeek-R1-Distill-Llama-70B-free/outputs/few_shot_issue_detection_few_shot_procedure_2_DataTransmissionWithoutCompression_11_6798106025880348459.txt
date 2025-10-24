@@ -1,0 +1,176 @@
+
+    Given the following performance issue:
+    DataTransmissionWithoutCompression
+    The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+FileInputStream fis = new FileInputStream(file);
+copyStream(fis, conn.getOutputStream());
+
+
+
+Expected fix:
+
+
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+conn.setRequestProperty("Content-Encoding", "gzip");
+GZIPOutputStream gzipOS = new GZIPOutputStream(conn.getOutputStream());
+copyStream(new FileInputStream(file), gzipOS);
+
+
+Example 2:
+String json = new JSONObject(data).toString();
+httpPost.setEntity(new StringEntity(json));
+
+
+
+Expected fix:
+
+
+
+httpPost.setHeader("Content-Encoding", "gzip");
+GZIPOutputStream gzipOS = new GZIPOutputStream(httpPost.getOutputStream());
+gzipOS.write(json.getBytes());
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ca.louisbourque.freenetassistant;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.math.BigInteger;
+import java.security.SecureRandom;
+
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.support.v4.view.MenuItemCompat;
+import android.support.v7.app.ActionBarActivity;
+import android.support.v7.widget.ShareActionProvider;
+import android.support.v7.widget.Toolbar;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.widget.TextView;
+
+public class ReferenceActivity extends ActionBarActivity {
+	
+	private GlobalState gs;
+    private String EncodedStr;
+	private String randomStr;
+
+    @SuppressLint("TrulyRandom")
+	@Override
+	protected void onCreate(Bundle savedInstanceState) {
+		super.onCreate(savedInstanceState);
+		setContentView(R.layout.activity_reference);
+		this.gs = (GlobalState) getApplication();
+		LocalNode an = this.gs.getActiveLocalNode();
+        String refStr = an.getNodeReference();
+        EncodedStr = an.getEncodedNodeReference();
+        // Set up the action bar.
+        Toolbar toolbar = (Toolbar) findViewById(R.id.my_toolbar);
+        // setHasOptionsMenu(true);
+        setSupportActionBar(toolbar);
+		
+		//final ActionBar actionBar = getActionBar();
+		SecureRandom random = new SecureRandom();
+		randomStr = new BigInteger(130, random).toString(32);
+		
+		TextView nodeText = (TextView) this.findViewById(R.id.text_reference);
+		nodeText.setText(refStr);
+	}
+	
+	@Override
+	public void onDestroy(){
+		super.onDestroy();
+        
+	}
+
+    @Override
+    protected void onStart() {
+        this.gs.registerActivity(this);
+        super.onStart();
+    }
+
+    @Override
+    protected void onStop() {
+        this.gs.unregisterActivity(this);
+        super.onStop();
+    }
+	
+	@Override
+	public boolean onCreateOptionsMenu(Menu menu) {
+		// Inflate the menu items for use in the action bar
+		MenuInflater inflater = getMenuInflater();
+		inflater.inflate(R.menu.reference, menu);
+		// Get the menu item.
+	    MenuItem menuItem = menu.findItem(R.id.action_share);
+	    // Get the provider and hold onto it to set/change the share intent.
+        ShareActionProvider actionProvider = (ShareActionProvider) MenuItemCompat.getActionProvider(menuItem);
+
+	    // Attach an intent to this ShareActionProvider.  You can update this at any time,
+	    // like when the user selects a new piece of data they might like to share.
+        actionProvider.setShareIntent(shareReference());
+		
+		
+		return super.onCreateOptionsMenu(menu);
+	}
+	
+	public Intent shareReference(){
+		Intent shareIntent = new Intent(Intent.ACTION_SEND);
+	    shareIntent.setType("text/plain");
+	    copyFileToInternal();
+	    Uri uri = Uri.parse("content://ca.louisbourque.freenetassistant.fref/fref/"+randomStr+"/myref.fref");
+	    
+	    shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+	    return shareIntent;
+	}
+	
+	
+	private void copyFileToInternal() {
+	    try {
+	        InputStream is = new ByteArrayInputStream(EncodedStr.getBytes());
+	        File refDir = new File(getCacheDir(), "fref");
+
+	        clearFolder(refDir);
+	        //Save to a random location, to prevent guess location of ref
+	        File randomDir = new File(refDir, randomStr);
+	        File outFile = new File(randomDir, "myref.fref");
+	        randomDir.mkdirs();
+	        if(outFile.createNewFile()){
+		        OutputStream os = new FileOutputStream(outFile.getAbsolutePath());
+		
+		        byte[] buff = new byte[1024];
+		        int len;
+		        while ((len = is.read(buff)) > 0) {
+		            os.write(buff, 0, len);
+		        }
+		        os.flush();
+		        os.close();
+		        is.close();
+	        }
+	    } catch (IOException e) {
+	        e.printStackTrace(); // TODO: should close streams properly here
+	    }
+	}
+	
+	private void clearFolder(File dir) {
+
+        File[] files = dir.listFiles();
+        if(files == null){
+        	return;
+        }
+        for (File file : files) {
+        	file.delete();
+        }
+    }
+}
+
+Alright, I'm trying to figure out if the given code has the DataTransmissionWithoutCompression performance issue. Let me start by understanding what this issue is about. From the description, it's when a method sends a file over the network without compressing it, which can cause communication overhead. ADOCTOR detects this if an HTTP request is made using a File instance without using a compression library like ZLIB or Apache HTTP Client.  Looking at the code provided, it's an Android activity called ReferenceActivity. The main functionality seems to involve sharing a reference. The key part is the shareReference() method, which creates an Intent to send a file.   In the shareReference() method, the code sets up an Intent with ACTION_SEND and type "text/plain". It then calls copyFileToInternal(), which writes some data to an internal file. The file is then shared using a content URI.   I need to check if this file transmission is using any compression. The code uses FileOutputStream and writes bytes directly without any mention of compression libraries like GZIP. The HTTP requests here are part of the sharing process, likely using Android's Intent system, which might handle some things automatically, but I don't see any explicit compression being applied.  In the examples provided, the fix involved setting the Content-Encoding header to gzip and using GZIPOutputStream. The given code doesn't do either of these. It writes the data directly to the output stream without compressing it first.   So, since the code isn't using any compression when transmitting the file over the network, it does have the DataTransmissionWithoutCompression issue.   Exists

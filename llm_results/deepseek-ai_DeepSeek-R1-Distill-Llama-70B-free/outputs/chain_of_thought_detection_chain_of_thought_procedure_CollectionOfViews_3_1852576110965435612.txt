@@ -1,0 +1,188 @@
+
+    Given the following performance issue:
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Manual management of recycled views
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+Expected fix:
+
+
+// Efficient: Using RecyclerView for efficient view recycling
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+// Inefficient: Stores strong references to views, potentially causing memory leaks
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+// Efficient: Uses WeakReferences to allow garbage collection of views
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.commit451.gitlab.fragments;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.Fragment;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import com.commit451.gitlab.FileActivity;
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.FilesAdapter;
+import com.commit451.gitlab.model.TreeItem;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class FilesFragment extends Fragment implements OnItemClickListener, SwipeRefreshLayout.OnRefreshListener {
+	
+	private ArrayList<String> path;
+	
+	@Bind(R.id.fragmentList) ListView listView;
+	@Bind(R.id.error_text) TextView errorText;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public FilesFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_files, container, false);
+		ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		path = new ArrayList<String>();
+		
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+        ButterKnife.unbind(this);
+	}
+	
+	public void loadData() {
+		path = new ArrayList<String>();
+		loadFiles();
+	}
+	
+	@Override
+	public void onRefresh() {
+		loadFiles();
+	}
+	
+	private void loadFiles() {
+		String branch = "master";
+		if(Repository.selectedBranch != null)
+			branch = Repository.selectedBranch.getName();
+		
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		String currentPath = "";
+        for(String p : path) {
+            currentPath += p;
+        }
+		
+		Repository.getService().getTree(Repository.selectedProject.getId(), branch, currentPath, filesCallback);
+	}
+	
+	private Callback<List<TreeItem>> filesCallback = new Callback<List<TreeItem>>() {
+		
+		@Override
+		public void success(List<TreeItem> files, Response resp) {
+            if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			FilesAdapter filesAdapter = new FilesAdapter(getActivity(), files);
+			listView.setAdapter(filesAdapter);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			if(e.getResponse().getStatus() == 404) {
+				errorText.setVisibility(View.VISIBLE);
+				listView.setVisibility(View.GONE);
+			}
+			else {
+				if(path.size() > 0)
+					path.remove(path.size() - 1);
+				
+				listView.setAdapter(null);
+				
+				if(e.getResponse().getStatus() != 500) {
+                    RetrofitHelper.printDebugInfo(getActivity(), e);
+					Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_files), Snackbar.LENGTH_SHORT)
+							.show();
+                }
+			}
+		}
+	};
+	
+	public boolean onBackPressed() {
+		if(path.size() > 0) {
+			path.remove(path.size() - 1);
+			loadFiles();
+			return true;
+		}
+		
+		return false;
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedFile = ((FilesAdapter) listView.getAdapter()).getItem(position);
+		
+		if(Repository.selectedFile.getType().equals("tree")) {
+			path.add(Repository.selectedFile.getName() + "/");
+			loadFiles();
+		}
+		else if(Repository.selectedFile.getType().equals("blob")) {
+			String pathExtra = "";
+			for(String p : path) {
+                pathExtra += p;
+            }
+			
+			Intent i = new Intent(getActivity(), FileActivity.class);
+			i.putExtra("path", pathExtra);
+			startActivity(i);
+		}
+	}
+}
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to the collection of views being resource-intensive. From the examples provided, it seems like the main issues are manual management of recycled views and strong references to views which can cause memory leaks.  Looking at the code, I see that it's using a ListView with an adapter. The adapter is of type FilesAdapter, which I assume is a custom adapter extending something like BaseAdapter. Now, ListView in Android does have its own view recycling mechanism, especially when using the ViewHolder pattern. But if the adapter isn't implementing view recycling properly, it could lead to performance issues.  In the code, every time data is loaded, a new FilesAdapter is created and set on the ListView. That might not be efficient because creating a new adapter each time could lead to unnecessary garbage collection and might not take full advantage of the ListView's recycling capabilities. However, ListView itself does recycle views, so maybe that's not the main problem here.  Another thing to look at is how views are stored. The code uses a ListView, which is a standard Android component that manages its own views and recycles them. There's no explicit list of views being stored in the fragment, like in the examples where they had ArrayList<View> or similar structures. So that part seems okay.  I also notice that the fragment uses ButterKnife for view binding, which is good for reducing boilerplate code, but I don't see any issues there related to view recycling.  In the failure callback, when an error occurs, the code sets the adapter to null. That might cause the ListView to clear its views, but again, ListView handles that internally, so it shouldn't be a problem.  The main potential issue could be in the FilesAdapter itself. If the adapter doesn't properly recycle views or if it's holding onto strong references to views or data, that could cause memory leaks or performance issues. But since I can't see the implementation of FilesAdapter, I can't be sure.  Another point is the use of SwipeRefreshLayout. The code correctly sets and unsets the refreshing state, which is good for user experience but not directly related to view recycling.  So, putting it all together, the fragment uses ListView with an adapter, which should handle view recycling on its own. There's no manual management of views or strong references to views in the fragment itself. Therefore, the performance issue mentioned doesn't seem to exist in this code.   The performance issue related to inefficient collection of views does not exist in the provided code. The code uses a ListView with an adapter, which handles view recycling internally. There are no manual collections of views or strong references that could cause memory leaks. The adapter is correctly set on the ListView, and the fragment does not manage views in a way that would lead to resource-intensive operations.   Answer: Does not exist.

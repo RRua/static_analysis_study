@@ -1,0 +1,122 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package agersant.polaris.api.remote;
+
+import android.os.AsyncTask;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+import agersant.polaris.CollectionItem;
+import agersant.polaris.PolarisService;
+import okhttp3.ResponseBody;
+
+/**
+ * Created by agersant on 12/26/2016.
+ */
+
+class DownloadTask extends AsyncTask<Object, Integer, Integer> {
+
+	private static final int BUFFER_SIZE = 1024 * 64; // 64 kB
+
+	private CollectionItem item;
+	private String path;
+	private File outFile;
+	private boolean reachedEOF;
+	private DownloadQueueWorkItem workItem;
+	private PolarisService service;
+
+	DownloadTask(PolarisService service, DownloadQueueWorkItem workItem, CollectionItem item, File outFile) {
+		this.workItem = workItem;
+		this.item = item;
+		this.outFile = outFile;
+		this.service = service;
+		path = item.getPath();
+		reachedEOF = false;
+	}
+
+	public String getPath() {
+		return item.getPath();
+	}
+
+	@Override
+	protected Integer doInBackground(Object... params) {
+
+		ResponseBody responseBody;
+		try {
+			responseBody = service.getServerAPI().serve(path);
+		} catch (Exception e) {
+			System.out.println("Error establishing stream connection: " + e);
+			return 1;
+		}
+
+		if (responseBody == null) {
+			System.out.println("Stream content has no response");
+			return 1;
+		}
+
+		try (InputStream inputStream = responseBody.byteStream();
+			 FileOutputStream outputStream = new FileOutputStream(outFile);
+		) {
+			byte[] chunk = new byte[BUFFER_SIZE];
+			while (true) {
+				int bytesRead = inputStream.read(chunk);
+				if (bytesRead > 0) {
+					outputStream.write(chunk, 0, bytesRead);
+				}
+				if (bytesRead == -1) {
+					reachedEOF = true;
+					break;
+				}
+				if (isCancelled()) {
+					break;
+				}
+			}
+		} catch (IOException e) {
+			System.out.println("Stream download error: " + e);
+			return 1;
+		}
+
+		saveForOfflineUse();
+		return 0;
+	}
+
+	private void saveForOfflineUse() {
+		if (reachedEOF) {
+			try (FileInputStream audioStreamFile = new FileInputStream(outFile)) {
+				service.saveAudio(item, audioStreamFile);
+			} catch (IOException e) {
+				System.out.println("Error while storing item to offline cache: " + e);
+			}
+		}
+	}
+
+	@Override
+	protected void onPostExecute(Integer result) {
+		if (reachedEOF) {
+			workItem.onJobSuccess();
+		} else {
+			workItem.onJobError();
+		}
+	}
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Deprecated API Usage**: `AsyncTask` is deprecated in newer versions of Android (starting from Android 11, API level 30). Consider using `WorkManager`, `Executor`, or `Coroutine` for background tasks.
+
+2. **Error Handling**: The error messages are printed using `System.out.println`. This is not optimal for Android apps where `Log` methods should be used for logging.
+
+3. **Thread Safety**: `AsyncTask` operations involve UI thread methods like `onPostExecute`. Ensure UI interactions are safe if any future UI operations are added.
+
+4. **Resource Management**: Ensure that there is adequate error and edge case handling for file and stream operations to prevent potential resource leaks.
+
+5. **Cancellation Handling**: There is a check for `isCancelled()` during the download loop, but there's no cleanup or rollback if the task is cancelled midway. Consider properly handling cancellation to ensure partial downloads are managed.
+
+6. **Network Calls on Main Thread**: Ensure that network calls (though currently managed in `AsyncTask`) are avoided on the main thread to prevent potential ANRs. Moving to alternatives like `WorkManager` can provide better control.
+
+These issues should be addressed to ensure optimal performance and adherence to modern Android development practices.

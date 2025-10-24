@@ -1,0 +1,275 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+*    This file is part of GPSLogger for Android.
+*
+*    GPSLogger for Android is free software: you can redistribute it and/or modify
+*    it under the terms of the GNU General Public License as published by
+*    the Free Software Foundation, either version 2 of the License, or
+*    (at your option) any later version.
+*
+*    GPSLogger for Android is distributed in the hope that it will be useful,
+*    but WITHOUT ANY WARRANTY; without even the implied warranty of
+*    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+*    GNU General Public License for more details.
+*
+*    You should have received a copy of the GNU General Public License
+*    along with GPSLogger for Android.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+package com.mendhak.gpslogger.loggers;
+
+import android.location.Location;
+import com.mendhak.gpslogger.common.RejectionHandler;
+import com.mendhak.gpslogger.common.Utilities;
+import org.slf4j.LoggerFactory;
+
+import java.io.*;
+import java.util.Date;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+public class Kml22FileLogger implements IFileLogger
+{
+    protected final static Object lock = new Object();
+    private final static ThreadPoolExecutor EXECUTOR = new ThreadPoolExecutor(1, 1, 60, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(128), new RejectionHandler());
+    private final boolean addNewTrackSegment;
+    private final File kmlFile;
+    protected final String name = "KML";
+
+
+    public Kml22FileLogger(File kmlFile, boolean addNewTrackSegment)
+    {
+        this.kmlFile = kmlFile;
+        this.addNewTrackSegment = addNewTrackSegment;
+    }
+
+
+    public void Write(Location loc) throws Exception
+    {
+        Kml22WriteHandler writeHandler = new Kml22WriteHandler(loc, kmlFile, addNewTrackSegment);
+        EXECUTOR.execute(writeHandler);
+    }
+
+    public void Annotate(String description, Location loc) throws Exception
+    {
+        Kml22AnnotateHandler annotateHandler = new Kml22AnnotateHandler(kmlFile, description, loc);
+        EXECUTOR.execute(annotateHandler);
+    }
+
+    @Override
+    public String getName()
+    {
+        return name;
+    }
+}
+
+class Kml22AnnotateHandler implements Runnable
+{
+    private static final org.slf4j.Logger tracer = LoggerFactory.getLogger(Kml22AnnotateHandler.class.getSimpleName());
+    File kmlFile;
+    String description;
+    Location loc;
+
+    public Kml22AnnotateHandler(File kmlFile, String description, Location loc)
+    {
+        this.kmlFile = kmlFile;
+        this.description = description;
+        this.loc = loc;
+    }
+
+
+    @Override
+    public void run()
+    {
+        if (!kmlFile.exists())
+        {
+            return;
+        }
+
+        try
+        {
+            synchronized (Kml22FileLogger.lock)
+            {
+
+                String descriptionNode = GetPlacemarkXml(description, loc);
+
+
+                BufferedReader bf = new BufferedReader(new FileReader(kmlFile));
+
+                StringBuilder restOfFile = new StringBuilder();
+                String currentLine;
+                int lineNumber = 1;
+
+                while ((currentLine = bf.readLine()) != null)
+                {
+                    if (lineNumber > 1)
+                    {
+                        restOfFile.append(currentLine);
+                        restOfFile.append("\n");
+                    }
+
+                    lineNumber++;
+                }
+
+                bf.close();
+
+                RandomAccessFile raf = new RandomAccessFile(kmlFile, "rw");
+                raf.seek(255);
+                raf.write(descriptionNode.getBytes());
+                raf.write(restOfFile.toString().getBytes());
+                raf.close();
+
+            }
+        }
+        catch (Exception e)
+        {
+            tracer.error("Kml22FileLogger.Annotate", e);
+        }
+    }
+
+    String GetPlacemarkXml(String description, Location loc) {
+        StringBuilder descriptionNode = new StringBuilder();
+        descriptionNode.append("<Placemark><name>");
+        descriptionNode.append(description);
+        descriptionNode.append("</name><Point><coordinates>");
+        descriptionNode.append(String.valueOf(loc.getLongitude()));
+        descriptionNode.append(",");
+        descriptionNode.append(String.valueOf(loc.getLatitude()));
+        descriptionNode.append(",");
+        descriptionNode.append(String.valueOf(loc.getAltitude()));
+        descriptionNode.append("</coordinates></Point></Placemark>\n");
+
+        return descriptionNode.toString();
+    }
+}
+
+class Kml22WriteHandler implements Runnable
+{
+
+    private static final org.slf4j.Logger tracer = LoggerFactory.getLogger(Kml22WriteHandler.class.getSimpleName());
+    boolean addNewTrackSegment;
+    File kmlFile;
+    Location loc;
+
+
+    public Kml22WriteHandler( Location loc, File kmlFile, boolean addNewTrackSegment)
+    {
+
+        this.loc = loc;
+        this.kmlFile = kmlFile;
+        this.addNewTrackSegment = addNewTrackSegment;
+    }
+
+
+    @Override
+    public void run()
+    {
+        try
+        {
+
+            RandomAccessFile raf;
+
+            String dateTimeString = Utilities.GetIsoDateTime(new Date(loc.getTime()));
+            String placemarkHead = "<Placemark>\n<gx:Track>\n";
+            String placemarkTail = "</gx:Track>\n</Placemark></Document></kml>\n";
+
+            synchronized (Kml22FileLogger.lock)
+            {
+
+                if (!kmlFile.exists())
+                {
+                    kmlFile.createNewFile();
+
+                    FileOutputStream initialWriter = new FileOutputStream(kmlFile, true);
+                    BufferedOutputStream initialOutput = new BufferedOutputStream(initialWriter);
+
+                    StringBuilder initialXml = new StringBuilder();
+                    initialXml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+                    initialXml.append("<kml xmlns=\"http://www.opengis.net/kml/2.2\" ");
+                    initialXml.append("xmlns:gx=\"http://www.google.com/kml/ext/2.2\" ");
+                    initialXml.append("xmlns:kml=\"http://www.opengis.net/kml/2.2\" ");
+                    initialXml.append("xmlns:atom=\"http://www.w3.org/2005/Atom\">");
+                    initialXml.append("<Document>");
+                    initialXml.append("<name>").append(dateTimeString).append("</name>\n");
+
+                    initialXml.append("</Document></kml>\n");
+                    initialOutput.write(initialXml.toString().getBytes());
+                    initialOutput.flush();
+                    initialOutput.close();
+
+                    //New file, so new track segment
+                    addNewTrackSegment = true;
+                }
+
+
+                if (addNewTrackSegment)
+                {
+                    raf = new RandomAccessFile(kmlFile, "rw");
+                    raf.seek(kmlFile.length() - 18);
+                    raf.write((placemarkHead + placemarkTail).getBytes());
+                    raf.close();
+
+                }
+
+                StringBuilder coords = new StringBuilder();
+                coords.append("\n<when>");
+                coords.append(dateTimeString);
+                coords.append("</when>\n<gx:coord>");
+                coords.append(String.valueOf(loc.getLongitude()));
+                coords.append(" ");
+                coords.append(String.valueOf(loc.getLatitude()));
+                coords.append(" ");
+                coords.append(String.valueOf(loc.getAltitude()));
+                coords.append("</gx:coord>\n");
+                coords.append(placemarkTail);
+
+                raf = new RandomAccessFile(kmlFile, "rw");
+                raf.seek(kmlFile.length() - 42);
+                raf.write(coords.toString().getBytes());
+                raf.close();
+                tracer.debug("Finished writing to KML22 File");
+            }
+
+        }
+        catch (Exception e)
+        {
+            tracer.error("Kml22FileLogger.Write", e);
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseStringBufferForStringAppends

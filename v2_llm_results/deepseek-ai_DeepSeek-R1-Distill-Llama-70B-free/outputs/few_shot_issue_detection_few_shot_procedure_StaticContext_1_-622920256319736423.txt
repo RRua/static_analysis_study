@@ -1,0 +1,197 @@
+
+    Given the following performance issue:
+    StaticContext
+    In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public static Context sContext = MainActivity.this;
+
+
+
+Expected fix:
+
+
+
+public static WeakReference<Context> activity;
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.fsck.k9.cache;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.support.v4.content.LocalBroadcastManager;
+
+import com.fsck.k9.fragment.MessageListFragment;
+import com.fsck.k9.mail.Message;
+import com.fsck.k9.mailstore.LocalFolder;
+import com.fsck.k9.mailstore.LocalMessage;
+import com.fsck.k9.provider.EmailProvider;
+
+/**
+ * Cache to bridge the time needed to write (user-initiated) changes to the database.
+ */
+public class EmailProviderCache {
+    public static final String ACTION_CACHE_UPDATED = "EmailProviderCache.ACTION_CACHE_UPDATED";
+
+    private static Context sContext;
+    private static Map<String, EmailProviderCache> sInstances =
+            new HashMap<String, EmailProviderCache>();
+
+    public static synchronized EmailProviderCache getCache(String accountUuid, Context context) {
+
+        if (sContext == null) {
+            sContext = context.getApplicationContext();
+        }
+
+        EmailProviderCache instance = sInstances.get(accountUuid);
+        if (instance == null) {
+            instance = new EmailProviderCache(accountUuid);
+            sInstances.put(accountUuid, instance);
+        }
+
+        return instance;
+    }
+
+
+    private String mAccountUuid;
+    private final Map<Long, Map<String, String>> mMessageCache = new HashMap<Long, Map<String, String>>();
+    private final Map<Long, Map<String, String>> mThreadCache = new HashMap<Long, Map<String, String>>();
+    private final Map<Long, Long> mHiddenMessageCache = new HashMap<Long, Long>();
+
+
+    private EmailProviderCache(String accountUuid) {
+        mAccountUuid = accountUuid;
+    }
+
+    public String getValueForMessage(Long messageId, String columnName) {
+        synchronized (mMessageCache) {
+            Map<String, String> map = mMessageCache.get(messageId);
+            return (map == null) ? null : map.get(columnName);
+        }
+    }
+
+    public String getValueForThread(Long threadRootId, String columnName) {
+        synchronized (mThreadCache) {
+            Map<String, String> map = mThreadCache.get(threadRootId);
+            return (map == null) ? null : map.get(columnName);
+        }
+    }
+
+    public void setValueForMessages(List<Long> messageIds, String columnName, String value) {
+        synchronized (mMessageCache) {
+            for (Long messageId : messageIds) {
+                Map<String, String> map = mMessageCache.get(messageId);
+                if (map == null) {
+                    map = new HashMap<String, String>();
+                    mMessageCache.put(messageId, map);
+                }
+                map.put(columnName, value);
+            }
+        }
+
+        notifyChange();
+    }
+
+    public void setValueForThreads(List<Long> threadRootIds, String columnName, String value) {
+        synchronized (mThreadCache) {
+            for (Long threadRootId : threadRootIds) {
+                Map<String, String> map = mThreadCache.get(threadRootId);
+                if (map == null) {
+                    map = new HashMap<String, String>();
+                    mThreadCache.put(threadRootId, map);
+                }
+                map.put(columnName, value);
+            }
+        }
+
+        notifyChange();
+    }
+
+    public void removeValueForMessages(List<Long> messageIds, String columnName) {
+        synchronized (mMessageCache) {
+            for (Long messageId : messageIds) {
+                Map<String, String> map = mMessageCache.get(messageId);
+                if (map != null) {
+                    map.remove(columnName);
+                    if (map.isEmpty()) {
+                        mMessageCache.remove(messageId);
+                    }
+                }
+            }
+        }
+    }
+
+    public void removeValueForThreads(List<Long> threadRootIds, String columnName) {
+        synchronized (mThreadCache) {
+            for (Long threadRootId : threadRootIds) {
+                Map<String, String> map = mThreadCache.get(threadRootId);
+                if (map != null) {
+                    map.remove(columnName);
+                    if (map.isEmpty()) {
+                        mThreadCache.remove(threadRootId);
+                    }
+                }
+            }
+        }
+    }
+
+    public void hideMessages(List<LocalMessage> messages) {
+        synchronized (mHiddenMessageCache) {
+            for (LocalMessage message : messages) {
+                long messageId = message.getDatabaseId();
+                mHiddenMessageCache.put(messageId, message.getFolder().getDatabaseId());
+            }
+        }
+
+        notifyChange();
+    }
+
+    public boolean isMessageHidden(Long messageId, long folderId) {
+        synchronized (mHiddenMessageCache) {
+            Long hiddenInFolder = mHiddenMessageCache.get(messageId);
+            return (hiddenInFolder != null && hiddenInFolder == folderId);
+        }
+    }
+
+    public void unhideMessages(List<? extends Message> messages) {
+        synchronized (mHiddenMessageCache) {
+            for (Message message : messages) {
+                LocalMessage localMessage = (LocalMessage) message;
+                long messageId = localMessage.getDatabaseId();
+                long folderId = localMessage.getFolder().getDatabaseId();
+                Long hiddenInFolder = mHiddenMessageCache.get(messageId);
+
+                if (hiddenInFolder != null && hiddenInFolder == folderId) {
+                    mHiddenMessageCache.remove(messageId);
+                }
+            }
+        }
+    }
+
+    /**
+     * Notify all concerned parties that the message list has changed.
+     *
+     * <p><strong>Note:</strong>
+     * Notifying the content resolver of the change will cause the {@code CursorLoader} in
+     * {@link MessageListFragment} to reload the cursor. But especially with flag changes this will
+     * block because of the DB write operation to update the flags. So additionally we use
+     * {@link LocalBroadcastManager} to send a {@link #ACTION_CACHE_UPDATED} broadcast. This way
+     * {@code MessageListFragment} can update the view without reloading the cursor.
+     * </p>
+     */
+    private void notifyChange() {
+        LocalBroadcastManager.getInstance(sContext).sendBroadcast(new Intent(ACTION_CACHE_UPDATED));
+
+        Uri uri = Uri.withAppendedPath(EmailProvider.CONTENT_URI, "account/" + mAccountUuid +
+                "/messages");
+        sContext.getContentResolver().notifyChange(uri, null);
+    }
+}
+
+Okay, so I'm trying to figure out if there's a memory leak in this Android code. The issue mentioned is about declaring a static Context field, which can cause a memory leak because the garbage collector can't collect it. Let me look at the code provided.  First, I see that the class EmailProviderCache has a static field sContext of type Context. That's a red flag because static fields can hold onto objects even when they're no longer needed, especially if they're referencing an Activity context.   Looking at the getCache method, it initializes sContext with context.getApplicationContext() if it's null. Using the application context is better than an activity context because the application context lives longer and is less likely to leak. But wait, the problem is that sContext is static. So even if the application context is used, it's still being held statically, which might not be ideal, but it's better than an activity context.  I also notice that sContext is used in the notifyChange method to get a LocalBroadcastManager instance and to call getContentResolver(). If sContext is never set to null, it might prevent the context from being garbage collected, but since it's the application context, which is tied to the application lifecycle, it's not as problematic as an activity context.  However, the original example showed that using a static Context can lead to leaks, and the fix was to use a WeakReference. So even though in this case it's the application context, holding it in a static field could still be considered a potential issue because it's not necessary to keep it static.   Maybe the better approach is to pass the context each time it's needed instead of storing it statically. Alternatively, using a WeakReference would allow the context to be garbage collected if it's no longer referenced elsewhere.  So, in this code, since sContext is a static Context, it does pose a potential memory leak risk, even if it's the application context. Therefore, the performance issue exists.   The code contains a static Context field, which can lead to memory leaks. The fix is to replace it with a WeakReference.  Exists

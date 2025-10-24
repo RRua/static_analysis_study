@@ -1,0 +1,90 @@
+
+    Given the following performance issue:
+    RigidAlarmManager
+    . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+alarmManager.setRepeating(ELAPSED_REALTIME_WAKEUP, 
+    SystemClock.elapsedRealtime(), 15*60*1000, pendingIntent);
+
+
+
+Expected fix:
+
+
+alarmManager.setInexactRepeating(ELAPSED_REALTIME_WAKEUP, 
+    SystemClock.elapsedRealtime(), AlarmManager.INTERVAL_HOUR, pendingIntent);
+
+
+Example 2:
+alarmManager.setExact(..., timezoneCheckTime, ...);
+
+
+
+
+Expected fix:
+
+
+JobInfo.Builder builder = new JobInfo.Builder(...)
+    .setRequiredNetworkType(NETWORK_TYPE_ANY);
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    // -*- Mode: Java; tab-width: 4; indent-tabs-mode: nil; -*-
+// vim: et ts=4 sts=4 sw=4 syntax=java
+package com.aragaer.jtt.core;
+
+import android.app.*;
+import android.content.*;
+import android.util.Log;
+
+public class Clockwork extends IntentService {
+    public static final String ACTION_JTT_TICK = "com.aragaer.jtt.action.TICK";
+    private static final Intent TickAction = new Intent(ACTION_JTT_TICK);
+
+    public Clockwork() {
+        super("CLOCKWORK");
+    }
+
+    public static void schedule(final Context context) {
+        long now = System.currentTimeMillis();
+        ThreeIntervals intervals = Calculator.getSurroundingTransitions(context, now);
+        Interval currentInterval = intervals.getMiddleInterval();
+        long tickLength = Math.round(currentInterval.getLength()/Hour.TICKS_PER_INTERVAL);
+
+        Intent TickActionInternal = new Intent(context, Clockwork.class)
+            .putExtra("intervals", intervals);
+
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        am.setRepeating(AlarmManager.RTC, currentInterval.start, tickLength,
+                        PendingIntent.getService(context, 0, TickActionInternal, PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    public static void unschedule(final Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        am.cancel(PendingIntent.getService(context, 0, new Intent(context, Clockwork.class), 0));
+    }
+
+    @Override
+    protected void onHandleIntent(Intent intent) {
+        ThreeIntervals intervals = (ThreeIntervals) intent.getSerializableExtra("intervals");
+        long now = System.currentTimeMillis();
+        Hour hour = Hour.fromInterval(intervals.getMiddleInterval(), now, null);
+
+        if (intervals.surrounds(now)) {
+            TickAction.putExtra("intervals", intervals)
+                .putExtra("hour", hour.num)
+                .putExtra("jtt", hour.wrapped);
+            sendStickyBroadcast(TickAction);
+        } else
+            try {
+                schedule(this);
+            } catch (IllegalStateException e) {
+                Log.i("JTT CLOCKWORK", "Transition passed while service is not running, ignore");
+            }
+
+        stopSelf();
+    }
+}
+
+Exists

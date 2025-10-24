@@ -1,0 +1,247 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.ulan.timetable.Activities;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.support.annotation.NonNull;
+import android.support.design.widget.Snackbar;
+import android.support.design.widget.TabLayout;
+import android.support.v4.view.ViewPager;
+import android.support.v7.preference.PreferenceManager;
+import android.text.TextUtils;
+import android.view.View;
+import android.support.design.widget.NavigationView;
+import android.support.v4.view.GravityCompat;
+import android.support.v4.widget.DrawerLayout;
+import android.support.v7.app.ActionBarDrawerToggle;
+import android.support.v7.app.AppCompatActivity;
+import android.support.v7.widget.Toolbar;
+import android.view.Menu;
+import android.view.MenuItem;
+
+
+import com.ulan.timetable.Adapters.FragmentsTabAdapter;
+import com.ulan.timetable.Fragments.FridayFragment;
+import com.ulan.timetable.Fragments.MondayFragment;
+import com.ulan.timetable.Fragments.SaturdayFragment;
+import com.ulan.timetable.Fragments.SundayFragment;
+import com.ulan.timetable.Fragments.ThursdayFragment;
+import com.ulan.timetable.Fragments.TuesdayFragment;
+import com.ulan.timetable.Fragments.WednesdayFragment;
+import com.ulan.timetable.R;
+import com.ulan.timetable.Utils.AlertDialogsHelper;
+import com.ulan.timetable.Utils.DailyReceiver;
+
+import java.util.Calendar;
+
+import static com.ulan.timetable.Utils.BrowserUtil.openUrlInChromeCustomTab;
+
+
+public class MainActivity extends AppCompatActivity implements NavigationView.OnNavigationItemSelectedListener {
+
+    private FragmentsTabAdapter adapter;
+    private ViewPager viewPager;
+    private boolean switchSevenDays;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        initAll();
+    }
+
+    private void initAll() {
+        NavigationView navigationView = findViewById(R.id.nav_view);
+        navigationView.setNavigationItemSelectedListener(this);
+        PreferenceManager.setDefaultValues(this, R.xml.settings, false);
+        Toolbar toolbar = findViewById(R.id.toolbar);
+        setSupportActionBar(toolbar);
+        DrawerLayout drawer = findViewById(R.id.drawer_layout);
+
+        ActionBarDrawerToggle toggle = new ActionBarDrawerToggle(
+                this, drawer, toolbar, R.string.navigation_drawer_open, R.string.navigation_drawer_close);
+        drawer.addDrawerListener(toggle);
+        toggle.syncState();
+
+        setupFragments();
+        setupCustomDialog();
+        setupSevenDaysPref();
+
+        if(switchSevenDays) changeFragments(true);
+
+        setDailyAlarm();
+    }
+
+    private void setupFragments() {
+        adapter = new FragmentsTabAdapter(getSupportFragmentManager());
+        viewPager = findViewById(R.id.viewPager);
+        TabLayout tabLayout = findViewById(R.id.tabLayout);
+        Calendar calendar = Calendar.getInstance();
+        int day = calendar.get(Calendar.DAY_OF_WEEK);
+        adapter.addFragment(new MondayFragment(), getResources().getString(R.string.monday));
+        adapter.addFragment(new TuesdayFragment(), getResources().getString(R.string.tuesday));
+        adapter.addFragment(new WednesdayFragment(), getResources().getString(R.string.wednesday));
+        adapter.addFragment(new ThursdayFragment(), getResources().getString(R.string.thursday));
+        adapter.addFragment(new FridayFragment(), getResources().getString(R.string.friday));
+        viewPager.setAdapter(adapter);
+        viewPager.setCurrentItem(day == 1 ? 6 : day-2, true);
+        tabLayout.setupWithViewPager(viewPager);
+    }
+
+    private void changeFragments(boolean isChecked) {
+        if(isChecked) {
+            TabLayout tabLayout = findViewById(R.id.tabLayout);
+            Calendar calendar = Calendar.getInstance();
+            int day = calendar.get(Calendar.DAY_OF_WEEK);
+            adapter.addFragment(new SaturdayFragment(), getResources().getString(R.string.saturday));
+            adapter.addFragment(new SundayFragment(), getResources().getString(R.string.sunday));
+            viewPager.setAdapter(adapter);
+            viewPager.setCurrentItem(day == 1 ? 6 : day-2, true);
+            tabLayout.setupWithViewPager(viewPager);
+        } else {
+            if(adapter.getFragmentList().size() > 5) {
+                adapter.removeFragment(new SaturdayFragment(), 5);
+                adapter.removeFragment(new SundayFragment(), 5);
+            }
+        }
+        adapter.notifyDataSetChanged();
+    }
+    
+    private void setupCustomDialog() {
+        final View alertLayout = getLayoutInflater().inflate(R.layout.dialog_add_subject, null);
+        AlertDialogsHelper.getAddSubjectDialog(MainActivity.this, alertLayout, adapter, viewPager);
+    }
+
+    private void setupSevenDaysPref() {
+        SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(this);
+        switchSevenDays = sharedPref.getBoolean(SettingsActivity.KEY_SEVEN_DAYS_SETTING, false);
+    }
+
+    private void setDailyAlarm() {
+        Calendar calendar = Calendar.getInstance();
+
+        calendar.set(Calendar.HOUR_OF_DAY, 0);
+        calendar.set(Calendar.MINUTE, 0);
+        calendar.set(Calendar.SECOND, 0);
+        calendar.set(Calendar.MILLISECOND, 0);
+
+        Calendar cur = Calendar.getInstance();
+
+        if (cur.after(calendar)) {
+            calendar.add(Calendar.DATE, 1);
+        }
+
+        Intent myIntent = new Intent(this, DailyReceiver.class);
+        int ALARM1_ID = 10000;
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                this, ALARM1_ID, myIntent, PendingIntent.FLAG_UPDATE_CURRENT);
+        AlarmManager alarmManager = (AlarmManager) this.getSystemService(ALARM_SERVICE);
+        if (alarmManager != null) {
+            alarmManager.setRepeating(AlarmManager.RTC_WAKEUP, calendar.getTimeInMillis(), AlarmManager.INTERVAL_DAY, pendingIntent);
+        }
+
+    }
+    @Override
+    public void onBackPressed() {
+        DrawerLayout drawer = findViewById(R.id.drawer_layout);
+        if (drawer.isDrawerOpen(GravityCompat.START)) {
+            drawer.closeDrawer(GravityCompat.START);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        getMenuInflater().inflate(R.menu.main, menu);
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.action_settings:
+                Intent settings = new Intent(MainActivity.this, SettingsActivity.class);
+                startActivity(settings);
+                return true;
+            default:
+                return super.onOptionsItemSelected(item);
+        }
+    }
+
+    @Override
+    public boolean onNavigationItemSelected(@NonNull MenuItem item) {
+        final NavigationView navigationView = findViewById(R.id.nav_view);
+        switch (item.getItemId()) {
+            case R.id.schoolwebsitemenu:
+                String schoolWebsite = PreferenceManager.getDefaultSharedPreferences(this).getString(SettingsActivity.KEY_SCHOOL_WEBSITE_SETTING, null);
+                if(!TextUtils.isEmpty(schoolWebsite)) {
+                    openUrlInChromeCustomTab(getApplicationContext(), schoolWebsite);
+                } else {
+                    Snackbar.make(navigationView, R.string.school_website_snackbar, Snackbar.LENGTH_SHORT).show();
+                }
+                return true;
+            case R.id.exams:
+                Intent exams = new Intent(MainActivity.this, ExamsActivity.class);
+                startActivity(exams);
+                return true;
+            case R.id.teachers:
+                Intent teacher = new Intent(MainActivity.this, TeachersActivity.class);
+                startActivity(teacher);
+                return true;
+            case R.id.homework:
+                Intent homework = new Intent(MainActivity.this, HomeworksActivity.class);
+                startActivity(homework);
+                return true;
+            case R.id.notes:
+                Intent note = new Intent(MainActivity.this, NotesActivity.class);
+                startActivity(note);
+                return true;
+            case R.id.settings:
+                Intent settings = new Intent(MainActivity.this, SettingsActivity.class);
+                startActivity(settings);
+                return true;
+            default:
+                DrawerLayout drawer = findViewById(R.id.drawer_layout);
+                drawer.closeDrawer(GravityCompat.START);
+                return true;
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+RigidAlarmManager, InfoWarningFCM

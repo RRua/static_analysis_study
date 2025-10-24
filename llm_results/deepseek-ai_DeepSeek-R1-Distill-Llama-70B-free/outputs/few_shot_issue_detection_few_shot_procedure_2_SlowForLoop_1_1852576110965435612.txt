@@ -1,0 +1,209 @@
+
+    Given the following performance issue:
+    SlowForLoop
+    The standard version of the for loop is slower than the for-each loop. Therefore, Android developers should always use an enhanced version of the loop to improve the efﬁciency of the app.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+int[] numbers = getLargeList();
+for (int i = 0; i < numbers.length; i++) {
+    process(numbers[i]);
+}
+
+
+
+Expected fix:
+
+
+int[] numbers = getLargeList();
+for (int number : numbers) {
+    process(number);
+}
+
+
+Example 2:
+ArrayList<String> list = getVeryLongList();
+for (int i = 0; i < list.size(); i++) {
+    String item = list.get(i);
+    process(item);
+}
+
+
+
+Expected fix:
+
+
+ArrayList<String> list = getVeryLongList();
+for (String item : list) {
+    process(item);
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.bytesforge.linkasanote.laano.favorites;
+
+import android.support.annotation.NonNull;
+import android.util.SparseBooleanArray;
+
+import com.bytesforge.linkasanote.data.Favorite;
+import com.bytesforge.linkasanote.data.source.Repository;
+import com.bytesforge.linkasanote.utils.EspressoIdlingResource;
+import com.bytesforge.linkasanote.utils.schedulers.BaseSchedulerProvider;
+
+import java.util.List;
+
+import javax.inject.Inject;
+
+import rx.Observer;
+import rx.Subscription;
+import rx.subscriptions.CompositeSubscription;
+
+public final class FavoritesPresenter implements FavoritesContract.Presenter {
+
+    private static final String TAG = FavoritesPresenter.class.getSimpleName();
+
+    private final Repository repository;
+    private final FavoritesContract.View view;
+    private final FavoritesContract.ViewModel viewModel;
+    private final BaseSchedulerProvider schedulerProvider;
+
+    @NonNull
+    private final CompositeSubscription subscription;
+
+    private boolean firstLoad = true;
+
+    @Inject
+    FavoritesPresenter(
+            Repository repository, FavoritesContract.View view,
+            FavoritesContract.ViewModel viewModel,
+            BaseSchedulerProvider schedulerProvider) {
+        this.repository = repository;
+        this.view = view;
+        this.viewModel = viewModel;
+        this.schedulerProvider = schedulerProvider;
+
+        subscription = new CompositeSubscription();
+    }
+
+    @Inject
+    void setupView() {
+        view.setPresenter(this);
+        view.setViewModel(viewModel);
+        viewModel.setPresenter(this);
+    }
+
+    @Override
+    public void subscribe() {
+        loadFavorites(false);
+    }
+
+    @Override
+    public void unsubscribe() {
+        subscription.clear();
+    }
+
+    @Override
+    public void onTabSelected() {
+
+    }
+
+    @Override
+    public void onTabDeselected() {
+        view.disableActionMode();
+    }
+
+    @Override
+    public void addFavorite() {
+        view.showAddFavorite();
+    }
+
+    @Override
+    public void loadFavorites(final boolean forceUpdate) {
+        loadFavorites(forceUpdate || firstLoad, true);
+        firstLoad = false;
+    }
+
+    private void loadFavorites(boolean forceUpdate, final boolean showLoading) {
+        // TODO: implement SwipeRefreshLayout and cache invalidation
+        EspressoIdlingResource.increment();
+        subscription.clear();
+
+        Subscription subscription = repository.getFavorites()
+                // TODO: implement filter
+                //.flatMap(Observable::from)
+                //.filter(favorite -> {...})
+                //.toList()
+                .subscribeOn(schedulerProvider.computation())
+                .observeOn(schedulerProvider.ui())
+                .doOnTerminate(() -> {
+                    if (!EspressoIdlingResource.getIdlingResource().isIdleNow()) {
+                        EspressoIdlingResource.decrement();
+                    }
+                })
+                .subscribe(new Observer<List<Favorite>>() {
+
+                    @Override
+                    public void onCompleted() {
+                    }
+
+                    @Override
+                    public void onError(Throwable e) {
+                    }
+
+                    @Override
+                    public void onNext(List<Favorite> favorites) {
+                        view.showFavorites(favorites);
+                    }
+                });
+        this.subscription.add(subscription);
+    }
+
+    @Override
+    public void onFavoriteClick(int position) {
+        if (viewModel.isActionMode()) {
+            onFavoriteSelected(position);
+        }
+    }
+
+    @Override
+    public boolean onFavoriteLongClick(int position) {
+        view.enableActionMode();
+        onFavoriteSelected(position);
+        return true;
+    }
+
+    @Override
+    public void onCheckboxClick(int position) {
+        onFavoriteSelected(position);
+    }
+
+    private void onFavoriteSelected(int position) {
+        viewModel.toggleSelection(position);
+        view.selectionChanged(position);
+    }
+
+    @Override
+    public void onEditClick(@NonNull String favoriteId) {
+        view.showEditFavorite(favoriteId);
+    }
+
+    @Override
+    public void onToLinksClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onToNotesClick(@NonNull String favoriteId) {
+    }
+
+    @Override
+    public void onDeleteClick() {
+        SparseBooleanArray selectedIds = viewModel.getSelectedIds();
+        int size = selectedIds.size();
+        for (int i = size - 1; i >= 0; i--) {
+            int key = selectedIds.keyAt(i);
+            viewModel.removeSelection(key);
+            String favoriteId = view.removeFavorite(key).getId();
+            repository.deleteFavorite(favoriteId);
+        }
+    } // onDeleteClick
+}
+
+Okay, so I'm trying to figure out if the given code has the SlowForLoop performance issue. From what I understand, the issue is that using a standard for loop with indexes is slower than using an enhanced for-each loop in Android. The examples provided show replacing the traditional loop with the for-each version to improve efficiency.  Looking at the code, I need to check if there are any for loops that iterate over a list or array using indexes. The code provided is a Java class, FavoritesPresenter, which seems to handle some data fetching and UI interactions.  I'll go through the code step by step. The class has several methods, but the one that stands out is onDeleteClick(). Inside this method, there's a for loop that iterates over a SparseBooleanArray called selectedIds. The loop is written as:  for (int i = size - 1; i >= 0; i--) {     int key = selectedIds.keyAt(i);     viewModel.removeSelection(key);     String favoriteId = view.removeFavorite(key).getId();     repository.deleteFavorite(favoriteId); }  This is a standard for loop using an index variable i, which starts from size - 1 and decrements until it reaches 0. It accesses each element using selectedIds.keyAt(i).   In the examples given, the fix was to replace the standard for loop with an enhanced for-each loop. However, SparseBooleanArray doesn't implement the Iterable interface, so using a for-each loop directly isn't possible. That means the code can't be easily converted to a for-each loop without additional changes, which might involve converting the SparseBooleanArray into a list or another iterable structure.  Since the loop in question is a standard for loop and the data structure doesn't support the enhanced for-each, the performance issue might still exist because the loop can't be optimized in the same way as the examples. However, the main point of the SlowForLoop issue is to prefer the enhanced loop when possible for better performance. In this case, it's not possible, so maybe the issue doesn't apply here.  Wait, but the issue is about using the standard loop when an enhanced loop is more efficient. Since SparseBooleanArray doesn't support enhanced loops, the code is correctly using the standard loop. Therefore, the performance issue doesn't exist in this context because there's no alternative.  So, after analyzing, I think the SlowForLoop issue doesn't exist in this code because the data structure used doesn't allow for an enhanced for-each loop, making the standard loop necessary and not a performance problem in this case.   Does not exist

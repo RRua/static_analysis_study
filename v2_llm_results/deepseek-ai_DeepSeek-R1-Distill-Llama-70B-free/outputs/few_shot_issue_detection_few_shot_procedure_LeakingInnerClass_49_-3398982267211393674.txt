@@ -1,0 +1,169 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    And the following code to be analyzed:
+    
+    package com.innodroid.mongobrowser;
+
+
+import android.app.Activity;
+import android.database.Cursor;
+import android.os.Bundle;
+import android.support.v4.app.ListFragment;
+import android.support.v4.app.LoaderManager.LoaderCallbacks;
+import android.support.v4.content.CursorLoader;
+import android.support.v4.content.Loader;
+import android.view.View;
+import android.widget.ListView;
+
+import com.innodroid.mongobrowser.data.MongoBrowserProvider;
+import com.innodroid.mongobrowser.data.MongoConnectionAdapter;
+
+public class MongoConnectionListFragment extends ListFragment implements LoaderCallbacks<Cursor> {
+
+    private static final String STATE_ACTIVATED_POSITION = "activated_position";
+
+    private MongoConnectionAdapter mAdapter;
+    private Callbacks mCallbacks = null;
+    private int mActivatedPosition = ListView.INVALID_POSITION;
+
+    public interface Callbacks {
+        public void onItemSelected(long id);
+    }
+
+    public MongoConnectionListFragment() {
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+		mAdapter = new MongoConnectionAdapter(getActivity(), null, true);
+		setListAdapter(mAdapter);
+
+		getLoaderManager().initLoader(0, null, this);
+    }
+
+    @Override
+    public void onViewCreated(View view, Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        if (savedInstanceState != null && savedInstanceState.containsKey(STATE_ACTIVATED_POSITION)) {
+            setActivatedPosition(savedInstanceState.getInt(STATE_ACTIVATED_POSITION));
+        }
+    }
+
+    @Override
+    public void onAttach(Activity activity) {
+        super.onAttach(activity);
+        if (!(activity instanceof Callbacks)) {
+            throw new IllegalStateException("Activity must implement fragment's callbacks.");
+        }
+
+        mCallbacks = (Callbacks) activity;
+    }
+
+    @Override
+    public void onDetach() {
+        super.onDetach();
+        mCallbacks = null;
+    }
+
+    @Override
+    public void onListItemClick(ListView listView, View view, int position, long id) {
+        super.onListItemClick(listView, view, position, id);
+        
+        if (mCallbacks != null)
+        	mCallbacks.onItemSelected(mAdapter.getItemId(position));
+    }
+
+    @Override
+    public void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mActivatedPosition != ListView.INVALID_POSITION) {
+            outState.putInt(STATE_ACTIVATED_POSITION, mActivatedPosition);
+        }
+    }
+
+    public void setActivateOnItemClick(boolean activateOnItemClick) {
+        getListView().setChoiceMode(activateOnItemClick
+                ? ListView.CHOICE_MODE_SINGLE
+                : ListView.CHOICE_MODE_NONE);
+    }
+
+    public void setActivatedPosition(int position) {
+        if (position == ListView.INVALID_POSITION) {
+            getListView().setItemChecked(mActivatedPosition, false);
+        } else {
+            getListView().setItemChecked(position, true);
+        }
+
+        mActivatedPosition = position;
+    }
+    
+	public Loader<Cursor> onCreateLoader(int id, Bundle params) {
+	    return new CursorLoader(getActivity(), MongoBrowserProvider.CONNECTION_URI, null, null, null, MongoBrowserProvider.NAME_CONNECTION_NAME);
+	}
+
+	public void onLoadFinished(Loader<Cursor> loader, Cursor cursor) {
+		mAdapter.swapCursor(cursor);
+	}
+
+	public void onLoaderReset(Loader<Cursor> loader) {
+		mAdapter.swapCursor(null);
+	}
+}
+
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a "LeakingInnerClass" issue. From what I understand, this issue occurs when non-static inner classes or anonymous classes hold a reference to their outer class, which can lead to memory leaks, especially in Android where activities and fragments are frequently created and destroyed.  First, I'll look at the code provided. It's a `MongoConnectionListFragment` class that extends `ListFragment` and implements `LoaderCallbacks<Cursor>`. The class has several methods, including `onCreate`, `onViewCreated`, `onAttach`, `onDetach`, and others related to handling a list and cursor data.  I need to check if there are any non-static inner classes or anonymous classes within this fragment. Non-static inner classes implicitly hold a reference to the enclosing class, which in this case would be the `MongoConnectionListFragment`. If such inner classes are used, especially in contexts where they might outlive the fragment (like in asynchronous operations), it could cause a memory leak.  Looking through the code, I don't immediately see any inner classes defined within `MongoConnectionListFragment`. The `MongoConnectionAdapter` is used, but it's a separate class that's instantiated with `getActivity()`, which is a context. However, `getActivity()` returns the activity associated with the fragment, and if `MongoConnectionAdapter` holds a strong reference to this activity, it could potentially cause a leak. But `MongoConnectionAdapter` isn't an inner class of the fragment, so that's a separate consideration.  Next, I'll check for any anonymous classes. The code doesn't seem to define any anonymous classes inline, such as in listeners or callbacks. The `Callbacks` interface is defined within the fragment, but it's a static interface since it's declared with `public static`. Wait, no, it's not declared as `static`. That's important. If `Callbacks` is an inner interface without the `static` keyword, it would be an inner class and could hold a reference to the fragment.  Looking back, the `Callbacks` interface is declared as:  ```java public interface Callbacks {     public void onItemSelected(long id); } ```  It's not declared as `static`, which means it's an inner interface and could potentially hold a reference to the enclosing `MongoConnectionListFragment` instance. However, interfaces in Java don't hold references to the enclosing class instances unless they are implemented by non-static inner classes.  In this case, the `Callbacks` interface is implemented by the activity, as seen in the `onAttach` method:  ```java if (!(activity instanceof Callbacks)) {     throw new IllegalStateException("Activity must implement fragment's callbacks."); }  mCallbacks = (Callbacks) activity; ```  Since the activity implements `Callbacks`, and `mCallbacks` is just a reference to the activity's implementation of the interface, there shouldn't be a memory leak from the interface itself. The potential issue would be if the fragment held a strong reference to the activity, but in this case, `mCallbacks` is set to `null` in `onDetach()`, which helps prevent leaks.  Another area to check is the use of `AsyncTask` or similar classes that might hold references to the fragment. The provided code doesn't show any `AsyncTask` or other asynchronous operations being performed within the fragment. The `Loader` callbacks are used to manage cursor data, and the `LoaderManager` is properly initialized and reset.  I also notice that the fragment uses `getActivity()` in a few places, like when creating the `MongoConnectionAdapter`:  ```java mAdapter = new MongoConnectionAdapter(getActivity(), null, true); ```  Using `getActivity()` can be safe if the adapter doesn't hold a long-lived reference to the activity. Since `MongoConnectionAdapter` is a separate class and not an inner class, it shouldn't cause a leak unless it's improperly implemented.  In summary, after reviewing the code, I don't see any non-static inner classes or anonymous classes that would hold a reference to the enclosing `MongoConnectionListFragment` and cause a memory leak. The `Callbacks` interface, although an inner interface, is implemented by the activity, and the fragment properly manages its references by setting `mCallbacks` to `null` in `onDetach()`. Therefore, the "LeakingInnerClass" issue does not exist in this code.   Does not exist

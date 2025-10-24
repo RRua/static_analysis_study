@@ -1,0 +1,178 @@
+
+    Given the following performance issue:
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses HandlerThread with proper lifecycle management
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses a coroutine with proper lifecycle management
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.kunzisoft.keyboard.switcher;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.IBinder;
+import android.support.v4.app.NotificationCompat;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.preference.PreferenceManager;
+import android.util.Log;
+
+import static android.content.ContentValues.TAG;
+
+public class KeyboardNotificationService extends Service {
+
+    private static final String CHANNEL_ID_KEYBOARD = "com.kunzisoft.keyboard.notification.channel";
+    private static final String CHANNEL_NAME_KEYBOARD = "Keyboard switcher notification";
+
+    private NotificationManager notificationManager;
+    private Thread cleanNotificationTimer;
+    private int notificationId = 1;
+    private long notificationTimeoutMilliSecs;
+
+    public KeyboardNotificationService() {
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+
+        // Create notification channel for Oreo+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID_KEYBOARD,
+                    CHANNEL_NAME_KEYBOARD,
+                    NotificationManager.IMPORTANCE_LOW);
+            notificationManager.createNotificationChannel(channel);
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        //Get settings
+        // TODO Get timeout
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(this);
+        notificationTimeoutMilliSecs = 100000;
+
+        if (intent == null) {
+            Log.w(TAG, "null intent");
+
+        } else {
+            newNotification();
+
+        }
+        return START_NOT_STICKY;
+    }
+
+    private PendingIntent getPendingIntent() {
+        Intent chooserIntent = new Intent(this, KeyboardManagerActivity.class);
+        chooserIntent.setAction(Intent.ACTION_MAIN);
+        chooserIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        return PendingIntent.getActivity(
+                this, 0, chooserIntent, PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private void newNotification() {
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID_KEYBOARD)
+                .setSmallIcon(R.drawable.ic_notification_white_24dp)
+                .setColor(ContextCompat.getColor(this, R.color.colorPrimary))
+                .setContentTitle(getString(R.string.notification_title));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP)
+            builder.setVisibility(Notification.VISIBILITY_SECRET);
+        builder.setContentText(getString(R.string.notification_content_text));
+        builder.setContentIntent(getPendingIntent());
+
+        notificationManager.cancel(notificationId);
+        notificationManager.notify(notificationId, builder.build());
+
+        stopTask(cleanNotificationTimer);
+        cleanNotificationTimer = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(notificationTimeoutMilliSecs);
+                } catch (InterruptedException e) {
+                    cleanNotificationTimer = null;
+                    return;
+                }
+                notificationManager.cancel(notificationId);
+            }
+        });
+        cleanNotificationTimer.start();
+    }
+
+    private void stopTask(Thread task) {
+        if (task != null && task.isAlive())
+            task.interrupt();
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        Log.e("DESTROY", "destroy service");
+        notificationManager.cancel(notificationId);
+    }
+}
+
+Alright, let's tackle this problem step by step. So, the issue here is about a potential memory leak in an Android application due to improper thread management. The user provided some code and asked whether a performance issue exists in that code. The answer should be either "Exists" or "Does not exist."  First, I need to understand the problem thoroughly. From the description, it seems that if an Activity starts a thread and doesn't stop it properly, the thread can remain in memory for the entire execution of the application, leading to memory abuse. This is considered a design flaw. The tool ADOCTOR can detect this issue if a method in an Activity class starts a thread without stopping it using the stop method.  Now, looking at the provided code examples:  In Example 1, there's a method `onCreate()` that starts a new thread with an infinite loop. This is flagged as inefficient because the thread runs indefinitely without any proper lifecycle management. The fix suggested is to use a `HandlerThread` with proper management, including stopping the thread in `onDestroy()`.  In Example 2, a similar issue is addressed, but the fix uses coroutines with proper lifecycle management, canceling the coroutine in `onCleared()`.  Now, the code to analyze is from a class `KeyboardNotificationService` which extends `Service`. Let's go through it.  In the `onStartCommand` method, there's a call to `newNotification()`. Inside `newNotification()`, a new thread `cleanNotificationTimer` is created and started. This thread sleeps for a certain amount of time and then cancels a notification.  There's also a `stopTask` method that interrupts the thread if it's alive. This method is called before starting a new thread. Additionally, in the `onDestroy` method, the notification is canceled, but there's no explicit stopping of the thread.  So, the potential issue here is whether the thread `cleanNotificationTimer` is properly managed. If the service is destroyed, does the thread get stopped? If not, it could remain in memory, causing a memory leak.  Looking at the `stopTask` method, it does interrupt the thread if it's alive. However, simply interrupting a thread in Java doesn't guarantee that the thread will stop immediately. It depends on how the thread's `run` method handles the interruption. In this case, the thread is sleeping with `Thread.sleep()`, which does throw an `InterruptedException` when interrupted, so that should work.  But there's another thing to consider: when the service is destroyed, `onDestroy` is called, which cancels the notification but doesn't explicitly stop the thread. However, the thread is designed to sleep for a certain amount of time and then cancel the notification. If the service is destroyed before the thread finishes, the thread should be interrupted in `stopTask`, which is called in `newNotification()` before starting a new thread.  Wait, but in `newNotification()`, `stopTask(cleanNotificationTimer)` is called before creating and starting a new thread. So, every time `newNotification()` is called, it stops any existing thread and starts a new one. That seems okay.  But what if the service is destroyed? In `onDestroy()`, it cancels the notification but doesn't call `stopTask(cleanNotificationTimer)`. So, if the thread is still running, it might not be properly stopped, leading to a memory leak.  Moreover, in the `onDestroy` method, it's good practice to clean up any resources, including stopping any threads that were started by the service.  So, the potential issue is that the thread `cleanNotificationTimer` might not be properly stopped when the service is destroyed, leading to a memory leak.  Therefore, the performance issue exists in the provided code.   Exists

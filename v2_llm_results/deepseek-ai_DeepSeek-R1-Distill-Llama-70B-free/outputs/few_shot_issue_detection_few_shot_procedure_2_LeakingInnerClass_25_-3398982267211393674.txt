@@ -1,0 +1,222 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+Example 2:
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+Expected fix:
+
+
+private static class SafeHandler extends Handler {
+    private WeakReference<MainActivity> mActivityRef;
+    
+    SafeHandler(MainActivity activity) {
+        mActivityRef = new WeakReference<>(activity);
+    }
+    
+    @Override
+    public void handleMessage(Message msg) {
+        MainActivity activity = mActivityRef.get();
+        if (activity != null) { /* ... */ }
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    package axp.tool.apkextractor;
+
+import android.app.Activity;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.support.v7.widget.RecyclerView;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.View.OnClickListener;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class ApkList extends RecyclerView.Adapter<ApkList.ViewHolder> {
+	private ArrayList<ApplicationInfo> list            = new ArrayList<ApplicationInfo>();
+	private ExecutorService            executorService = Executors.newFixedThreadPool(5);
+	private Handler                    handler         = new Handler();
+	public       Activity       mActivity;
+	public final PackageManager pm;
+
+	private Map<String, String>   cache_appName = Collections.synchronizedMap(new LinkedHashMap<String, String>(10, 1.5f, true));
+	private Map<String, Drawable> cache_appIcon = Collections.synchronizedMap(new LinkedHashMap<String, Drawable>(10, 1.5f, true));
+
+	public ApkList(Activity activity) {
+		this.pm = activity.getPackageManager();
+		mActivity = activity;
+	}
+
+	class InfoLoader implements Runnable {
+		private       ViewHolder      viewHolder;
+		private       ApplicationInfo applicationInfo;
+		final private PackageManager  packageManager;
+
+		public InfoLoader(final PackageManager pm, ViewHolder h, ApplicationInfo info) {
+			packageManager = pm;
+			viewHolder = h;
+			applicationInfo = info;
+		}
+
+		@Override
+		public void run() {
+			boolean first = true;
+			do {
+				try {
+					final String appName = (String)applicationInfo.loadLabel(packageManager);
+					final Drawable icon = applicationInfo.loadIcon(packageManager);
+					cache_appName.put(applicationInfo.packageName, appName);
+					cache_appIcon.put(applicationInfo.packageName, icon);
+					handler.post(new Runnable() {
+						@Override
+						public void run() {
+							viewHolder.txtAppName.setText(appName);
+							viewHolder.imgIcon.setImageDrawable(icon);
+						}
+					});
+
+
+				} catch (OutOfMemoryError ex) {
+					cache_appIcon.clear();
+					cache_appName.clear();
+					if (first) {
+						first = false;
+						continue;
+					}
+				}
+				break;
+			} while (true);
+		}
+	}
+
+	static class ViewHolder extends RecyclerView.ViewHolder implements OnClickListener {
+		public  TextView  txtPackageName;
+		public  ImageView imgIcon;
+		public  TextView  txtAppName;
+		private ApkList   adapter;
+
+		public ViewHolder(View v, ApkList adapter) {
+			super(v);
+			this.adapter = adapter;
+			txtPackageName = (TextView)v.findViewById(R.id.txtPackageName);
+			imgIcon = (ImageView)v.findViewById(R.id.imgIcon);
+			txtAppName = (TextView)v.findViewById(R.id.txtAppName);
+			v.setOnClickListener(this);
+		}
+
+		@Override
+		public void onClick(View v) {
+			ApplicationInfo item = adapter.getItem(getPosition());
+			new Extractor(adapter.mActivity).extract(item);
+		}
+	}
+
+	@Override
+	public ViewHolder onCreateViewHolder(ViewGroup viewGroup, int i) {
+		return new ViewHolder(LayoutInflater.from(viewGroup.getContext()).inflate(R.layout.list_item, viewGroup, false), this);
+	}
+
+	@Override
+	public void onBindViewHolder(ViewHolder holder, int i) {
+		ApplicationInfo item = list.get(i);
+		holder.txtPackageName.setText(item.packageName);
+		if (cache_appIcon.containsKey(item.packageName) && cache_appName.containsKey(item.packageName)) {
+			holder.txtAppName.setText(cache_appName.get(item.packageName));
+			holder.imgIcon.setImageDrawable(cache_appIcon.get(item.packageName));
+		} else {
+			holder.txtAppName.setText(item.packageName);
+			holder.imgIcon.setImageDrawable(null);
+			executorService.submit(new InfoLoader(pm, holder, item));
+		}
+	}
+
+	public ApplicationInfo getItem(int pos) {
+		return list.get(pos);
+	}
+
+	@Override
+	public int getItemCount() {
+		return list.size();
+	}
+
+	public void addItem(ApplicationInfo item) {
+		list.add(item);
+		notifyDataSetChanged();
+	}
+}
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a "LeakingInnerClass" issue. From what I understand, this issue occurs when non-static inner classes or anonymous classes hold a reference to their outer class, which can lead to memory leaks, especially in Android applications.  First, I'll look at the structure of the code. The main class is `ApkList`, which extends `RecyclerView.Adapter<ApkList.ViewHolder>`. Inside `ApkList`, there are several inner classes: `InfoLoader`, `ViewHolder`, and an anonymous `Runnable` used within `InfoLoader`.  Starting with `InfoLoader`, it's defined as a non-static inner class. This means each instance of `InfoLoader` will hold an implicit reference to the enclosing `ApkList` instance. This could be problematic because if `InfoLoader` is used in a way that extends its lifecycle beyond that of `ApkList`, it might prevent `ApkList` from being garbage collected, leading to a memory leak.  Next, I'll examine the `ViewHolder` class. It's defined as a static inner class. Static inner classes in Java do not hold references to their outer class instances, so this shouldn't cause a memory leak. However, within `ViewHolder`, there's a reference to `ApkList` through the `adapter` field. If this `adapter` reference is not properly managed, it could still lead to memory issues, but since `ViewHolder` is static, it doesn't inherently cause the leak on its own.  Looking at the `Runnable` inside `InfoLoader`, it's an anonymous inner class. Anonymous inner classes, like non-static inner classes, also hold references to their enclosing instances. This means the `Runnable` could potentially hold onto `ApkList` longer than necessary.  Another point to consider is the use of `Handler`. The `ApkList` class has a `Handler` instance that's used to post `Runnable` objects to the main thread. If these `Runnable` objects hold references to `ApkList`, they could cause leaks if not properly managed.  I also notice that `ApkList` holds a reference to an `Activity` through the `mActivity` field. If `ApkList` is not properly cleaned up when the `Activity` is destroyed, this could lead to the `Activity` being leaked as well.  To summarize, the potential issues are: 1. Non-static inner classes (`InfoLoader`) holding references to the outer class (`ApkList`). 2. Anonymous inner classes (`Runnable`) within `InfoLoader` that might hold references to `ApkList`. 3. The `Handler` potentially holding onto `Runnable` instances that reference `ApkList`. 4. `ApkList` holding a reference to an `Activity` which could lead to leaks if not managed properly.  Given these points, it seems like there are potential pathways for memory leaks due to the use of non-static and anonymous inner classes that hold references to the outer class. Therefore, the "LeakingInnerClass" issue likely exists in this code.   The code exhibits the "LeakingInnerClass" issue because it contains non-static inner classes (`InfoLoader`) and anonymous inner classes (`Runnable`) that hold references to the outer class (`ApkList`). These references can prevent the outer class from being garbage collected, leading to memory leaks. Additionally, the `Handler` and references to `Activity` further exacerbate the potential for leaks if not properly managed.  **Answer:** Exists

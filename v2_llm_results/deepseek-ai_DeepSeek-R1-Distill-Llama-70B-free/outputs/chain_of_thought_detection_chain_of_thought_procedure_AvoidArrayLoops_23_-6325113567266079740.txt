@@ -1,0 +1,230 @@
+
+    Given the following performance issue:
+    AvoidArrayLoops
+    Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Manual array copying using a loop
+for (int i=0; i<src.length; i++) {
+    dest[i] = src[i];
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Using System.arraycopy for faster array copying
+System.arraycopy(src, 0, dest, 0, src.length);
+
+
+Example 2:
+// Inefficient: Manual array copying using a loop
+int[] a = new int[10];
+int[] b = new int[10];
+for (int i = 0; i < a.length; i++) {
+    b[i] = a[i];
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Using Arrays.copyOf for faster and cleaner array copying
+int[] a = new int[10];
+int[] b = new int[10];
+b = Arrays.copyOf(a, a.length);
+
+
+    And the following code to be analyzed:
+    
+    package ca.farrelltonsolar.classic;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.wifi.WifiManager;
+import android.preference.PreferenceManager;
+import android.util.Log;
+
+import java.io.IOException;
+import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.UnknownHostException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import ca.farrelltonsolar.j2modlite.Modbus;
+
+/**
+ * Created by Graham on 01/03/14.
+ */
+public class PortScanner {
+
+
+    private static String _startIP = "";
+    private static int _scanCount;
+    private boolean _foundClassic;
+    private InetAddress _inetAddress = null; //the slave's address
+    private int _port = Modbus.DEFAULT_PORT;
+
+    public boolean ClassicFound() {
+        synchronized (this) {
+            return _foundClassic;
+        }
+    }
+
+    private void SetClassicFound() {
+        synchronized (this) {
+            _foundClassic = true;
+        }
+    }
+
+    public void SetStartIP(String ipAddress) {
+        _startIP = ipAddress;
+    }
+
+    public InetAddress GetFoundInetAddress() {
+        return _inetAddress;
+    }
+
+    public void SetScanCount(int count) {
+        _scanCount = count;
+    }
+
+    public void SetupDefaultScan() throws UnknownHostException {
+        _foundClassic = false;
+        WifiManager wifii = (WifiManager) MyApplication.getAppContext().getSystemService(Context.WIFI_SERVICE);
+        if (wifii != null) {
+            int gateway = wifii.getDhcpInfo().gateway;
+            String _baseIP;
+            if (gateway != 0) {
+                InetAddress gatewayAddress = GetInetAddress(gateway);
+                _baseIP = gatewayAddress.getHostAddress();
+                Log.d(Constants.LOG_TAG, String.format("Gateway address: %s", _baseIP));
+                _baseIP = _baseIP.substring(0, _baseIP.lastIndexOf("."));
+                _baseIP += ".";
+            } else { // default for testing on emulator
+                _baseIP = "192.168.0.";
+            }
+            Context ctx = MyApplication.getAppContext();
+            SharedPreferences settings = PreferenceManager.getDefaultSharedPreferences(ctx);
+            _startIP = _baseIP + "0";
+            _scanCount = 255;
+            settings.edit().putString(Constants.START_IP_PREFERENCE, _startIP).commit();
+            settings.edit().putString(Constants.END_IP_COUNT_PREFERENCE, String.valueOf(_scanCount)).commit();
+        }
+    }
+
+    private InetAddress GetInetAddress(int address) throws UnknownHostException {
+        byte[] ipAddress = BigInteger.valueOf(address).toByteArray();
+        byte[] swapBytes = new byte[ipAddress.length];
+        for (int i = 0; i < ipAddress.length; i++) {
+            swapBytes[i] = ipAddress[ipAddress.length - i - 1];
+        }
+        return InetAddress.getByAddress(swapBytes);
+    }
+
+    public boolean ScanLocalSubnet() throws UnknownHostException, InterruptedException {
+        // check last address used
+        SharedPreferences settings = PreferenceManager.getDefaultSharedPreferences(MyApplication.getAppContext());
+        String lastIp = settings.getString(Constants.LAST_IP_ADDRESS, "");
+        if (lastIp != "") {
+            TestIP(lastIp);
+            if (ClassicFound()) {
+                return true;
+            }
+            else {
+                settings.edit().putString(Constants.LAST_IP_ADDRESS, "").commit();
+            }
+        }
+
+        // Loop to scan each address on the local subnet
+        if (_startIP.equals("")) {
+            SetupDefaultScan();
+        }
+        if (_startIP.equals("")) {
+            Thread.sleep(2000);
+            return false;
+        }
+        String baseIP = _startIP.substring(0, _startIP.lastIndexOf(".") + 1);
+        String endIP = _startIP.substring(_startIP.lastIndexOf(".") + 1);
+        Integer firstAddress = Integer.valueOf(endIP);
+        Integer lastAddress = firstAddress + _scanCount;
+        if (lastAddress > 255) {
+            lastAddress = 255;
+        }
+        Log.d(Constants.LOG_TAG, String.format("Scanning subnet from address: %s to address %s", baseIP + firstAddress, baseIP + lastAddress));
+        _foundClassic = false;
+        ExecutorService service = Executors.newFixedThreadPool(20);
+        for (int i = firstAddress; i <= lastAddress; i++) {
+            service.submit(new Task(baseIP + i));
+            if (ClassicFound()) {
+                break;
+            }
+        }
+        service.shutdown();
+        while (!service.isTerminated()) {
+            if (ClassicFound()) {
+                service.shutdownNow();
+            }
+        }
+        if (!ClassicFound()) {
+            Log.d(Constants.LOG_TAG, "Did not find the classic on the local subnet");
+            Thread.sleep(10000);
+        } else {
+            String foundAddress = _inetAddress.getHostAddress();
+            Log.d(Constants.LOG_TAG, String.format("Found classic at address: %s", foundAddress));
+            settings.edit().putString(Constants.LAST_IP_ADDRESS, foundAddress).commit();
+        }
+        return ClassicFound();
+    }
+
+    final class Task implements Runnable {
+        private String _ipAddress;
+
+        public Task(String ip) {
+            this._ipAddress = ip;
+        }
+
+        @Override
+        public void run() {
+            if (!ClassicFound()) {
+                TestIP(_ipAddress);
+            }
+        }
+    }
+
+    private final void TestIP(String ip) {
+        final Socket mySocket = new Socket();
+        try {
+            SocketAddress address = new InetSocketAddress(ip, _port);
+            mySocket.setReuseAddress(true);
+            mySocket.setReceiveBufferSize(32);
+            mySocket.setSoLinger(true, 0);
+            mySocket.setSendBufferSize(16);
+            mySocket.setTcpNoDelay(true);
+            mySocket.connect(address, 500);
+            if (mySocket.isConnected()) {
+                SetClassicFound();
+                _inetAddress = mySocket.getInetAddress();
+            }
+        } catch (IOException e) {
+            e.printStackTrace();
+        } finally {
+            try {
+                mySocket.close();
+
+            } catch (IOException ignored) {
+
+            }
+        }
+    }
+}
+
+    
+    Analyze the code above and evaluate if the AvoidArrayLoops issue exists. Answer only with "Exists" or "Does not exist".
+Alright, I'm trying to figure out if the provided Java code has the AvoidArrayLoops issue. From what I understand, this issue is about using manual array copying with loops instead of more efficient methods like System.arraycopy or Arrays.copyOf.   Looking at the code, I see that it's a PortScanner class handling network operations. I'll go through each part to check for any array copying.  First, in the SetupDefaultScan method, there's a call to GetInetAddress which takes an integer address. Inside GetInetAddress, there's a byte array called ipAddress created from the integer. Then, a new byte array swapBytes is initialized with the same length as ipAddress. There's a for loop that iterates over each byte, copying from ipAddress to swapBytes in reverse order. This looks like manual array copying using a loop.  So, the code is manually swapping bytes by looping through each element, which is exactly the kind of thing the AvoidArrayLoops issue warns against. Instead of using a loop, it would be more efficient to use System.arraycopy or a similar method.  I don't see any other instances of array copying in the rest of the code. The TestIP method deals with sockets and network connections, and the Task class is about executing runnables. The ScanLocalSubnet method manages threads but doesn't handle arrays.  Therefore, the issue exists in the GetInetAddress method where the byte arrays are manually copied with a loop.   The code contains a manual array copying loop in the `GetInetAddress` method, which can be optimized using `System.arraycopy` or `Arrays.copyOf`.  **Step-by-Step Explanation:**  1. **Identify Array Copying:** Look for loops that manually copy elements from one array to another. 2. **Locate the Loop:** In `GetInetAddress`, a loop iterates over `ipAddress` and copies elements to `swapBytes` in reverse. 3. **Recognize Inefficiency:** Manual loops for array copying are less efficient than built-in methods. 4. **Apply Fix:** Replace the loop with `System.arraycopy` to enhance performance and readability.  **Answer:** Exists

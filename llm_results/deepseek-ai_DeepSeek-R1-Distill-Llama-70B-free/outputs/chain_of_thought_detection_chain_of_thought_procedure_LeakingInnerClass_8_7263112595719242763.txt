@@ -1,0 +1,337 @@
+
+    Given the following performance issue:
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Inner class holding implicit reference to outer Activity
+private class DownloadTask extends AsyncTask<String, Void, String> {
+    @Override
+    protected void onPostExecute(String result) {
+        updateUI(result); // Holds Activity reference
+    }
+}
+
+
+
+
+Example 2:
+// Inefficient: Inner class Handler holding implicit reference to outer Activity
+public class MainActivity extends Activity {
+    private Handler mHandler = new Handler() {
+        public void handleMessage(Message msg) {
+            // Holds implicit reference to outer Activity
+        }
+    };
+}
+
+
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /* SeekBarPreference.java
+
+   Copyright (c) 2015 Pavel Sikun
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to
+   deal in the Software without restriction, including without limitation the
+   rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+   sell copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+   THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+   IN THE SOFTWARE.
+ */
+
+package com.pavelsikun.seekbarpreference;
+
+import android.content.Context;
+import android.content.res.TypedArray;
+import android.support.v4.content.ContextCompat;
+import android.support.v7.preference.Preference;
+import android.support.v7.preference.PreferenceViewHolder;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.TextWatcher;
+import android.util.AttributeSet;
+import android.util.Log;
+import android.util.TypedValue;
+import android.widget.EditText;
+import android.widget.TextView;
+
+import com.intervigil.micdroid.R;
+
+import org.adw.library.widgets.discreteseekbar.DiscreteSeekBar;
+
+public class SeekBarPreference extends Preference {
+
+    private static final String TAG = "SeekBarPreference";
+
+    private static final int DEFAULT_CURRENT_VALUE = 50;
+    private static final int DEFAULT_MIN_VALUE = 0;
+    private static final int DEFAULT_MAX_VALUE = 100;
+    private static final int DEFAULT_INTERVAL = 1;
+    private static final String DEFAULT_MEASUREMENT_UNIT = "";
+    private static final int DEFAULT_TEXT_SIZE = 12;
+
+    private int mDefaultValue;
+    private int mMaxValue;
+    private int mMinValue;
+    private int mInterval;
+    private String mMeasurementUnit;
+    private int mValueTextSize;
+
+    private class SeekBarListener implements DiscreteSeekBar.OnProgressChangeListener, TextWatcher {
+
+        private static final String TAG = "SeekBarListener";
+
+        private final DiscreteSeekBar mSeekBar;
+        private final EditText mSeekBarValue;
+
+        private boolean mIsTrackingTouch = false;
+        private boolean mIsChangingText = false;
+
+        public SeekBarListener(DiscreteSeekBar seekBar, EditText seekBarValue) {
+            mSeekBar = seekBar;
+            mSeekBarValue = seekBarValue;
+        }
+
+        @Override
+        public void onProgressChanged(DiscreteSeekBar seekBar, int value, boolean fromUser) {
+            setError(getContext(), mSeekBarValue, null);
+            persistInt(value);
+            mSeekBarValue.setText(String.valueOf(value));
+        }
+
+        @Override
+        public void onStartTrackingTouch(DiscreteSeekBar seekBar) {
+            if (mIsChangingText) {
+                return;
+            }
+            mIsTrackingTouch = true;
+        }
+
+        @Override
+        public void onStopTrackingTouch(DiscreteSeekBar seekBar) {
+            if (mIsChangingText) {
+                return;
+            }
+            mIsTrackingTouch = false;
+        }
+
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            if (mIsTrackingTouch) {
+                return;
+            }
+            mIsChangingText = true;
+        }
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {
+            // Do nothing
+        }
+
+        @Override
+        public void afterTextChanged(Editable s) {
+            if (mIsTrackingTouch) {
+                // Already dragging seekbar
+                return;
+            }
+
+            mIsChangingText = false;
+
+            int value = mMinValue;
+
+            try {
+                value = Integer.parseInt(s.toString());
+            } catch (NumberFormatException e) {
+                e.printStackTrace();
+            }
+
+            setError(getContext(), mSeekBarValue, null);
+
+            if (value <= mMaxValue && value >= mMinValue) {
+                persistInt(value);
+            } else {
+                String errorBuilder = getContext().getString(R.string.errors_must_be_between) +
+                        " " + mMinValue + " " + mMeasurementUnit +
+                        " " + getContext().getString(R.string.errors_and).toLowerCase() +
+                        " " + mMaxValue + " " + mMeasurementUnit;
+                setError(getContext(), mSeekBarValue, errorBuilder);
+            }
+            // Always show seekbar movement, even if it's wrong
+            mSeekBar.setProgress(value);
+        }
+    }
+
+    public SeekBarPreference(Context context) {
+        super(context);
+        init(null);
+    }
+
+    public SeekBarPreference(Context context, AttributeSet attrs) {
+        super(context, attrs);
+        init(attrs);
+    }
+
+    public SeekBarPreference(Context context, AttributeSet attrs, int defStyle) {
+        super(context, attrs, defStyle);
+        init(attrs);
+    }
+
+    public SeekBarPreference(Context context, AttributeSet attrs, int defStyleAttr,
+                             int defStyleRes) {
+        super(context, attrs, defStyleAttr, defStyleRes);
+        init(attrs);
+    }
+
+    private void init(AttributeSet attrs) {
+        setLayoutResource(R.layout.seekbar_preference);
+
+        if (attrs == null) {
+            mMinValue = DEFAULT_MIN_VALUE;
+            mMaxValue = DEFAULT_MAX_VALUE;
+            mInterval = DEFAULT_INTERVAL;
+            mMeasurementUnit = DEFAULT_MEASUREMENT_UNIT;
+            mValueTextSize = DEFAULT_TEXT_SIZE;
+        } else {
+            TypedArray ta = getContext().obtainStyledAttributes(attrs,
+                    R.styleable.SeekBarPreference);
+            try {
+                mMinValue = ta.getInt(R.styleable.SeekBarPreference_msbp_minValue,
+                        DEFAULT_MIN_VALUE);
+                mMaxValue = ta.getInt(R.styleable.SeekBarPreference_msbp_maxValue,
+                        DEFAULT_MAX_VALUE);
+                mInterval = ta.getInt(R.styleable.SeekBarPreference_msbp_interval,
+                        DEFAULT_INTERVAL);
+
+                mDefaultValue = attrs.getAttributeIntValue(android.R.attr.defaultValue,
+                        DEFAULT_CURRENT_VALUE);
+
+                mValueTextSize = ta.getDimensionPixelSize(
+                        R.styleable.SeekBarPreference_msbp_valueTextSize,
+                        (int) (getContext().getResources().getDisplayMetrics().density *
+                                DEFAULT_TEXT_SIZE));
+
+                if (mDefaultValue < mMinValue) {
+                    mDefaultValue = (mMaxValue - mMinValue) / 2;
+                }
+                mMeasurementUnit = ta.getString(R.styleable.SeekBarPreference_msbp_measurementUnit);
+                if (mMeasurementUnit == null) {
+                    mMeasurementUnit = DEFAULT_MEASUREMENT_UNIT;
+                }
+            } finally {
+                ta.recycle();
+            }
+        }
+    }
+
+    @Override
+    public void onBindViewHolder(PreferenceViewHolder holder) {
+        super.onBindViewHolder(holder);
+
+        /* HACK: v7 Preference seems to keep references to the recycled view's object somehow */
+        holder.setIsRecyclable(false);
+
+        final int currentValue = getPersistedInt(mDefaultValue);
+
+        final DiscreteSeekBar seekBar = (DiscreteSeekBar) holder.findViewById(R.id.seekbar);
+        final EditText seekBarValue = (EditText) holder.findViewById(R.id.seekbar_value);
+        final TextView measurementUnitView = (TextView) holder.findViewById(R.id.measurement_unit);
+        final SeekBarListener seekBarListener = new SeekBarListener(seekBar, seekBarValue);
+
+        seekBar.setMin(mMinValue);
+        seekBar.setMax(mMaxValue);
+        seekBar.setProgress(currentValue);
+        seekBar.setEnabled(isEnabled());
+        seekBar.setOnProgressChangeListener(seekBarListener);
+
+        seekBarValue.setText(String.valueOf(currentValue));
+        seekBarValue.setTextSize(TypedValue.COMPLEX_UNIT_PX, mValueTextSize);
+        seekBarValue.setFilters(new InputFilter[]{
+                new InputFilter.LengthFilter(String.valueOf(mMaxValue).length()),
+        });
+        seekBarValue.setEnabled(isEnabled());
+        seekBarValue.addTextChangedListener(seekBarListener);
+
+        measurementUnitView.setText(mMeasurementUnit);
+    }
+
+    @Override
+    protected Object onGetDefaultValue(TypedArray ta, int index) {
+        return ta.getInt(index, mDefaultValue);
+    }
+
+    @Override
+    protected void onSetInitialValue(boolean restoreValue, Object defaultValue) {
+        int average = (mMaxValue - mMinValue) / 2 + mMinValue;
+        int value;
+        if (restoreValue) {
+            value = getPersistedInt(average);
+        } else {
+            try {
+                value = (Integer) defaultValue;
+            } catch (Exception ex) {
+                Log.e(TAG, "Invalid default value: " + defaultValue.toString());
+                value = average;
+            }
+        }
+        mDefaultValue = value;
+        persistInt(value);
+    }
+
+    private static void setError(Context context, EditText textView, String error) {
+        textView.setError(error);
+        // android.R.color.holo_red_light: 0x01060016
+        int textColor = error == null ? android.R.color.black : 0x01060016;
+        textView.setTextColor(ContextCompat.getColor(context, textColor));
+    }
+
+    /* For interacting with preference */
+    public String getMeasurementUnit() {
+        return mMeasurementUnit;
+    }
+
+    public void setMeasurementUnit(String measurementUnit) {
+        mMeasurementUnit = measurementUnit;
+    }
+
+    public int getInterval() {
+        return mInterval;
+    }
+
+    public void setInterval(int interval) {
+        mInterval = interval;
+    }
+
+    public int getMinValue() {
+        return mMinValue;
+    }
+
+    public void setMinValue(int minValue) {
+        mMinValue = minValue;
+    }
+
+    public int getMaxValue() {
+        return mMaxValue;
+    }
+
+    public void setMaxValue(int maxValue) {
+        mMaxValue = maxValue;
+    }
+
+    public int getCurrentValue() {
+        return getPersistedInt(mDefaultValue);
+    }
+}
+
+Okay, so I'm trying to figure out if the provided Android code has a performance issue related to non-static inner classes causing memory leaks. From what I remember, in Java, non-static inner classes hold an implicit reference to their outer class. This can be a problem in Android because if the outer class, like an Activity, is destroyed but the inner class instance is still referenced somewhere, it can cause a memory leak.  Looking at the code, I see that SeekBarPreference is a Preference subclass. Inside it, there's a private inner class called SeekBarListener which implements OnProgressChangeListener and TextWatcher. This inner class is instantiated in the onBindViewHolder method and set as a listener for the seekBar and seekBarValue.  Since SeekBarListener is a non-static inner class, each instance of it will hold a reference to the enclosing SeekBarPreference instance. If the SeekBarPreference is part of an Activity's context, and if the listener somehow outlives the Activity (like being retained in a long-running process), it could prevent the Activity from being garbage collected, leading to a memory leak.  I should check if the SeekBarListener is used in a way that could cause it to outlive the Activity. In this case, the listeners are set on views within the Preference, which is tied to the Activity's lifecycle. So, as long as the Preference is properly managed within the Activity, the listeners should be garbage collected when the Activity is destroyed. However, if the listener were to be used in a way that keeps a reference beyond the Activity's lifecycle, like in a background thread or an AsyncTask, that could be problematic.  In the provided code, the listeners are set up within the onBindViewHolder method, which is part of the Preference's lifecycle. When the Preference is recycled or the Activity is destroyed, these listeners should be removed or become eligible for garbage collection. But I'm not entirely sure if the way they're set up here could still cause a leak.  Another thing to consider is whether the SeekBarListener is holding any other references that might prevent the outer class from being garbage collected. In this case, it's holding references to the seekBar and seekBarValue, which are views within the layout. These views are tied to the Activity's context, so as long as the Activity is alive, they're valid. Once the Activity is destroyed, these views should also be eligible for garbage collection.  I'm also thinking about the examples provided. In Example 1, the DownloadTask is a non-static inner class of an Activity. If this task is executed asynchronously and the Activity is destroyed before the task completes, the task's reference to the Activity could cause a memory leak. Similarly, in Example 2, the Handler is a non-static inner class and could cause leaks if it's not properly managed.  Comparing that to the SeekBarListener in the provided code, it's used within the context of the Preference's view binding. The listeners are attached to views that are part of the current Activity's layout, and once the Activity is destroyed, these should be cleaned up. However, if the SeekBarListener were to be used in a way that keeps a reference beyond the Activity's lifecycle, like being stored in a static context or used in a long-running background task, then it could cause a leak.  In this specific code, I don't see any such usage. The SeekBarListener is created and attached within the same method and doesn't seem to be stored anywhere that would outlive the Activity. Therefore, it might not be causing a memory leak in this particular case.  But wait, I'm not entirely sure. Sometimes, even if the listeners are attached correctly, if they're not properly removed, they could still cause issues. For example, if the Preference is recycled but the listeners are not removed, it might prevent the views from being garbage collected. However, in the code, the listeners are added in onBindViewHolder, and I don't see any corresponding removal in a method like onUnbind. That could potentially be a problem if the view is recycled but the listeners remain attached.  So, maybe the issue exists because the inner class is non-static and holds a reference to the outer SeekBarPreference, which in turn is part of an Activity. If the Activity is destroyed but the listener is still referenced somewhere, it could cause a leak. But in this code, I don't see any such references being held beyond the Activity's lifecycle.  I'm a bit confused. On one hand, the inner class is non-static and could hold a reference to the outer class, which might be an Activity. On the other hand, the way it's used seems to be within the same lifecycle, so it might not cause a leak. I think the key here is whether the inner class is used in a way that could outlive the outer class. In this case, it doesn't seem to be, so maybe the performance issue doesn't exist.  But I'm not entirely certain. Maybe I should look for best practices. Typically, to avoid such leaks, it's recommended to use static inner classes for listeners and holders to avoid implicit references. So, perhaps the SeekBarListener should be a static inner class and hold a weak reference to the outer class if needed. That way, it doesn't prevent the outer class from being garbage collected.  In the provided code, since SeekBarListener is a private non-static inner class, it does hold a reference to SeekBarPreference. If SeekBarPreference is part of an Activity's context, this could be a problem. So, maybe the performance issue does exist because of this structure.  I'm going back and forth here. On one hand, the usage seems contained within the Activity's lifecycle, but on the other hand, the non-static inner class could still pose a risk if not managed properly. I think the safest answer is that the performance issue exists because the non-static inner class holds a reference to the outer class, which could lead to a memory leak if not properly handled.   The performance issue exists because the non-static inner class `SeekBarListener` holds a reference to the outer `SeekBarPreference` class, which could lead to a memory leak if not properly managed.   Answer: Exists

@@ -1,0 +1,154 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.inspiredandroid.linuxcommandbibliotheca.sql;
+
+import android.content.Context;
+import android.database.Cursor;
+
+import com.inspiredandroid.linuxcommandbibliotheca.models.CommandsDBTableModel;
+import com.readystatesoftware.sqliteasset.SQLiteAssetHelper;
+
+import java.util.ArrayList;
+
+/**
+ * Created by Simon Schubert
+ * TODO: replace with realm(?)
+ */
+public class CommandsDbHelper extends SQLiteAssetHelper {
+
+    // Update database version after update/schema change
+    public static final int DATABASE_VERSION = 4;
+    public static final String DATABASE_NAME = "commands.db";
+
+    public CommandsDbHelper(Context context)
+    {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        // needs to be set to recreate database after version change
+        setForcedUpgrade();
+    }
+
+    /**
+     * Get total counts of commands
+     *
+     * @return total count
+     */
+    public int getCommandsCount()
+    {
+        Cursor cursor = getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    /**
+     * Get all available commands
+     *
+     * @return
+     */
+    public Cursor getAllCommands(String bookmarks)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY case when " + CommandsDBTableModel.COL_ID + " in (" + bookmarks + ") then -1 else " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE end", null);
+        // return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE ASC", null);
+    }
+
+    /**
+     * Search commands and sort in a useful way. Example search for "man"
+     * 1. man
+     * 2. manpath
+     * 3. xman
+     *
+     * @param query search
+     * @return
+     */
+    public Cursor searchCommands(String query)
+    {
+        return getReadableDatabase().rawQuery("Select * from " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '%" + query + "%' " +
+                "ORDER BY " + CommandsDBTableModel.COL_NAME + " = '" + query + "' DESC," +
+                CommandsDBTableModel.COL_NAME + " LIKE '" + query + "%' DESC", null);
+    }
+
+    /**
+     * Fetch command from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_ID + " = " + id, null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandPagesFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES + " WHERE commandid = " + id, null);
+    }
+
+    /**
+     * Fetch command page
+     *
+     * @return
+     */
+    public Cursor getAllCommandPages()
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES, null);
+    }
+
+    /**
+     * @param difficulty maximum difficulty
+     * @param commands   list of commands which shouldn't be fetched because they were already used in the quiz session
+     * @return
+     */
+    public Cursor getQuiz(int difficulty, ArrayList<String> commands, int type)
+    {
+        String wherePart = CommandsDBTableModel.COL_NAME + " NOT LIKE ";
+        String whereClause = " AND type = " + type + " AND ";
+        for (String command : commands) {
+            whereClause += wherePart + "'" + command + "' AND ";
+        }
+
+        whereClause = whereClause.substring(0, whereClause.length() - 4);
+
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_DIFFICULTY + " <= '" + difficulty + "' " + whereClause, null);
+    }
+
+    /**
+     * Fetch quiz model from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getQuizCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+Here are the potential performance issues identified in the code:
+
+1.  **Inefficient Counting (`getCommandsCount`)**: Using `SELECT *` and then calling `cursor.getCount()` to get the total number of rows is inefficient. `SELECT COUNT(*)` is the standard and more performant way to achieve this, as the database engine only needs to count rows rather than retrieve all column data for every row.
+2.  **Inefficient Searching (`searchCommands`)**:
+    *   The `LIKE '%" + query + "%'` pattern in the `WHERE` clause prevents SQLite from using a standard index on `CommandsDBTableModel.COL_NAME`. This will likely result in a full table scan, which is very slow for large tables.
+    *   The complex `ORDER BY` clause combined with the inefficient `LIKE` search further degrades performance.
+    *   For text searching, SQLite's Full Text Search (FTS) is specifically designed and optimized and would be significantly more performant.
+3.  **Inefficient Filtering in `getQuiz`**: Building a `WHERE` clause with a series of `NOT LIKE` conditions (`COL_NAME NOT LIKE '...' AND COL_NAME NOT LIKE '...' ...`) for a list of commands is inefficient, especially if the list is long. Using `NOT IN` (if command IDs were used) or potentially joining against a temporary table could be more performant.
+4.  **Using `SELECT *` in multiple queries**: In methods like `getAllCommands`, `getCommandFromName`, `getCommandFromId`, `getCommandPagesFromId`, `getAllCommandPages`, `getQuiz`, and `getQuizCommandFromName`, `SELECT *` is used. If the tables are large and contain many columns (especially large text or blob columns), fetching all columns when only a subset is needed can increase I/O and memory usage, impacting performance. It's generally better practice to select only the columns you actually need.
+5.  **Using `LIKE 'pattern'` for Exact Matches**: In `getCommandFromName` and `getQuizCommandFromName`, `LIKE '" + name + "'` is used. While SQLite might optimize `LIKE` without wildcards at the beginning, using the `=` operator (`WHERE " + CommandsDBTableModel.COL_NAME + " = '" + name + "'`) is clearer for intent and potentially more performant for exact matches, assuming an index exists on the column.

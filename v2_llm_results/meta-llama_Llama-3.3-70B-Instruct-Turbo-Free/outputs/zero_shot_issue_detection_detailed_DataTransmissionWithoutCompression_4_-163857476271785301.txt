@@ -1,0 +1,279 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package ch.bailu.aat.activities;
+
+
+import android.content.res.Configuration;
+import android.os.Bundle;
+import android.view.ContextMenu;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.LinearLayout;
+
+import java.io.File;
+
+import ch.bailu.aat.R;
+import ch.bailu.aat.description.ContentDescription;
+import ch.bailu.aat.description.PathDescription;
+import ch.bailu.aat.dispatcher.CurrentLocationSource;
+import ch.bailu.aat.dispatcher.IteratorSource;
+import ch.bailu.aat.dispatcher.OverlaySource;
+import ch.bailu.aat.gpx.InfoID;
+import ch.bailu.aat.map.MapFactory;
+import ch.bailu.aat.map.MapViewInterface;
+import ch.bailu.aat.map.layer.control.FileControlBarLayer;
+import ch.bailu.aat.menus.FileMenu;
+import ch.bailu.aat.preferences.SolidDirectoryQuery;
+import ch.bailu.aat.services.directory.Iterator;
+import ch.bailu.aat.services.directory.IteratorSimple;
+import ch.bailu.aat.util.ui.AppLayout;
+import ch.bailu.aat.views.ContentView;
+import ch.bailu.aat.views.DbSynchronizerBusyIndicator;
+import ch.bailu.aat.views.GpxListView;
+import ch.bailu.aat.views.MainControlBar;
+import ch.bailu.aat.views.PercentageLayout;
+import ch.bailu.aat.views.description.MultiView;
+import ch.bailu.aat.views.preferences.SolidDirectoryMenuButton;
+import ch.bailu.aat.views.preferences.TitleView;
+import ch.bailu.aat.views.preferences.VerticalScrollView;
+
+
+public abstract class AbsGpxListActivity extends AbsDispatcher implements OnItemClickListener {
+
+    private FileMenu                    fileMenu;
+    private String                      solid_key;
+
+    private Iterator                    iteratorSimple = Iterator.NULL;
+
+    private SolidDirectoryQuery         sdirectory;
+
+    private GpxListView                 listView;
+    private FileControlBarLayer         fileControlBar;
+    private DbSynchronizerBusyIndicator busyControl;
+
+
+    public abstract void                   displayFile();
+    public abstract File                   getDirectory();
+    public abstract String                 getLabel();
+    public abstract ContentDescription[]   getGpxListItemData();
+    public abstract ContentDescription[]   getSummaryData();
+
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        sdirectory = new SolidDirectoryQuery(this);
+        sdirectory.setValue(getDirectory().getAbsolutePath());
+        solid_key = AbsGpxListActivity.class.getSimpleName() +  "_" + sdirectory.getValueAsString();
+
+        setContentView(new Layouter().getContentView());
+        createDispatcher();
+    }
+
+    private void createDispatcher() {
+        addSource(new IteratorSource.Summary(getServiceContext()));
+        addSource(new OverlaySource(getServiceContext()));
+        addSource(new CurrentLocationSource(getServiceContext()));
+
+    }
+
+    @Override
+    public void onResumeWithService() {
+
+        iteratorSimple = new IteratorSimple(getServiceContext());
+        listView.setIterator(getServiceContext(), iteratorSimple);
+        fileControlBar.setIterator(iteratorSimple);
+        listView.setSelection(sdirectory.getPosition().getValue());
+
+        getServiceContext().getDirectoryService().rescan();
+
+        super.onResumeWithService();
+    }
+
+
+    @Override
+    public void onPauseWithService() {
+//        sdirectory.setPosition(iteratorSimple.getPosition());
+
+        iteratorSimple.close();
+        iteratorSimple = Iterator.NULL;
+        listView.setIterator(getServiceContext(), iteratorSimple);
+        fileControlBar.setIterator(iteratorSimple);
+
+        super.onPauseWithService();
+    }
+
+
+    @Override
+    public void onDestroy() {
+        busyControl.close();
+        super.onDestroy();
+    }
+
+
+    @Override
+    public void onItemClick(AdapterView<?> arg0, View arg1, int position, long arg3) {
+
+        displayFileOnPosition(position);
+    }
+
+
+    private void displayFileOnPosition(int position) {
+        sdirectory.getPosition().setValue(position);
+        displayFile();
+    }
+
+
+    @Override
+    public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo) {
+        super.onCreateContextMenu(menu, v, menuInfo);
+
+        int position =
+                ((AdapterView.AdapterContextMenuInfo)menuInfo).position;
+
+        iteratorSimple.moveToPosition(position);
+
+        fileMenu = new FileMenu(this, new File(iteratorSimple.getInfo().getPath()));
+        fileMenu.inflateWithHeader(menu);
+        fileMenu.prepare(menu);
+    }
+
+
+    @Override
+    public boolean onContextItemSelected(MenuItem item) {
+        return fileMenu.onItemClick(item);
+    }
+
+
+    private class Layouter {
+        private final AbsGpxListActivity acontext = AbsGpxListActivity.this;
+
+
+        private final String summary_label = getString(R.string.label_summary);
+        private final String filter_label = getString(R.string.label_filter);
+        private final String map_label = getString(R.string.intro_map);
+        private final String list_label = getString(R.string.label_list);
+
+        private final ContentView contentView = new ContentView(acontext);
+        private final MainControlBar bar = new MainControlBar(acontext);
+
+        private final VerticalScrollView summary = new VerticalScrollView(acontext);
+        private final MapViewInterface map =
+                MapFactory.DEF(AbsGpxListActivity.this, solid_key).list(acontext);
+
+
+
+
+        public Layouter() {
+            listView = new GpxListView(AbsGpxListActivity.this, getGpxListItemData());
+            listView.setOnItemClickListener(acontext);
+            registerForContextMenu(listView);
+
+            busyControl = new DbSynchronizerBusyIndicator(bar.getMenu());
+
+            fileControlBar = new FileControlBarLayer(map.getMContext(), acontext);
+            map.add(fileControlBar);
+
+            summary.add(new TitleView(acontext, getLabel()));
+            summary.add(acontext,new PathDescription(acontext), InfoID.LIST_SUMMARY);
+            summary.add(new TitleView(acontext, summary_label));
+            summary.addAllContent(acontext, getSummaryData(), InfoID.LIST_SUMMARY);
+            summary.add(new TitleView(acontext, filter_label));
+            summary.addAllFilterViews(map.getMContext());
+
+
+            contentView.addView(bar);
+            contentView.addView(createLayout(map, summary, bar));
+
+            bar.add(new SolidDirectoryMenuButton(acontext, sdirectory));
+        }
+
+
+        private View createLayout(MapViewInterface map,
+                                  VerticalScrollView summary,
+                                  MainControlBar bar) {
+            if (AppLayout.isTablet(acontext)) {
+                return createTabletLayout(map, summary);
+            } else {
+                return createMvLayout(map, summary, bar);
+            }
+        }
+
+        private View createMvLayout(MapViewInterface map,
+                                    VerticalScrollView summary, MainControlBar bar) {
+
+            MultiView multiView = new MultiView(acontext, solid_key);
+
+            multiView.add(listView, list_label);
+            multiView.add(map.toView(), map_label);
+            multiView.add(summary, summary_label + "/" + filter_label);
+            bar.addAll(multiView);
+
+            return multiView;
+        }
+
+        private View createTabletLayout(MapViewInterface map,
+                                        VerticalScrollView summary) {
+
+            if (AppLayout.getOrientation(acontext)== Configuration.ORIENTATION_LANDSCAPE) {
+                PercentageLayout a = new PercentageLayout(acontext);
+                a.setOrientation(LinearLayout.HORIZONTAL);
+                a.add(listView,30);
+                a.add(summary,30);
+                a.add(map.toView(), 40);
+                return a;
+            } else {
+                PercentageLayout a = new PercentageLayout(acontext);
+                a.setOrientation(LinearLayout.HORIZONTAL);
+                a.add(listView, 50);
+                a.add(summary, 50);
+
+                PercentageLayout b = new PercentageLayout(acontext);
+                b.add(a, 60);
+                b.add(map.toView(), 40);
+                return b;
+            }
+        }
+
+        public ContentView getContentView() {
+            return contentView;
+        }
+    }
+}
+
+
+
+    Identify any of these issues:
+    LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+ExcessiveLoopCallsDetector: Calling methods inside loops, either in the loop condition or in the body, is  usually a good optimization target
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+Error code: 429 - {"message": "You are on tier Limited, which offers 0.6 queries and 45000 tokens per minute for this model. Please upgrade to higher tier for higher rate limit at https://api.together.ai/settings/billing.", "type_": "model_rate_limit"}

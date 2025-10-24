@@ -1,0 +1,369 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package co.loubo.icicle;
+
+import java.io.IOException;
+import java.io.InputStream;
+
+import net.pterodactylus.fcp.SSKKeypair;
+
+import android.annotation.TargetApi;
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.SharedPreferences.Editor;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.AsyncTask;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Message;
+import android.preference.PreferenceManager;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.support.v7.app.ActionBarActivity;
+import android.support.v7.widget.Toolbar;
+import android.view.View;
+import android.widget.ImageButton;
+import android.widget.RadioButton;
+import android.widget.TextView;
+ 
+public class UploadActivity extends ActionBarActivity {
+ 
+	private static final int SELECT_FILE = 0;
+    private static final int SELECT_FILE_KITKAT = 1;
+    private ImageButton thumbnail;
+	private FileUploadMessage fileUploadMessage;
+	private GlobalState gs;
+	private SSKKeypair anSSKey;
+	
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_file_upload);
+        // Set up the action bar.
+        Toolbar toolbar = (Toolbar) findViewById(R.id.my_toolbar);
+        // setHasOptionsMenu(true);
+        setSupportActionBar(toolbar);
+        getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+        thumbnail = (ImageButton) findViewById(R.id.thumbnail);
+        this.gs = (GlobalState) getApplication();
+        this.fileUploadMessage = new FileUploadMessage();
+        new GetSSKeypairTask().execute("");
+        SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(this);
+        String strUploadKeyType = sharedPref.getString(Constants.PREF_UPLOAD_KEY, Constants.KEY_TYPE_DEFAULT);
+        RadioButton radioButton;
+        ImageButton uploadButton = (ImageButton) this.findViewById(R.id.file_upload_button);
+		if(strUploadKeyType.equals(Constants.KEY_TYPE_SSK)){
+			radioButton = (RadioButton) this.findViewById(R.id.radio_button_SSK);
+			radioButton.setChecked(true);
+			uploadButton.setEnabled(anSSKey != null);
+		}else{
+			radioButton = (RadioButton) this.findViewById(R.id.radio_button_CHK);
+			radioButton.setChecked(true);
+			uploadButton.setEnabled(true);
+		}
+    }
+
+    @Override
+    protected void onStart() {
+        this.gs.registerActivity(this);
+        super.onStart();
+    }
+
+    @Override
+    protected void onStop() {
+        this.gs.unregisterActivity(this);
+        super.onStop();
+    }
+    
+    public void pickFile(View view) {
+        if (Build.VERSION.SDK_INT <19){
+            Intent intent = new Intent();
+            intent.setType("*/*");
+            intent.setAction(Intent.ACTION_GET_CONTENT);
+            startActivityForResult(Intent.createChooser(intent, getResources().getString(R.string.select_file)),SELECT_FILE);
+        } else {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, SELECT_FILE_KITKAT);
+        }
+    }
+    
+    public void updateKeyType(View view){
+    	RadioButton chk_rb = (RadioButton) this.findViewById(R.id.radio_button_CHK);
+    	SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(this);
+    	Editor editor = sharedPref.edit();
+    	ImageButton uploadButton = (ImageButton) this.findViewById(R.id.file_upload_button);
+    	if(chk_rb.isChecked()){
+    		//User has selected CHK
+    		uploadButton.setEnabled(true);
+    		editor.putString(Constants.PREF_UPLOAD_KEY, Constants.KEY_TYPE_CHK);
+    	}else{
+    		//User has selected SSK
+    		uploadButton.setEnabled(anSSKey != null);
+    		editor.putString(Constants.PREF_UPLOAD_KEY, Constants.KEY_TYPE_SSK);
+    	}
+    	 editor.apply();
+    	 if(anSSKey != null){
+    		 RadioButton ssk_rb = (RadioButton) this.findViewById(R.id.radio_button_SSK);
+    		 ssk_rb.setText(R.string.SSK);
+    	 }
+    }
+    
+    @TargetApi(Build.VERSION_CODES.KITKAT)
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+    	super.onActivityResult(requestCode, resultCode, data);
+    	if(resultCode != RESULT_OK || data == null) return;
+        if (requestCode != SELECT_FILE && requestCode != SELECT_FILE_KITKAT) return;
+        Uri selectedFileUri;
+        if (requestCode == SELECT_FILE) {
+            selectedFileUri = data.getData();
+        } else {
+            selectedFileUri = data.getData();
+            final int takeFlags = data.getFlags()
+                    & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            // Check for the freshest data.
+
+            //noinspection ResourceType
+            getContentResolver().takePersistableUriPermission(selectedFileUri, takeFlags);
+        }
+        if(selectedFileUri == null) return;
+
+        ImageButton uploadButton = (ImageButton) this.findViewById(R.id.file_upload_button);
+        ImageButton pickButton = (ImageButton) this.findViewById(R.id.file_picker_button);
+        TextView exifRemoved = (TextView) this.findViewById(R.id.remove_exif);
+        exifRemoved.setVisibility(View.INVISIBLE);
+        pickButton.setVisibility(View.GONE);
+        uploadButton.setVisibility(View.VISIBLE);
+        thumbnail.setVisibility(View.VISIBLE);
+        TextView instructions = (TextView) this.findViewById(R.id.file_upload_instructions);
+        instructions.setText(R.string.file_upload_instructions_another);
+
+
+        fileUploadMessage.setUri(selectedFileUri);
+        //just to display the imagepath
+        //Toast.makeText(this.getApplicationContext(), filemanagerstring, Toast.LENGTH_SHORT).show();
+        ContentResolver cR = getApplicationContext().getContentResolver();
+        fileUploadMessage.setMimeType(cR.getType(selectedFileUri));
+        if(fileUploadMessage.getMimeType().startsWith("image/")){
+            try {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                InputStream is;
+                is = cR.openInputStream(selectedFileUri);
+                BitmapFactory.decodeStream(is,null,options);
+                is.close();
+                is = cR.openInputStream(selectedFileUri);
+                // here w and h are the desired width and height
+                options.inSampleSize = Math.max(options.outWidth/getWindow().getDecorView().getWidth(), options.outHeight/getWindow().getDecorView().getHeight());
+                // bitmap is the resized bitmap
+                Bitmap bitmap = BitmapFactory.decodeStream(is,null,options);
+                thumbnail.setImageBitmap(bitmap);
+            } catch (IOException e) {
+                Bitmap b = BitmapFactory.decodeResource(getResources(),
+                        R.drawable.ic_photo_black_48dp);
+                thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+            }
+            if(fileUploadMessage.getMimeType().equals("image/jpeg")){
+                exifRemoved.setVisibility(View.VISIBLE);
+            }
+        }else if(fileUploadMessage.getMimeType().startsWith("video/")){
+            if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && DocumentsContract.isDocumentUri(this, selectedFileUri) ) {
+                final String docId = DocumentsContract.getDocumentId(selectedFileUri);
+                final String strID = docId.split(":")[1];
+                long id = Long.valueOf(strID);
+                ContentResolver crThumb = getContentResolver();
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = 1;
+                Bitmap curThumb = MediaStore.Video.Thumbnails.getThumbnail(crThumb, id, MediaStore.Video.Thumbnails.MINI_KIND, options);
+                if(curThumb!= null) {
+                    thumbnail.setImageBitmap(curThumb);
+                }else{
+                    Bitmap b = BitmapFactory.decodeResource(getResources(),
+                            R.drawable.ic_videocam_black_48dp);
+                    thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+                }
+            }else{
+                Bitmap b = BitmapFactory.decodeResource(getResources(),
+                        R.drawable.ic_videocam_black_48dp);
+                thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+            }
+        }else if(fileUploadMessage.getMimeType().startsWith("audio/")) {
+            if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && DocumentsContract.isDocumentUri(this, selectedFileUri) ) {
+                final String docId = DocumentsContract.getDocumentId(selectedFileUri);
+                final String strID = docId.split(":")[1];
+                long id = Long.valueOf(strID);
+                String selection = MediaStore.Audio.Media._ID + " = " + id + "";
+
+                Cursor cursor = getContentResolver().query(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, new String[]{
+                                MediaStore.Audio.Media._ID, MediaStore.Audio.Media.ALBUM_ID},
+                        selection, null, null);
+
+                if (cursor.moveToFirst()) {
+                    long albumId = cursor.getLong(cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID));
+
+                    Uri sArtworkUri = Uri.parse("content://media/external/audio/albumart");
+                    Uri albumArtUri = ContentUris.withAppendedId(sArtworkUri, albumId);
+                    try {
+                        BitmapFactory.Options options = new BitmapFactory.Options();
+                        InputStream is;
+                        is = cR.openInputStream(albumArtUri);
+                        BitmapFactory.decodeStream(is,null,options);
+                        is.close();
+                        is = cR.openInputStream(albumArtUri);
+
+                        options.inSampleSize = Math.max(options.outWidth/getWindow().getDecorView().getWidth(), options.outHeight/getWindow().getDecorView().getHeight());
+                        // bitmap is the resized bitmap
+                        Bitmap bitmap = BitmapFactory.decodeStream(is,null,options);
+                        thumbnail.setImageBitmap(bitmap);
+                    } catch (IOException e) {
+                        Bitmap b = BitmapFactory.decodeResource(getResources(),
+                                R.drawable.ic_headset_black_48dp);
+                        thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+                    }
+                }else{
+                    Bitmap b = BitmapFactory.decodeResource(getResources(),
+                            R.drawable.ic_headset_black_48dp);
+                    thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+                }
+                cursor.close();
+            }else{
+                Bitmap b = BitmapFactory.decodeResource(getResources(),
+                        R.drawable.ic_headset_black_48dp);
+                thumbnail.setImageBitmap(Bitmap.createScaledBitmap(b, 96, 96, false));
+            }
+        }else{
+            thumbnail.setImageResource(R.drawable.ic_insert_drive_file_black_48dp);
+        }
+        Cursor returnCursor =
+                getContentResolver().query(selectedFileUri, null, null, null, null);
+        int nameIndex = returnCursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+        int sizeIndex = returnCursor.getColumnIndex(OpenableColumns.SIZE);
+        returnCursor.moveToFirst();
+        fileUploadMessage.setName(returnCursor.getString(nameIndex));
+        fileUploadMessage.setSize(returnCursor.getLong(sizeIndex));
+        returnCursor.close();
+        RadioButton chk_rb = (RadioButton) this.findViewById(R.id.radio_button_CHK);
+        if(chk_rb.isChecked()){
+            fileUploadMessage.setKey(Constants.KEY_TYPE_CHK);
+        }else{
+            fileUploadMessage.setKey(anSSKey.getInsertURI()+fileUploadMessage.getName());
+        }
+
+    }
+    
+    public void uploadFile(View view) {
+    	try {
+			executeMultipartPost();
+		} catch (Exception e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+    }
+    
+    public void executeMultipartPost() throws Exception {
+		try {
+			this.gs.getQueue().put(Message.obtain(null, 0, Constants.MsgFileUpload,0,fileUploadMessage));
+		} catch (InterruptedException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		setResult(Activity.RESULT_OK);
+		finish();
+	}
+    
+
+    private class GetSSKeypairTask extends AsyncTask<String, Void, SSKKeypair> {
+        /** The system calls this to perform work in a worker thread and
+          * delivers it the parameters given to AsyncTask.execute() */
+        protected SSKKeypair doInBackground(String... urls) {
+            return gs.getSSKKeypair();
+        }
+        
+        /** The system calls this to perform work in the UI thread and delivers
+          * the result from doInBackground() */
+        protected void onPostExecute(SSKKeypair result) {
+        	anSSKey = result;
+        	updateKeyType(null);
+        }
+    }
+}
+
+    Identify any of these issues:
+    HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class; In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler; Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: . The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+InefficientDataFormatAndParser: When analyzing XML or JSON ﬁles, the use of TreeParser slows down the app, and thus it should be avoided and replaced with other more efﬁcient parsers (e.g.,StreamParser) [18]. In this case, ADOCTOR identiﬁes the smell by evaluating whether a method uses the TreeParser class.
+MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+HeavyAsyncTask 
+UnclosedCloseable 
+BitmapFormatUsage 
+LeakingThread 
+LeakingHandler 
+DataTransmissionWithoutCompression 
+LifecycleContainment 
+EarlyResourceBinding 
+CollectionOfBitmaps 
+StaticContext 
+StaticFieldLeak 
+AvoidInstantiatingObjectsInLoops 
+InefficientStringBuffering 
+InsufficientStringBufferDeclaration

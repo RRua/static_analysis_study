@@ -1,0 +1,191 @@
+
+    Given the following performance issue:
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses HandlerThread with proper lifecycle management
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// Inefficient: Creates a thread that runs indefinitely
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: Uses a coroutine with proper lifecycle management
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package biz.binarysolutions.mindfulnessmeditation.ui.audioguides;
+
+import android.content.Context;
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentActivity;
+import androidx.fragment.app.FragmentManager;
+import androidx.fragment.app.FragmentTransaction;
+
+import com.google.android.material.tabs.TabLayout;
+
+import biz.binarysolutions.mindfulnessmeditation.R;
+import biz.binarysolutions.mindfulnessmeditation.data.MeditationDao;
+import biz.binarysolutions.mindfulnessmeditation.data.MeditationDatabase;
+import biz.binarysolutions.mindfulnessmeditation.ui.audioguides.downloadable.DownloadableFragment;
+import biz.binarysolutions.mindfulnessmeditation.ui.audioguides.ondevice.OnDeviceFragment;
+
+/**
+ *
+ */
+public class ParentFragment extends Fragment
+    implements TabLayout.OnTabSelectedListener {
+
+    private OnDeviceFragment     onDeviceFragment;
+    private DownloadableFragment downloadableFragment;
+
+    /**
+     *
+     */
+    private void addFragmentsToContainer() {
+
+        FragmentActivity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+
+        FragmentManager     fm = activity.getSupportFragmentManager();
+        FragmentTransaction ft = fm.beginTransaction();
+        ft.add(R.id.fragmentContainer, onDeviceFragment);
+        ft.add(R.id.fragmentContainer, downloadableFragment);
+        ft.commit();
+    }
+
+    /**
+     *
+     * @return
+     */
+    private void selectDefaultTab(final TabLayout tabLayout) {
+
+        Context context = getContext();
+        if (context == null) {
+            tabLayout.selectTab(tabLayout.getTabAt(1));
+        }
+
+        final MeditationDao dao =
+            MeditationDatabase.getDatabase(context).meditationDao();
+
+        MeditationDatabase.databaseWriteExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                int count = dao.getAllOnDeviceCount();
+                tabLayout.selectTab(tabLayout.getTabAt(count > 0? 0 : 1));
+            }
+        });
+    }
+
+    @Override
+    public void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        onDeviceFragment     = new OnDeviceFragment();
+        downloadableFragment = new DownloadableFragment();
+    }
+
+    /**
+     *
+     * @param inflater
+     * @param container
+     * @param savedInstanceState
+     * @return
+     */
+    public View onCreateView
+        (
+            @NonNull LayoutInflater inflater,
+            ViewGroup               container,
+            Bundle                  savedInstanceState
+        ) {
+
+        View root = inflater.inflate(R.layout.fragment_audio_guides, container, false);
+
+        addFragmentsToContainer();
+
+        TabLayout tabLayout = root.findViewById(R.id.tabLayout);
+        tabLayout.addOnTabSelectedListener(this);
+        selectDefaultTab(tabLayout);
+
+        return root;
+    }
+
+    @Override
+    public void onTabSelected(TabLayout.Tab tab) {
+
+        FragmentActivity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+
+        int position = tab.getPosition();
+
+        FragmentManager     fm = activity.getSupportFragmentManager();
+        FragmentTransaction ft = fm.beginTransaction();
+        ft.hide(position == 0 ? downloadableFragment : onDeviceFragment);
+        ft.show(position == 0 ? onDeviceFragment     : downloadableFragment);
+        ft.commit();
+    }
+
+    @Override
+    public void onTabReselected(TabLayout.Tab tab) {
+        // do nothing
+    }
+
+    @Override
+    public void onTabUnselected(TabLayout.Tab tab) {
+        // do nothing
+    }
+}
+Alright, I'm trying to figure out if the given Android code has the performance issue described. The issue is about threads not being properly stopped, leading to memory leaks. So, I need to check if the code starts any threads and whether they are managed correctly.  Looking at the code, I see that in the `selectDefaultTab` method, there's a Runnable being executed using `MeditationDatabase.databaseWriteExecutor.execute(...)`. This means a background thread is started to run the `run()` method.   Now, I need to check if this thread is ever stopped or if it could run indefinitely. The Runnable here seems to be a one-time task: it fetches a count from the database and then selects a tab. Once this task is done, the thread shouldn't continue running.   But wait, the `databaseWriteExecutor` is likely a thread pool or a managed executor. If it's properly managed, the thread might return to the pool after finishing the task and won't remain running indefinitely. However, if the executor doesn't manage its threads' lifecycles correctly, there could be a problem.  In the examples provided, the issue was with threads started in an Activity's method without stopping them, leading to memory leaks. In this case, the thread is started within a Fragment's method. Since Fragments have their own lifecycle, I need to ensure that any threads started are properly cleaned up when the Fragment is destroyed.  The code doesn't show any explicit stopping or cancellation of the thread. If the executor doesn't handle this automatically, the thread might remain, causing a memory leak. However, if the executor is designed to manage short-lived tasks and recycles threads, it might not be an issue.  I'm a bit unsure because the examples used `new Thread` directly, while here it's using an executor. Executors can manage thread lifecycles better, but without seeing how `databaseWriteExecutor` is set up, it's hard to be certain. If it's a properly configured executor that reuses threads and doesn't leave them hanging, then there's no issue. But if it's a custom executor that doesn't manage threads well, there might be a problem.  Given that the code doesn't explicitly stop the thread and relies on the executor's management, I'm leaning towards the issue existing because there's no guarantee the thread is properly cleaned up, especially if the Fragment is destroyed and the executor doesn't handle that.   The performance issue exists in the provided code because a background thread is started without explicit management of its lifecycle, potentially leading to memory leaks if not properly handled by the executor.   Answer: Exists

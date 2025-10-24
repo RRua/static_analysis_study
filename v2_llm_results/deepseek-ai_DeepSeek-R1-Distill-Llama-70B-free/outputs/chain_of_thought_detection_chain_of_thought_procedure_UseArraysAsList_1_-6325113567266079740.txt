@@ -1,0 +1,315 @@
+
+    Given the following performance issue:
+    UseArraysAsList
+    The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code is inefficient because it manually iterates over the array and adds each element to the list, resulting in unnecessary overhead.
+public class Test {
+    public void foo(Integer[] ints) {
+        List<Integer> l = new ArrayList<>(100);
+        for (int i = 0; i < ints.length; i++) {
+            l.add(ints[i]);
+        }
+    }
+}
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it leverages the Arrays.asList() method, which directly converts the array to a list in a single operation, minimizing overhead.
+public class Test {
+    public void foo(Integer[] ints) {
+        // could just use Arrays.asList(ints)
+        List<Integer> l = Arrays.asList(ints);
+    }
+}
+
+
+Example 2:
+// Inefficient: This code is inefficient because it manually iterates over the array and adds each element to a new list, resulting in unnecessary overhead and potential performance issues.
+public class Test {
+    public void foo(Integer[] ints) {
+       
+        List<Integer> anotherList = new ArrayList<>();
+        for (int i = 0; i < ints.length; i++) {
+            anotherList.add(ints[i].toString()); // won't trigger the rule
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it utilizes the Arrays.asList() method, which provides a fixed-size list backed by the specified array, thus avoiding unnecessary iterations and overhead.
+public class Test {
+    public void foo(Integer[] ints) {
+        // could just use Arrays.asList(ints)
+        List<Integer> l = Arrays.asList(ints);
+    }
+}
+
+
+    And the following code to be analyzed:
+    
+    /*
+ * Copyright (C) 2014-2020 Arpit Khurana <arpitkh96@gmail.com>, Vishal Nehra <vishalmeham2@gmail.com>,
+ * Emmanuel Messulam<emmanuelbendavid@gmail.com>, Raymond Lai <airwave209gt at gmail.com> and Contributors.
+ *
+ * This file is part of Amaze File Manager.
+ *
+ * Amaze File Manager is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+package com.amaze.filemanager.utils;
+
+/** Created by arpitkh996 on 16-01-2016. */
+import static com.amaze.filemanager.filesystem.smb.CifsContexts.SMB_URI_PREFIX;
+
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import android.content.Context;
+import android.net.wifi.WifiManager;
+import android.os.AsyncTask;
+import android.text.format.Formatter;
+
+import jcifs.Address;
+import jcifs.CIFSException;
+import jcifs.NetbiosAddress;
+import jcifs.context.SingletonContext;
+import jcifs.smb.SmbFile;
+
+public class SubnetScanner extends AsyncTask<Void, ComputerParcelable, Void> {
+
+  private static final String TAG = SubnetScanner.class.getSimpleName();
+  private static final int RETRY_COUNT = 5;
+  private static boolean initialized = false;
+
+  private Thread bdThread;
+  private final Object mLock;
+  private List<ComputerParcelable> mResults;
+  private ScanObserver observer;
+  private ExecutorService pool;
+  private List<Future<ComputerParcelable>> tasks;
+  private Context context;
+
+  public interface ScanObserver {
+    void computerFound(ComputerParcelable computer);
+
+    void searchFinished();
+  }
+
+  class Task implements Callable<ComputerParcelable> {
+    String addr;
+
+    Task(String str) {
+      this.addr = str;
+    }
+
+    public ComputerParcelable call() {
+      try {
+        NetbiosAddress[] allByAddress =
+            SingletonContext.getInstance().getNameServiceClient().getNbtAllByAddress(this.addr);
+        if (allByAddress == null || allByAddress.length <= 0) {
+          return new ComputerParcelable(null, this.addr);
+        }
+        return new ComputerParcelable(allByAddress[0].getHostName(), this.addr);
+      } catch (UnknownHostException e) {
+        return new ComputerParcelable(null, this.addr);
+      }
+    }
+  }
+
+  public static void init() {
+    Properties props = new Properties();
+    props.setProperty("jcifs.resolveOrder", "BCAST");
+    props.setProperty("jcifs.smb.client.responseTimeout", "30000");
+    props.setProperty("jcifs.netbios.retryTimeout", "5000");
+    props.setProperty("jcifs.netbios.cachePolicy", "-1");
+    try {
+      SingletonContext.init(props);
+      initialized = true;
+    } catch (CIFSException e) {
+      android.util.Log.e(TAG, "Error initializing jcifs", e);
+    }
+  }
+
+  public SubnetScanner(Context context) {
+    this.context = context;
+    mLock = new Object();
+    tasks = new ArrayList<>(260);
+    pool = Executors.newFixedThreadPool(60);
+    mResults = new ArrayList<>();
+  }
+
+  @Override
+  protected Void doInBackground(Void... voids) {
+
+    if (!initialized) init();
+
+    int ipAddress =
+        ((WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE))
+            .getConnectionInfo()
+            .getIpAddress();
+    if (ipAddress != 0) {
+      tryWithBroadcast();
+      String formatIpAddress = Formatter.formatIpAddress(ipAddress);
+      String substring = formatIpAddress.substring(0, formatIpAddress.lastIndexOf(46) + 1);
+      if (!isCancelled()) {
+        for (ipAddress = 0; ipAddress < 100; ipAddress++) {
+          this.tasks.add(this.pool.submit(new Task(substring + ipAddress)));
+          this.tasks.add(this.pool.submit(new Task(substring + (ipAddress + 100))));
+          if (ipAddress < 56) {
+            this.tasks.add(this.pool.submit(new Task(substring + (ipAddress + 200))));
+          }
+        }
+        while (!this.tasks.isEmpty()) {
+          int size = this.tasks.size();
+          int i = 0;
+          while (i < size) {
+            if (!isCancelled()) {
+              try {
+                ComputerParcelable computer =
+                    (ComputerParcelable) ((Future) this.tasks.get(i)).get(1, TimeUnit.MILLISECONDS);
+                this.tasks.remove(i);
+                size--;
+                if (computer.getName() != null) {
+                  publishProgress(computer);
+                }
+                ipAddress = size;
+              } catch (InterruptedException e) {
+                return null;
+              } catch (ExecutionException e2) {
+                ipAddress = size;
+              } catch (TimeoutException e3) {
+                ipAddress = size;
+              }
+              i++;
+              size = ipAddress;
+            } else {
+              return null;
+            }
+          }
+        }
+        try {
+          this.bdThread.join();
+        } catch (InterruptedException e4) {
+        }
+      } else {
+        return null;
+      }
+    }
+    synchronized (this.mLock) {
+      if (this.observer != null) {
+        this.observer.searchFinished();
+      }
+    }
+
+    return null;
+  }
+
+  private void tryWithBroadcast() {
+    this.bdThread =
+        new Thread() {
+          public void run() {
+            for (int i = 0; i < SubnetScanner.RETRY_COUNT; i++) {
+              try {
+                SmbFile smbFile = SmbUtil.create(SMB_URI_PREFIX);
+                smbFile.setConnectTimeout(5000);
+                SmbFile[] listFiles = smbFile.listFiles();
+                for (SmbFile smbFile2 : listFiles) {
+                  SmbFile[] listFiles2 = smbFile2.listFiles();
+                  for (SmbFile files : listFiles2) {
+                    try {
+                      String substring = files.getName().substring(0, files.getName().length() - 1);
+                      Address byName =
+                          SingletonContext.getInstance()
+                              .getNameServiceClient()
+                              .getByName(substring);
+                      if (byName != null) {
+                        publishProgress(new ComputerParcelable(substring, byName.getHostAddress()));
+                      }
+                    } catch (Throwable e) {
+
+                    }
+                  }
+                }
+              } catch (Throwable e2) {
+
+              }
+            }
+          }
+        };
+    this.bdThread.start();
+  }
+
+  @Override
+  protected void onPreExecute() {}
+
+  @Override
+  protected void onPostExecute(Void aVoid) {
+    this.pool.shutdown();
+  }
+
+  @Override
+  protected void onProgressUpdate(ComputerParcelable... computers) {
+    for (ComputerParcelable computer : computers) {
+      mResults.add(computer);
+      synchronized (this.mLock) {
+        if (this.observer != null) {
+          this.observer.computerFound(computer);
+        }
+      }
+    }
+  }
+
+  public void setObserver(ScanObserver scanObserver) {
+    synchronized (this.mLock) {
+      this.observer = scanObserver;
+    }
+  }
+
+  @Override
+  protected void onCancelled(Void aVoid) {
+    super.onCancelled(aVoid);
+    try {
+      this.pool.shutdownNow();
+    } catch (Throwable th) {
+
+    }
+  }
+
+  public List<ComputerParcelable> getResults() {
+    return new ArrayList<>(this.mResults);
+  }
+}
+
+    
+    Analyze the code above and evaluate if the UseArraysAsList issue exists. Answer only with "Exists" or "Does not exist".
+Alright, I'm trying to figure out if the UseArraysAsList issue exists in the provided code. Let me start by understanding what the issue is about. From the examples given, it seems that the problem is when someone manually copies elements from an array into a list using a loop instead of using Arrays.asList(), which is more efficient.  Looking at the code, I see that it's an Android AsyncTask class called SubnetScanner. It's responsible for scanning a network subnet for computers. The main method here is doInBackground(), which does most of the work.  I'll go through the code step by step. First, in the constructor, they initialize a list called tasks as an ArrayList with an initial capacity of 260. Then, in the doInBackground() method, they loop through IP addresses and submit tasks to an ExecutorService, adding each Future to the tasks list.  Wait, here's a part where they add elements to the tasks list. They have a for loop that runs from ipAddress = 0 to less than 100. Inside the loop, they add two tasks each time: one for the current ipAddress and another for ipAddress + 100. If ipAddress is less than 56, they add a third task for ipAddress + 200. So, each iteration adds 2 or 3 elements to the tasks list.  Now, looking at how they process these tasks. There's a while loop that checks if tasks is empty. Inside, they get the size of tasks, then loop through each task. For each task, they try to get the result, remove it from the list, and update the progress. They handle exceptions and timeouts as well.  I'm trying to see if there's any place where they're manually copying elements from an array to a list. The tasks list is an ArrayList, and they're adding elements using add() and remove() methods. They don't seem to be converting an array to a list anywhere in this code.  Wait, in the examples, the issue was about using a loop to add elements from an array to a list instead of using Arrays.asList(). In this code, I don't see any arrays being converted to lists. They're dealing with strings, tasks, and other objects, but not converting arrays to lists.  So, the tasks list is being populated dynamically with Future objects as tasks are submitted and completed. There's no array that's being looped over to add elements to a list. Therefore, the UseArraysAsList issue doesn't seem to apply here because the code isn't manually copying array elements into a list; it's using the list's add and remove methods directly.  I should also check other parts of the code. The getResults() method returns a new ArrayList from mResults, which is a list of ComputerParcelable objects. That's using the constructor that takes a collection, which is efficient, not a manual loop.  In the Task class, they're returning a ComputerParcelable object, but that's not related to list creation. The tryWithBroadcast() method deals with SmbFile objects and lists, but again, it's using listFiles() which returns an array, but they're not converting that array to a list in an inefficient way. They're just iterating over it.  So, after reviewing the code, I don't see any instances where an array is being manually copied into a list using a loop. All list operations are done through the list's own methods, and there's no use of Arrays.asList() either, but that's not the issue here. The issue is about replacing manual loops with Arrays.asList(), which isn't applicable in this code because such a scenario doesn't exist.  Therefore, the UseArraysAsList issue does not exist in this code.   Does not exist

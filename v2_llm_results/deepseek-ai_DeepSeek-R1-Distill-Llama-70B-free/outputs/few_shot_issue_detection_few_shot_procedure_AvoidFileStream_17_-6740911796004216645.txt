@@ -1,0 +1,92 @@
+
+    Given the following performance issue:
+    AvoidFileStream
+    The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+FileInputStream fis = new FileInputStream("file.txt");
+
+
+
+
+Expected fix:
+
+
+InputStream is = Files.newInputStream(Paths.get("file.txt"));
+
+
+    And the following code to be analyzed:
+    
+    package allen.town.podcast.asynctask;
+
+import android.content.Context;
+import androidx.annotation.NonNull;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.nio.charset.Charset;
+
+import allen.town.podcast.core.export.ExportWriter;
+import allen.town.podcast.core.pref.Prefs;
+import allen.town.podcast.core.storage.DBReader;
+import io.reactivex.Observable;
+
+/**
+ * Writes an OPML file into the export directory in the background.
+ */
+public class ExportWorker {
+
+    private static final String EXPORT_DIR = "export/";
+    private static final String TAG = "ExportWorker";
+    private static final String DEFAULT_OUTPUT_NAME = "FocusPodcast-feeds";
+
+    private final @NonNull ExportWriter exportWriter;
+    private final @NonNull File output;
+    private final Context context;
+
+    public ExportWorker(@NonNull ExportWriter exportWriter, Context context) {
+        this(exportWriter, new File(Prefs.getDataFolder(EXPORT_DIR),
+                DEFAULT_OUTPUT_NAME + "." + exportWriter.fileExtension()), context);
+    }
+
+    private ExportWorker(@NonNull ExportWriter exportWriter, @NonNull File output, Context context) {
+        this.exportWriter = exportWriter;
+        this.output = output;
+        this.context = context;
+    }
+
+    public Observable<File> exportObservable() {
+        if (output.exists()) {
+            boolean success = output.delete();
+            Log.w(TAG, "Overwriting previously exported file: " + success);
+        }
+        return Observable.create(subscriber -> {
+            OutputStreamWriter writer = null;
+            try {
+                writer = new OutputStreamWriter(new FileOutputStream(output), Charset.forName("UTF-8"));
+                exportWriter.writeDocument(DBReader.getFeedList(), writer, context);
+                subscriber.onNext(output);
+            } catch (IOException e) {
+                subscriber.onError(e);
+            } finally {
+                if (writer != null) {
+                    try {
+                        writer.close();
+                    } catch (IOException e) {
+                        subscriber.onError(e);
+                    }
+                }
+                subscriber.onComplete();
+            }
+        });
+    }
+
+}
+
+    
+    Analyze the code above and evaluate if the AvoidFileStream issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the provided Android code has the AvoidFileStream issue. Let me start by understanding what the issue is. From the problem description, it seems that using FileInputStream and FileOutputStream can cause garbage collection pauses because they have finalizer methods. Also, using FileReader and FileWriter is problematic for the same reason. The solution is to switch to using java.nio's Files.newInputStream, Files.newOutputStream, etc., which don't have these finalizers and thus avoid the GC issues.  Looking at the code, I see that in the exportObservable() method, there's a line where an OutputStreamWriter is created using new FileOutputStream(output). That's a red flag because FileOutputStream is one of the classes mentioned in the issue. So, this line is directly using a class that's known to cause the problem.  I should check if there are any other instances of FileInputStream or FileOutputStream. Scanning through the code, I don't see any other uses of these classes. The rest of the code seems to be dealing with File objects and other operations, but the key issue is the use of FileOutputStream in the OutputStreamWriter constructor.  Now, considering the fix, the code should replace new FileOutputStream(output) with Files.newOutputStream(Paths.get(output.getPath())). That way, it avoids the finalizer issue. Also, I need to be aware that using the nio methods might throw a NoSuchFileException instead of FileNotFoundException, but since the code already catches IOException, it should be fine.  So, the presence of new FileOutputStream means the issue exists in this code. There's no use of FileReader or FileWriter, so those specific cases aren't a problem here, but the FileOutputStream is the main culprit.   The code uses `new FileOutputStream(output)`, which is associated with the AvoidFileStream issue. Therefore, the issue exists.  **Step-by-Step Explanation:**  1. **Identify Problematic Classes:** The code uses `FileOutputStream`, which is known to cause garbage collection pauses due to its finalizer method.  2. **Locate the Issue:** In the `exportObservable()` method, `new FileOutputStream(output)` is used within the `OutputStreamWriter` constructor.  3. **Determine the Fix:** Replace `new FileOutputStream(output)` with `Files.newOutputStream(Paths.get(output.getPath()))` to avoid the finalizer issue.  4. **Exception Handling:** Note that `Files.newOutputStream` may throw `NoSuchFileException`, but since the code catches `IOException`, no additional changes are needed.  **Answer:** Exists

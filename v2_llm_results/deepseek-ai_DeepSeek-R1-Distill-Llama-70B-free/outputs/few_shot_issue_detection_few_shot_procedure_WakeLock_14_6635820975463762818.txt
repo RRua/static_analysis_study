@@ -1,0 +1,109 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.amaze.filemanager.services.ssh.tasks;
+
+import android.os.AsyncTask;
+import android.support.annotation.NonNull;
+import android.util.Log;
+
+import com.amaze.filemanager.services.ssh.CustomSshJConfig;
+import com.amaze.filemanager.services.ssh.SshClientUtils;
+
+import net.schmizz.sshj.SSHClient;
+import net.schmizz.sshj.common.SecurityUtils;
+import net.schmizz.sshj.transport.verification.HostKeyVerifier;
+
+import java.io.IOException;
+import java.security.PublicKey;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicReference;
+
+public class VerifyHostKeyTask extends AsyncTask<Void, Void, PublicKey>
+{
+    final String mHostname;
+    final int mPort;
+
+    public VerifyHostKeyTask(@NonNull String hostname, int port) {
+        this.mHostname = hostname;
+        this.mPort = port;
+    }
+
+    @Override
+    protected PublicKey doInBackground(Void... voids) {
+
+        final AtomicReference<PublicKey> holder = new AtomicReference<PublicKey>();
+        final Semaphore semaphore = new Semaphore(0);
+        final SSHClient sshClient = new SSHClient(new CustomSshJConfig());
+        sshClient.addHostKeyVerifier(new HostKeyVerifier() {
+            @Override
+            public boolean verify(String hostname, int port, PublicKey key) {
+                holder.set(key);
+                Log.d("DEBUG", SecurityUtils.getFingerprint(key));
+                Log.d("DEBUG", key.getAlgorithm());
+                semaphore.release();
+                return true;
+            }
+        });
+
+        try {
+            sshClient.connect(mHostname, mPort);
+            semaphore.acquire();
+        } catch(IOException e) {
+            holder.set(null);
+            semaphore.release();
+        } catch(InterruptedException e) {
+            holder.set(null);
+            semaphore.release();
+        }
+        finally {
+            SshClientUtils.tryDisconnect(sshClient);
+            return holder.get();
+        }
+    }
+}
+
+Okay, so I'm trying to figure out if the provided Android code has a WakeLock performance issue. Let me start by recalling what a WakeLock is. From what I remember, a WakeLock is used to keep the device awake, preventing it from going into a low-power state. This is useful for tasks that need to run without the screen turning off, like playing music or downloading files.  The problem arises when a WakeLock isn't released properly. If an app acquires a WakeLock but doesn't release it, the device stays in a high-power mode, which can drain the battery. The user mentioned that common issues include releasing the WakeLock in onDestroy() instead of onPause(), or not releasing it in all possible code paths after acquiring it.  Looking at the example provided, the original code acquires a WakeLock in onCreate() but doesn't release it there. The fix shows releasing it in both onPause() and onDestroy(), which makes sense because these are lifecycle methods where cleanup should happen.  Now, looking at the code I need to analyze. It's an AsyncTask called VerifyHostKeyTask. The task connects to an SSH server and verifies the host key. I don't see any WakeLock being acquired or released in this code. The task uses an SSHClient and handles exceptions, but there's no mention of PowerManager or WakeLock.  Wait, maybe I'm missing something. The task is an AsyncTask, which runs in the background. If this task is performing network operations, it might be keeping the CPU active. But without a WakeLock, the device might go to sleep, potentially causing the task to be interrupted or not complete properly.  However, the issue the user is asking about is specifically about failing to release a WakeLock, not about whether a WakeLock should be used. Since the code doesn't acquire a WakeLock at all, there's no risk of not releasing it. Therefore, the performance issue related to WakeLock doesn't exist in this code.  But wait, maybe the app is using a WakeLock elsewhere, and this task is part of that flow. If the task is called while a WakeLock is held, and the WakeLock isn't properly released, that could be a problem. But based solely on the provided code, there's no WakeLock usage, so the specific issue doesn't exist here.  So, in conclusion, the code doesn't have a WakeLock that's improperly released because it doesn't use a WakeLock at all. Therefore, the performance issue related to WakeLock doesn't exist in this code.   Does not exist.

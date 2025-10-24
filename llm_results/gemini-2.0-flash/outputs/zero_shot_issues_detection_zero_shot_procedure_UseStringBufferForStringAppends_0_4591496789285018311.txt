@@ -1,0 +1,159 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package com.inspiredandroid.linuxcommandbibliotheca.sql;
+
+import android.content.Context;
+import android.database.Cursor;
+
+import com.inspiredandroid.linuxcommandbibliotheca.models.CommandsDBTableModel;
+import com.readystatesoftware.sqliteasset.SQLiteAssetHelper;
+
+import java.util.ArrayList;
+
+/**
+ * Created by Simon Schubert
+ * TODO: replace with realm(?)
+ */
+public class CommandsDbHelper extends SQLiteAssetHelper {
+
+    // Update database version after update/schema change
+    public static final int DATABASE_VERSION = 4;
+    public static final String DATABASE_NAME = "commands.db";
+
+    public CommandsDbHelper(Context context)
+    {
+        super(context, DATABASE_NAME, null, DATABASE_VERSION);
+        // needs to be set to recreate database after version change
+        setForcedUpgrade();
+    }
+
+    /**
+     * Get total counts of commands
+     *
+     * @return total count
+     */
+    public int getCommandsCount()
+    {
+        Cursor cursor = getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS, null);
+        int count = cursor.getCount();
+        cursor.close();
+
+        return count;
+    }
+
+    /**
+     * Get all available commands
+     *
+     * @return
+     */
+    public Cursor getAllCommands(String bookmarks)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY case when " + CommandsDBTableModel.COL_ID + " in (" + bookmarks + ") then -1 else " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE end", null);
+        // return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " ORDER BY " + CommandsDBTableModel.COL_NAME + " COLLATE NOCASE ASC", null);
+    }
+
+    /**
+     * Search commands and sort in a useful way. Example search for "man"
+     * 1. man
+     * 2. manpath
+     * 3. xman
+     *
+     * @param query search
+     * @return
+     */
+    public Cursor searchCommands(String query)
+    {
+        return getReadableDatabase().rawQuery("Select * from " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '%" + query + "%' " +
+                "ORDER BY " + CommandsDBTableModel.COL_NAME + " = '" + query + "' DESC," +
+                CommandsDBTableModel.COL_NAME + " LIKE '" + query + "%' DESC", null);
+    }
+
+    /**
+     * Fetch command from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDS + " WHERE " + CommandsDBTableModel.COL_ID + " = " + id, null);
+    }
+
+    /**
+     * Fetch command from unique id
+     *
+     * @param id unique id
+     * @return
+     */
+    public Cursor getCommandPagesFromId(long id)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES + " WHERE commandid = " + id, null);
+    }
+
+    /**
+     * Fetch command page
+     *
+     * @return
+     */
+    public Cursor getAllCommandPages()
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_COMMANDPAGES, null);
+    }
+
+    /**
+     * @param difficulty maximum difficulty
+     * @param commands   list of commands which shouldn't be fetched because they were already used in the quiz session
+     * @return
+     */
+    public Cursor getQuiz(int difficulty, ArrayList<String> commands, int type)
+    {
+        String wherePart = CommandsDBTableModel.COL_NAME + " NOT LIKE ";
+        String whereClause = " AND type = " + type + " AND ";
+        for (String command : commands) {
+            whereClause += wherePart + "'" + command + "' AND ";
+        }
+
+        whereClause = whereClause.substring(0, whereClause.length() - 4);
+
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_DIFFICULTY + " <= '" + difficulty + "' " + whereClause, null);
+    }
+
+    /**
+     * Fetch quiz model from name
+     *
+     * @param name command
+     * @return
+     */
+    public Cursor getQuizCommandFromName(String name)
+    {
+        return getReadableDatabase().rawQuery("SELECT * FROM " + CommandsDBTableModel.TABLE_QUIZ + " WHERE " + CommandsDBTableModel.COL_NAME + " LIKE '" + name + "'", null);
+    }
+}
+    Answer only with the issues found, or "No issues" if none are present.
+    
+*   **Raw Queries and SQL Injection:** Using `rawQuery` with string concatenation to build SQL queries is vulnerable to SQL injection. This is especially visible in `getAllCommands` (with the `bookmarks` parameter), `searchCommands`, `getCommandFromName`, `getCommandFromId`, `getQuiz`, and `getQuizCommandFromName`.  Consider using parameterized queries (e.g., `query` methods with selectionArgs) to prevent this.
+
+*   **Cursor Management:** While the `getCommandsCount` method correctly closes the cursor, it's important to ensure all cursors returned by other methods are closed after use.  The code doesn't explicitly close any of the cursors returned from functions like `getAllCommands`, `searchCommands`, etc. Leaving these open can lead to resource leaks, impacting performance, and potentially causing crashes. The best approach is to use try-finally blocks to ensure cursors are closed in a predictable manner.
+
+*   **String Concatenation in Loops:** The `getQuiz` method builds the `whereClause` using string concatenation within a loop. This is inefficient. Use a `StringBuilder` instead.  The loop also appears to generate invalid SQL if `commands` is empty since it will produce `AND type = ... AND` without any filtering.
+
+*   **Inefficient Bookmarks Logic:** The `getAllCommands` method attempts to sort based on bookmarks.  The `bookmarks` parameter is likely a comma-separated string of IDs, which is inserted directly into the SQL.  This approach is inefficient, difficult to maintain, and prone to errors if the bookmarks string becomes too long. It is also still susceptible to SQL injection as described above. A better approach would be to use parameterized queries with `IN` operator after parsing the string or to perform this filtering in the application code after fetching the data.
+
+*   **Database Access on Main Thread:** The provided code doesn't explicitly specify whether database operations are performed on the main thread. However, if these methods are called from the UI thread, they could cause ANR (Application Not Responding) errors, especially for large datasets or complex queries. Background threads (e.g., using `AsyncTask`, `Executor`, `Coroutines`) should be used for database operations.
+
+*   **Unnecessary Cursor Retrieval:** The `getCommandsCount` method retrieves all columns from the table, but it only counts the rows. A more efficient query would be `SELECT COUNT(*) FROM ...`
+
+*   **String Comparisons with LIKE Operator** Using the `LIKE` operator with leading wildcards (e.g., `LIKE '%" + query + "%'`) can significantly slow down queries, as it prevents the database from using indexes. If possible, try to avoid leading wildcards or explore full-text search capabilities of SQLite.
+
+*   **TODO: Replace with Realm(?):** The comment suggests exploring Realm. While not a performance issue per se, if the current implementation is slow, migrating to a more performant database solution like Realm or Room (Android Jetpack) could be beneficial. Note that any change of database will require considerable changes and considerations to make sure the existing data is migrated correctly (if that is a requirement) and that all existing code that accesses the database is also updated.

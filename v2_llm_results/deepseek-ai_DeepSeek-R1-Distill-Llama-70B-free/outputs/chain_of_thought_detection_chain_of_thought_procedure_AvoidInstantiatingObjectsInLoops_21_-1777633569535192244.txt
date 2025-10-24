@@ -1,0 +1,284 @@
+
+    Given the following performance issue:
+    AvoidInstantiatingObjectsInLoops
+    New objects created within loops should be checked to see if they can created outside them and reused.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Creates new SimpleDateFormat object in each iteration
+for (int i=0; i<100; i++) {
+    SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+    // ....
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Reuses SimpleDateFormat object
+SimpleDateFormat sdf = new SimpleDateFormat("MM/dd");
+for (int i=0; i<100; i++) {
+    // Reuse sdf
+}
+
+
+Example 2:
+// Inefficient: Creates new Foo object in each iteration
+public class Something {
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            Foo f = new Foo();
+            print(f.getName());
+        }
+    }
+}
+
+
+
+Expected fix:
+
+// Efficient: Reuses Foo object on every iteration
+public class Something {
+    Foo f = new Foo();
+    public static void main( String as[] ) {
+        for (int i = 0; i < 10; i++) {
+            print(f.getName());
+        }
+    }
+}
+
+
+
+    And the following code to be analyzed:
+    
+    package com.faltenreich.diaguard.shared.data.database;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.os.AsyncTask;
+import android.util.Log;
+
+import com.faltenreich.diaguard.R;
+import com.faltenreich.diaguard.shared.data.database.dao.EntryDao;
+import com.faltenreich.diaguard.shared.data.database.dao.FoodDao;
+import com.faltenreich.diaguard.shared.data.database.dao.MeasurementDao;
+import com.faltenreich.diaguard.shared.data.database.dao.TagDao;
+import com.faltenreich.diaguard.shared.data.database.entity.BloodSugar;
+import com.faltenreich.diaguard.shared.data.database.entity.Entry;
+import com.faltenreich.diaguard.shared.data.database.entity.Food;
+import com.faltenreich.diaguard.shared.data.database.entity.Meal;
+import com.faltenreich.diaguard.shared.data.database.entity.Tag;
+import com.faltenreich.diaguard.feature.preference.data.PreferenceStore;
+import com.faltenreich.diaguard.feature.export.job.csv.CsvMeta;
+import com.faltenreich.diaguard.shared.Helper;
+import com.faltenreich.diaguard.shared.data.primitive.FloatUtils;
+import com.opencsv.CSVReader;
+
+import org.joda.time.DateTime;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+public class ImportHelper {
+
+    private static final String TAG = ImportHelper.class.getSimpleName();
+    private static final String FOOD_CSV_FILE_NAME = "food_common.csv";
+    private static final String TAGS_CSV_FILE_NAME = "tags.csv";
+
+    public static void createTestData() {
+        new CreateTestData().execute();
+    }
+
+    public static void validateImports(Context context) {
+        Locale locale = Helper.getLocale();
+        validateTagImport(context, locale);
+        validateFoodImport(context, locale);
+    }
+
+    private static void validateFoodImport(Context context, Locale locale) {
+        if (!PreferenceStore.getInstance().didImportCommonFood(locale)) {
+            new ImportFoodTask(context, locale).execute();
+        }
+    }
+
+    private static void validateTagImport(Context context, Locale locale) {
+        if (!PreferenceStore.getInstance().didImportTags(locale)) {
+            new ImportTagsTask(context, locale).execute();
+        }
+    }
+
+    private static int getLanguageColumn(String languageCode, String[] row) {
+        int languageColumn = 0;
+        for (int column = 0; column < row.length; column++) {
+            String availableLanguageCode = row[column];
+            if (languageCode.startsWith(availableLanguageCode.substring(0, 1))) {
+                languageColumn = column;
+                break;
+            }
+        }
+        return languageColumn;
+    }
+
+    private static CSVReader getCsvReader(Context context, String fileName) throws IOException {
+        AssetManager assetManager = context.getAssets();
+        InputStream inputStream = assetManager.open(fileName);
+        InputStreamReader inputStreamReader = new InputStreamReader(inputStream, "UTF-8");
+        BufferedReader bufferedReader = new BufferedReader(inputStreamReader);
+        return new CSVReader(bufferedReader, CsvMeta.CSV_DELIMITER);
+    }
+
+    private static class ImportFoodTask extends AsyncTask<Void, Void, Void> {
+
+        private WeakReference<Context> context;
+        private Locale locale;
+
+        ImportFoodTask(Context context, Locale locale) {
+            this.context = new WeakReference<>(context);
+            this.locale = locale;
+        }
+
+        @Override
+        protected Void doInBackground(Void... voids) {
+            try {
+                CSVReader reader = getCsvReader(context.get(), FOOD_CSV_FILE_NAME);
+
+                String languageCode = locale.getLanguage();
+                String[] nextLine = reader.readNext();
+                int languageRow = getLanguageColumn(languageCode, nextLine);
+
+                List<Food> foodList = new ArrayList<>();
+                while ((nextLine = reader.readNext()) != null) {
+
+                    if (nextLine.length >= 13) {
+                        Food food = new Food();
+
+                        food.setName(nextLine[languageRow]);
+                        food.setIngredients(food.getName());
+                        food.setLabels(context.get().getString(R.string.food_common));
+                        food.setLanguageCode(languageCode);
+
+                        // Main nutrients are given in grams, so we take them as they are
+                        food.setCarbohydrates(FloatUtils.parseNullableNumber(nextLine[4]));
+                        food.setEnergy(FloatUtils.parseNullableNumber(nextLine[5]));
+                        food.setFat(FloatUtils.parseNullableNumber(nextLine[6]));
+                        food.setFatSaturated(FloatUtils.parseNullableNumber(nextLine[7]));
+                        food.setFiber(FloatUtils.parseNullableNumber(nextLine[8]));
+                        food.setProteins(FloatUtils.parseNullableNumber(nextLine[9]));
+                        food.setSalt(FloatUtils.parseNullableNumber(nextLine[10]));
+                        food.setSugar(FloatUtils.parseNullableNumber(nextLine[12]));
+
+                        // Mineral nutrients are given in milligrams, so we divide them by 1.000
+                        Float sodium = FloatUtils.parseNullableNumber(nextLine[11]);
+                        sodium = sodium != null ? sodium / 1000 : null;
+                        food.setSodium(sodium);
+
+                        foodList.add(food);
+                    }
+                }
+
+                Collections.reverse(foodList);
+                FoodDao.getInstance().deleteAll();
+                FoodDao.getInstance().bulkCreateOrUpdate(foodList);
+
+                Log.i(TAG, String.format("Imported %d common food items from csv", foodList.size()));
+
+            } catch (IOException exception) {
+                Log.e(TAG, exception.getLocalizedMessage());
+            }
+            return null;
+        }
+
+        @Override
+        protected void onPostExecute(Void aVoid) {
+            super.onPostExecute(aVoid);
+            PreferenceStore.getInstance().setDidImportCommonFood(locale, true);
+        }
+    }
+
+    private static class ImportTagsTask extends AsyncTask<Void, Void, Void> {
+
+        private WeakReference<Context> context;
+        private Locale locale;
+
+        ImportTagsTask(Context context, Locale locale) {
+            this.context = new WeakReference<>(context);
+            this.locale = locale;
+        }
+
+        @Override
+        protected Void doInBackground(Void... voids) {
+            try {
+                CSVReader reader = getCsvReader(context.get(), TAGS_CSV_FILE_NAME);
+
+                String languageCode = locale.getLanguage();
+                String[] nextLine = reader.readNext();
+                int languageRow = getLanguageColumn(languageCode, nextLine);
+
+                List<Tag> tags = new ArrayList<>();
+                while ((nextLine = reader.readNext()) != null) {
+                    if (nextLine.length >= 1) {
+                        Tag tag = new Tag();
+                        tag.setName(nextLine[languageRow]);
+                        tags.add(tag);
+                    }
+                }
+
+                TagDao.getInstance().deleteAll();
+                Collections.reverse(tags);
+                TagDao.getInstance().bulkCreateOrUpdate(tags);
+
+                Log.i(TAG, String.format("Imported %d tags from csv", tags.size()));
+
+            } catch (IOException exception) {
+                Log.e(TAG, exception.getLocalizedMessage());
+            }
+            return null;
+        }
+
+        @Override
+        protected void onPostExecute(Void aVoid) {
+            super.onPostExecute(aVoid);
+            PreferenceStore.getInstance().setDidImportTags(locale, true);
+        }
+    }
+
+    private static class CreateTestData extends AsyncTask<Void, Void, Void> {
+
+        private static final int DATA_COUNT = 1000;
+
+        @Override
+        protected Void doInBackground(Void... params) {
+            for (int count = 0; count < DATA_COUNT; count++) {
+                DateTime dateTime = DateTime.now().minusDays(count);
+                Entry entry = new Entry();
+                entry.setDate(dateTime);
+                entry.setNote("Test");
+                EntryDao.getInstance().createOrUpdate(entry);
+
+                BloodSugar bloodSugar = new BloodSugar();
+                bloodSugar.setMgDl(100);
+                bloodSugar.setEntry(entry);
+                MeasurementDao.getInstance(BloodSugar.class).createOrUpdate(bloodSugar);
+
+                Meal meal = new Meal();
+                meal.setCarbohydrates(20);
+                meal.setEntry(entry);
+                MeasurementDao.getInstance(Meal.class).createOrUpdate(meal);
+
+                Log.d(TAG, "Created test data: " + (count + 1) + "/" + DATA_COUNT);
+            }
+            return null;
+        }
+    }
+}
+
+    
+    Analyze the code above and evaluate if the AvoidInstantiatingObjectsInLoops issue exists. Answer only with "Exists" or "Does not exist".
+Okay, I'm trying to figure out if the provided code has the AvoidInstantiatingObjectsInLoops issue. Let me go through it step by step.  First, I'll look at the examples given to understand the issue better. In Example 1, a new SimpleDateFormat object is created inside a loop, which is inefficient. The fix moves the object creation outside the loop so it's reused. Similarly, in Example 2, a new Foo object is created inside the loop, and the fix reuses a single Foo instance.  Now, looking at the code to be analyzed, I'll check for any loops where new objects are created repeatedly. The code has several classes and methods, but I'll focus on loops.  In the ImportHelper class, there are two inner classes: ImportFoodTask and ImportTagsTask. Both extend AsyncTask and override doInBackground.  Starting with ImportFoodTask's doInBackground method. There's a while loop that reads from a CSVReader. Inside the loop, for each row, a new Food object is created using new Food(). This happens for every iteration, which could be many times depending on the CSV file size. That seems like it's creating new objects inside the loop, which might be inefficient.  Similarly, in ImportTagsTask's doInBackground method, there's another while loop reading from a CSVReader. Inside this loop, a new Tag object is created on each iteration using new Tag(). Again, this is creating new objects repeatedly within the loop.  I should also check if there are any other loops in the code. The CreateTestData class has a for loop that runs 1000 times. Inside this loop, new instances of Entry, BloodSugar, and Meal are created each time. That's three new objects per iteration, which is a lot. This definitely falls under the AvoidInstantiatingObjectsInLoops issue because these objects are created inside the loop and not reused.  Wait, but in the CreateTestData loop, each iteration creates new Entry, BloodSugar, and Meal objects. Since each entry is unique (with different dates and data), reusing them might not be feasible. However, the issue is more about unnecessary object creation. If possible, reusing some of these objects could help, but in this context, it's probably necessary to create new instances each time because each represents a unique data point. So maybe this isn't the best example of the issue.  But looking back at ImportFoodTask and ImportTagsTask, the Food and Tag objects are being created inside the loop, and perhaps their creation could be optimized. However, in Java, when dealing with data from a CSV, each row typically becomes a new object, so creating them inside the loop is necessary. Unless there's a way to reuse the same object, but that would require resetting its state each time, which might not be efficient either.  Wait, but the issue is about avoiding creating new objects in loops when they can be created outside and reused. In the case of Food and Tag, each iteration processes a new row, so each needs to be a new object. Therefore, creating them inside the loop is appropriate and necessary. So maybe these don't violate the AvoidInstantiatingObjectsInLoops issue.  But then, looking again, in the CreateTestData loop, each iteration creates new Entry, BloodSugar, and Meal objects. Since each of these is unique and necessary, perhaps this isn't an issue. However, the way the code is structured, it's creating new objects each time, which is unavoidable in this case.  Wait, but the user's examples showed moving object creation outside the loop when possible. In the CreateTestData loop, perhaps some objects like DateTime or the DAO instances could be moved outside, but in this code, they are already outside where possible. For example, the DAOs are singleton instances, so they're not recreated each time.  So, perhaps the main issue is in the CreateTestData loop where new Entry, BloodSugar, and Meal are created each time. But since each represents a unique entry, it's necessary. Therefore, maybe the code doesn't have the AvoidInstantiatingObjectsInLoops issue as per the examples.  Wait, but the user's examples were about moving objects outside the loop when possible. In the provided code, I don't see any loops where objects are created inside that could be moved outside. The Food and Tag objects need to be created for each row, so they have to be inside the loop. The CreateTestData loop creates necessary new objects each time, so that's also unavoidable.  Therefore, perhaps the code does not have the AvoidInstantiatingObjectsInLoops issue as described in the examples.   Does not exist

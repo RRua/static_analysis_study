@@ -1,0 +1,109 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package ch.logixisland.anuto.view.level;
+
+import android.app.Activity;
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.lang.ref.WeakReference;
+import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.List;
+
+import ch.logixisland.anuto.R;
+import ch.logixisland.anuto.business.level.LevelInfo;
+import ch.logixisland.anuto.business.level.LevelRepository;
+import ch.logixisland.anuto.business.score.HighScores;
+
+class LevelsAdapter extends BaseAdapter {
+
+    private final WeakReference<Activity> mActivityRef;
+    private final HighScores mHighScores;
+    private final List<LevelInfo> mLevelInfos;
+    private final List<Bitmap> mLevelThumbs;
+
+    LevelsAdapter(Activity activity, LevelRepository levelRepository, HighScores highScores) {
+        mActivityRef = new WeakReference<>(activity);
+        mLevelInfos = levelRepository.getLevels();
+        mHighScores = highScores;
+
+        mLevelThumbs = new ArrayList<>();
+        LevelThumbGenerator thumbGenerator = new LevelThumbGenerator();
+        for (LevelInfo levelInfo : mLevelInfos) {
+            mLevelThumbs.add(thumbGenerator.generateThumb(
+                    activity.getResources(),
+                    levelInfo.getLevelDataResId()));
+        }
+    }
+
+    static private class ViewHolder {
+        ImageView img_thumb;
+        TextView txt_name;
+        TextView txt_highscore;
+
+        ViewHolder(View view) {
+            img_thumb = (ImageView) view.findViewById(R.id.img_thumb);
+            txt_name = (TextView) view.findViewById(R.id.txt_name);
+            txt_highscore = (TextView) view.findViewById(R.id.txt_highscore);
+        }
+    }
+
+    @Override
+    public int getCount() {
+        return mLevelInfos.size();
+    }
+
+    @Override
+    public Object getItem(int position) {
+        return mLevelInfos.get(position);
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return 0;
+    }
+
+    @Override
+    public View getView(int position, View convertView, ViewGroup parent) {
+        Activity activity = mActivityRef.get();
+
+        if (activity == null) {
+            return convertView;
+        }
+
+        View levelItemView;
+
+        if (convertView == null) {
+            levelItemView = LayoutInflater.from(activity).inflate(R.layout.item_level_select, parent, false);
+        } else {
+            levelItemView = convertView;
+        }
+
+        Resources resources = activity.getResources();
+        LevelInfo levelInfo = mLevelInfos.get(position);
+        ViewHolder viewHolder = new ViewHolder(levelItemView);
+
+        viewHolder.txt_name.setText(resources.getString(levelInfo.getLevelNameResId()));
+        viewHolder.img_thumb.setImageBitmap(mLevelThumbs.get(position));
+
+        DecimalFormat fmt = new DecimalFormat("###,###,###,###");
+        String highScore = fmt.format(mHighScores.getHighScore(levelInfo.getLevelId()));
+        viewHolder.txt_highscore.setText(resources.getString(R.string.score) + ": " + highScore);
+
+        return levelItemView;
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **Blocking UI Thread in Constructor:** The adapter generates all level thumbnails in the constructor (`LevelsAdapter` block), which runs on the main thread. If there are many levels or thumbnail generation is slow, this will block the UI thread, causing jank or ANRs before the list even appears. Thumbnail generation/loading should be done asynchronously and potentially on demand within `getView` or managed by a dedicated image loading library.
+2.  **Inefficient `ViewHolder` Usage:** The `ViewHolder` is instantiated and `findViewById` is called inside the `getView` method *every time* a view is requested, even when `convertView` is non-null and being reused. The purpose of the `ViewHolder` pattern is to store references to views so `findViewById` doesn't need to be called repeatedly on reused views. The current implementation defeats this optimization.
+3.  **Object Creation in `getView`:** A new `DecimalFormat` object is created on every call to `getView`. While not as severe as repeated `findViewById` or blocking the UI thread, creating objects frequently within a method that is called for every visible item can contribute to performance overhead and GC pressure, especially during fast scrolling. The `DecimalFormat` instance should ideally be created once and reused.
+4.  **Potential Memory Consumption:** Storing all generated `Bitmap` objects in a `List` (`mLevelThumbs`) can consume a large amount of memory if there are many levels or if the thumbnails are large. This increases the risk of OutOfMemoryErrors and can lead to increased garbage collection activity, impacting performance during scrolling. Bitmaps should ideally be loaded, cached, and recycled more efficiently, perhaps using a library or implementing custom bitmap management.

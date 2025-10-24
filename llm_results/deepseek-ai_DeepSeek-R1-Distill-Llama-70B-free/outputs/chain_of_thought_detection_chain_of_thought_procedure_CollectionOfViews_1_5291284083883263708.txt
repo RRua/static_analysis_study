@@ -1,0 +1,140 @@
+
+    Given the following performance issue:
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Manual management of recycled views
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+
+Example 2:
+// Inefficient: Stores strong references to views, potentially causing memory leaks
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.commit451.gitlab.fragments;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.design.widget.Snackbar;
+import android.support.v4.app.Fragment;
+import android.support.v4.widget.SwipeRefreshLayout;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.AdapterView.OnItemClickListener;
+import android.widget.HeaderViewListAdapter;
+import android.widget.ListView;
+
+import com.commit451.gitlab.DiffActivity;
+import com.commit451.gitlab.R;
+import com.commit451.gitlab.adapter.CommitsAdapter;
+import com.commit451.gitlab.model.DiffLine;
+import com.commit451.gitlab.tools.Repository;
+import com.commit451.gitlab.tools.RetrofitHelper;
+
+import java.util.List;
+
+import butterknife.Bind;
+import butterknife.ButterKnife;
+import retrofit.Callback;
+import retrofit.RetrofitError;
+import retrofit.client.Response;
+
+public class CommitsFragment extends Fragment implements SwipeRefreshLayout.OnRefreshListener, OnItemClickListener {
+
+	@Bind(R.id.fragmentList) ListView listView;
+    @Bind(R.id.swipe_layout) SwipeRefreshLayout swipeLayout;
+	
+	public CommitsFragment() {}
+	
+	@Override
+	public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+		View view = inflater.inflate(R.layout.fragment_commits, container, false);
+		ButterKnife.bind(this, view);
+		
+		listView.setOnItemClickListener(this);
+
+        swipeLayout.setOnRefreshListener(this);
+
+		if(Repository.selectedProject != null)
+			loadData();
+		
+		return view;
+	}
+	
+	@Override
+	public void onDestroyView() {
+		super.onDestroyView();
+        ButterKnife.unbind(this);
+	}
+	
+	@Override
+	public void onRefresh() {
+		loadData();
+	}
+	
+	public void loadData() {
+		if(Repository.selectedProject == null)
+			return;
+
+		if(Repository.selectedBranch == null) {
+            if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+
+            listView.setAdapter(null);
+            return;
+        }
+		
+		if(swipeLayout != null && !swipeLayout.isRefreshing())
+            swipeLayout.setRefreshing(true);
+		
+		Repository.getService().getCommits(Repository.selectedProject.getId(), Repository.selectedBranch.getName(), commitsCallback);
+	}
+	
+	private Callback<List<DiffLine>> commitsCallback = new Callback<List<DiffLine>>() {
+		
+		@Override
+		public void success(List<DiffLine> commits, Response resp) {
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+			
+			if(commits.size() > 0)
+				Repository.newestCommit = commits.get(0);
+			else
+				Repository.newestCommit = null;
+			
+			CommitsAdapter commitsAdapter = new CommitsAdapter(getActivity(), commits);
+			listView.setAdapter(commitsAdapter);
+		}
+		
+		@Override
+		public void failure(RetrofitError e) {
+			RetrofitHelper.printDebugInfo(getActivity(), e);
+
+			if(swipeLayout != null && swipeLayout.isRefreshing())
+                swipeLayout.setRefreshing(false);
+
+			Snackbar.make(getActivity().getWindow().getDecorView(), getString(R.string.connection_error_commits), Snackbar.LENGTH_SHORT)
+					.show();
+			listView.setAdapter(null);
+		}
+	};
+	
+	public boolean onBackPressed() {
+		return false;
+	}
+	
+	@Override
+	public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+		Repository.selectedCommit = ((CommitsAdapter) ((HeaderViewListAdapter) listView.getAdapter()).getWrappedAdapter()).getItem(position - 1);
+		startActivity(new Intent(getActivity(), DiffActivity.class));
+	}
+}
+Okay, so I need to figure out if the provided Android code has a performance issue related to the collection of views being resource-intensive or if it's causing memory leaks by storing strong references. Let me go through the code step by step.  First, looking at the imports and the class structure. The class is a Fragment called CommitsFragment. It uses ButterKnife for view binding, which is a good practice because it simplifies view injection. The fragment implements SwipeRefreshLayout.OnRefreshListener and OnItemClickListener, which means it's handling refresh events and list item clicks.  In the onCreateView method, the fragment inflates a layout, binds the views using ButterKnife, sets up the list view's onItemClickListener, and the swipe layout's onRefreshListener. It then checks if a selected project is available and calls loadData(). So far, nothing seems off.  Looking at the loadData method, it checks if the selected project or branch is null and handles those cases by stopping the refresh and setting the list adapter to null. If everything is okay, it sets the swipe layout to refreshing and calls a service to get commits. The callback for this service call processes the response or failure.  In the success callback, it stops the refreshing, sets the newest commit, creates a CommitsAdapter with the commits data, and sets this adapter to the list view. In the failure callback, it handles the error, stops refreshing, shows a Snackbar, and sets the list adapter to null.  Now, the potential issues mentioned earlier are about manually managing recycled views and storing strong references to views, which can cause memory leaks. Let me check if the code does either.  I don't see any manual management of recycled views here. The code uses a ListView and sets an adapter, which is standard. The adapter is created each time data is loaded, which is fine as long as it's not holding onto unnecessary references.  Looking for strong references to views: the fragment uses ButterKnife's @Bind annotations for the ListView and SwipeRefreshLayout. ButterKnife handles the unbinding in onDestroyView(), which is good because it prevents memory leaks by releasing the references when the fragment is destroyed.  The adapter, CommitsAdapter, is created each time data is loaded, and it's set to the ListView. Since the ListView is managed by the fragment, and the fragment's lifecycle is properly handled, there shouldn't be a memory leak from the adapter holding onto the context or views.  In the onItemClick method, the code retrieves the selected commit and starts a new activity. It accesses the adapter by casting the ListView's adapter, which is wrapped in a HeaderViewListAdapter. This is a standard approach and shouldn't cause memory issues as long as the activity is properly finishing or the references are managed.  I don't see any static lists holding strong references to views, like in the examples provided. The example had a static List<TextView> which could leak, but here, all adapters and views are instance-specific and tied to the fragment's lifecycle.  So, considering all this, the code doesn't seem to have the mentioned performance issues. It doesn't manually manage recycled views in an inefficient way, and it doesn't store strong references that could cause memory leaks. The use of ButterKnife with proper unbinding and the standard adapter setup should be efficient and leak-free.   Does not exist

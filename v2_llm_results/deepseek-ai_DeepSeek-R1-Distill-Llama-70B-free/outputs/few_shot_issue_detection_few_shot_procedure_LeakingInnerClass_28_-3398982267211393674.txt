@@ -1,0 +1,330 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    And the following code to be analyzed:
+    
+    /*
+
+   Copyright (c) 2010 Dmitry Rodin
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License along
+   with this program; if not, write to the Free Software Foundation, Inc.,
+   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+   Author contact information:
+
+   E-mail: rodin.dmitry@gmail.com
+
+ */
+
+package com.drodin.tuxrider;
+
+import java.util.ArrayList;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+import android.content.Context;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+
+public class MainView extends MyGLSurfaceView {
+
+	public int gameMode = 0;
+	public int prevMode = 0;
+
+	private MainActivity mMainActivity;
+
+	private volatile int touchX = -1;
+	private volatile int touchY = -1;
+
+	private boolean trackballUsed = false;
+	private int trackballSkipCycles = 10;
+	private int trackballSkipped = 0;
+	private boolean trackingLeft = false;
+	private boolean trackingRight = false;
+	private boolean trackingUp = false;
+	private boolean trackingDown = false;
+
+	private ArrayList<KeyState> keyQueue = new ArrayList<KeyState>();
+
+	public volatile double turnFact;
+
+	public MainView(Context context) {
+		super(context);
+
+		mMainActivity = MainActivity.currentInstance;
+
+		setId((int)Math.random()*100);
+
+		setFocusable(true);
+		setFocusableInTouchMode(true);
+
+		setRenderer(new MainRenderer());
+		setRenderMode(MyGLSurfaceView.RENDERMODE_WHEN_DIRTY);
+	}
+
+	@Override
+	public boolean onTouchEvent (MotionEvent event) {
+		if (event.getAction() == MotionEvent.ACTION_DOWN) {
+			touchX = Math.round(event.getX());
+			touchY = Math.round(event.getY());
+			if (gameMode==NativeLib.RACING)
+				keyboardFunction(NativeLib.WSK_JUMP, NativeLib.WSK_NONSPECIAL, NativeLib.WSK_PRESSED);
+		} else if (event.getAction() == MotionEvent.ACTION_UP && gameMode == NativeLib.RACING)
+			keyboardFunction(NativeLib.WSK_JUMP, NativeLib.WSK_NONSPECIAL, NativeLib.WSK_RELEASED);
+		return true;
+	}
+
+	@Override
+	public boolean dispatchKeyEventPreIme (KeyEvent event) {
+		if (event.getRepeatCount() == 0) {
+			int keyCode = event.getKeyCode();
+			boolean keyReleased = (event.getAction()==KeyEvent.ACTION_DOWN)?
+					NativeLib.WSK_PRESSED:NativeLib.WSK_RELEASED;
+
+			switch (keyCode) {
+			case KeyEvent.KEYCODE_DPAD_LEFT:
+				keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, keyReleased);
+				turnFact = -1.0;
+				return true;
+			case KeyEvent.KEYCODE_DPAD_RIGHT:
+				keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, keyReleased);
+				turnFact = 1.0;
+				return true;
+			case KeyEvent.KEYCODE_DPAD_UP:
+				keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_DPAD_DOWN:
+				keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_DPAD_CENTER:
+				keyboardFunction(NativeLib.WSK_JUMP, NativeLib.WSK_NONSPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_BACK:
+				keyboardFunction(NativeLib.WSK_QUIT, NativeLib.WSK_NONSPECIAL, keyReleased);
+				return true;
+			case KeyEvent.KEYCODE_FOCUS:
+			case KeyEvent.KEYCODE_CAMERA:
+			case KeyEvent.KEYCODE_MENU:
+				//if (gameMode == NativeLib.RACING)
+				keyboardFunction(NativeLib.WSK_VIEW, NativeLib.WSK_NONSPECIAL, keyReleased);
+				return true;
+			default:
+				return false;
+			}
+		} else
+			return true;
+	}
+
+	@Override
+	public boolean onTrackballEvent (MotionEvent event) {
+		if (event.getAction() == MotionEvent.ACTION_MOVE) {
+
+			if (mMainActivity.mSensor != null)
+				return true;
+
+			trackballUsed = true;
+
+			float x = event.getX()*event.getXPrecision();
+			float y = event.getY()*event.getYPrecision();
+
+			if (x<0) {
+				if (trackingRight) {
+					keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingRight = false;
+				}
+				if (!trackingLeft) {
+					keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingLeft = true;
+				}
+				turnFact=(x<-1)?-1:x;
+			} else if (x>0) {
+				if (trackingLeft) {
+					keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingLeft = false;
+				}
+				if(!trackingRight) {
+					keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingRight = true;
+				}
+				turnFact=(x>1)?1:x;
+			} 
+
+			if (y>0) {
+				if (trackingUp) {
+					keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingUp = false;
+				}
+				if (!trackingDown) {
+					keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingDown = true;
+				}
+			} else if (y<0) {
+				if (trackingDown) {
+					keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+					trackingDown = false;
+				}
+				if(!trackingUp) {
+					keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_PRESSED);
+					trackingUp = true;
+				}
+			}
+			return true;
+		} else {
+			return false;
+		}
+	}
+
+	private void finishTrackballEvents() {
+		if (trackballSkipped > trackballSkipCycles) {
+			if (trackingRight) {
+				keyboardFunction(NativeLib.WSK_RIGHT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingRight = false;
+			}
+			if (trackingLeft) {
+				keyboardFunction(NativeLib.WSK_LEFT, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingLeft = false;
+			}
+			if (trackingUp) {
+				keyboardFunction(NativeLib.WSK_UP, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingUp = false;
+			}
+			if (trackingDown) {
+				keyboardFunction(NativeLib.WSK_DOWN, NativeLib.WSK_SPECIAL, NativeLib.WSK_RELEASED);
+				trackingDown = false;
+			}
+			trackballSkipped=0;
+		}
+		trackballSkipped++;
+	}
+
+	public void keyboardFunction(int key, boolean special, boolean state) {
+		keyQueue.add(new KeyState(key, special, state));
+
+	}
+
+	public class MainRenderer implements MyGLSurfaceView.Renderer {
+
+		public void onDrawFrame(GL10 gl) {
+
+			if (trackballUsed)
+				finishTrackballEvents();
+
+			int keyCode = -1;
+			boolean keySpecial = false;
+			boolean keyReleased = false;
+
+			if (keyQueue.size()!=0) {
+				KeyState keyState = keyQueue.remove(0);
+				keyCode = keyState.keyCode;
+				keySpecial = keyState.keySpecial;
+				keyReleased = keyState.keyReleased;
+			}
+
+			gameMode = NativeLib.render(touchX, touchY, turnFact, keyCode, keySpecial, keyReleased);
+
+			if (gameMode!=NativeLib.NO_MODE && gameMode!= prevMode) {
+				post(new Runnable() {					
+					public void run() {
+						mMainActivity.setOverlayView(gameMode);
+					}
+				});
+				prevMode = gameMode;
+			}
+
+			if (gameMode!=NativeLib.NO_MODE) {
+				requestRender();
+			} else {
+				mMainActivity.requestExit();
+			}
+
+		}
+
+		public void onSurfaceChanged(GL10 gl, int width, int height) {
+			NativeLib.resize(width, height);
+		}
+
+		public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+		}
+
+	}
+
+	public class KeyState {
+		public int keyCode;
+		public boolean keySpecial;
+		public boolean keyReleased;
+
+		public KeyState(int keyCode2, boolean keySpecial2, boolean keyReleased2) {
+			keyCode = keyCode2;
+			keySpecial = keySpecial2;
+			keyReleased = keyReleased2;
+		}
+	}
+
+}
+
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a "LeakingInnerClass" issue. From what I understand, this issue occurs when non-static inner classes or anonymous classes hold a reference to their outer class, which can lead to memory leaks, especially in Android applications. Static inner classes don't have this problem because they don't maintain a reference to the outer class.  First, I'll look at the code provided. The main class in question is `MainView`, which extends `MyGLSurfaceView`. Within `MainView`, there's an inner class called `MainRenderer` that implements `MyGLSurfaceView.Renderer`. Additionally, there's another inner class named `KeyState`.  I need to check if these inner classes are static or not. In the code, both `MainRenderer` and `KeyState` are declared without the `static` keyword, which means they are non-static inner classes. Non-static inner classes in Java hold an implicit reference to an instance of their enclosing class, which in this case is `MainView`.  Now, I should consider the lifecycle of `MainView` and its inner classes. If `MainRenderer` or `KeyState` are used in a way that they outlive the `MainView` instance, this could cause a memory leak because the inner classes would still hold a reference to the outer class, preventing it from being garbage collected.  Looking at how `MainRenderer` is used, it's set as the renderer for `MainView` in the constructor:  ```java setRenderer(new MainRenderer()); ```  This means that `MainRenderer` is tied to the lifecycle of `MainView`. However, if `MainRenderer` is used in a context where it might be retained longer than `MainView`, such as in an asynchronous task or a callback that lives beyond the activity's lifecycle, it could cause a memory leak.  Similarly, `KeyState` is used within `MainView` to handle key events. Since `KeyState` is a simple data class and is only used within the scope of `MainView`, it's less likely to cause a memory leak unless it's passed to components that have a longer lifespan.  Another point to consider is the use of `MainActivity.currentInstance` in `MainView`'s constructor:  ```java mMainActivity = MainActivity.currentInstance; ```  If `MainActivity.currentInstance` is a static reference to the current activity, and `MainView` holds a reference to it, this could also contribute to a memory leak if not managed properly. However, the primary concern here is with the inner classes.  To confirm whether a memory leak exists, I'd need to see if instances of `MainRenderer` or `KeyState` are being retained beyond the lifecycle of `MainView`. If they are, then the non-static inner classes could indeed be causing a memory leak.  In summary, the presence of non-static inner classes (`MainRenderer` and `KeyState`) that could potentially outlive their enclosing `MainView` class suggests that there might be a "LeakingInnerClass" issue in this code.   Exists

@@ -1,0 +1,237 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.abhijitvalluri.android.fitnotifications;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.preference.PreferenceFragment;
+import android.preference.PreferenceManager;
+import android.support.v7.app.AppCompatActivity;
+import android.view.MenuItem;
+
+import com.abhijitvalluri.android.fitnotifications.services.NLService;
+import com.abhijitvalluri.android.fitnotifications.utils.Constants;
+
+/**
+ * This is the main settings activity to store the various settings in the SharedPreferences
+ */
+public class SettingsActivity extends AppCompatActivity {
+
+    private static Context sHomeActivityContext;
+
+    public static Intent newIntent(Context packageContext) {
+        sHomeActivityContext = packageContext;
+        return new Intent(packageContext, SettingsActivity.class);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        getFragmentManager().beginTransaction()
+                .replace(android.R.id.content, new SettingsFragment())
+                .commit();
+
+    }
+
+    public static class SettingsFragment extends PreferenceFragment
+            implements SharedPreferences.OnSharedPreferenceChangeListener {
+
+        // Callback interface to let HomeActivity update the setup menu
+        public interface SetupCallback {
+            void onOverrideInteractiveSetup(boolean enabled);
+        }
+
+        private SharedPreferences mPreferences;
+        private SetupCallback mSetupCallback;
+
+        @Override
+        public void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+
+            mSetupCallback = (SetupCallback) sHomeActivityContext;
+
+            addPreferencesFromResource(R.xml.main_settings);
+            mPreferences = PreferenceManager.getDefaultSharedPreferences(getActivity());
+
+            // Initialize delay summaries
+            String key = getString(R.string.placeholder_dismiss_delay_key);
+            updateDelaySummary(key,
+                    mPreferences.getInt(key, Constants.DEFAULT_DELAY_SECONDS),
+                    R.plurals.placeholder_dismiss_delay_summary,
+                    R.string.placeholder_dismiss_delay_summary0,
+                    mPreferences.getBoolean(getString(R.string.dismiss_placeholder_notif_key), false));
+
+            key = getString(R.string.relayed_dismiss_delay_key);
+            updateDelaySummary(key,
+                    mPreferences.getInt(key, Constants.DEFAULT_DELAY_SECONDS),
+                    R.plurals.relayed_dismiss_delay_summary,
+                    R.string.relayed_dismiss_delay_summary0,
+                    mPreferences.getBoolean(getString(R.string.dismiss_relayed_notif_key), false));
+
+            key = getString(R.string.notif_limit_duration_key);
+            updateDelaySummary(key,
+                    mPreferences.getInt(key, Constants.DEFAULT_DELAY_SECONDS),
+                    R.plurals.notif_limit_duration_summary,
+                    R.string.notif_limit_duration_summary0,
+                    mPreferences.getBoolean(getString(R.string.limit_notif_key), false));
+
+            key = getString(R.string.override_interactive_setup_key);
+            updateInteractiveSetupSummary(key);
+        }
+
+        private void updateInteractiveSetupSummary(String summaryKey) {
+            if (mPreferences.getBoolean(summaryKey, false)) {
+                findPreference(summaryKey).setSummary(getResources().getString(R.string.override_interactive_setup_enabled_summary));
+            } else {
+                findPreference(summaryKey).setSummary(getResources().getString(R.string.override_interactive_setup_disabled_summary));
+            }
+        }
+
+        private void updateDelaySummary(
+                String summaryKey, int delaySeconds, int pluralsId, int stringId, boolean enabled) {
+            if (enabled) {
+                findPreference(summaryKey).setSummary(getResources()
+                        .getQuantityString(pluralsId, delaySeconds, delaySeconds));
+            } else {
+                findPreference(summaryKey).setSummary(getString(stringId));
+            }
+        }
+
+        @Override
+        public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String key) {
+            if (key.equals(getString(R.string.dismiss_placeholder_notif_key))
+                    || key.equals(getString(R.string.placeholder_dismiss_delay_key))) {
+                boolean dismissNotif = mPreferences.getBoolean(
+                        getString(R.string.dismiss_placeholder_notif_key), false);
+                int delaySeconds = mPreferences.getInt(
+                        getString(R.string.placeholder_dismiss_delay_key), 
+                        Constants.DEFAULT_DELAY_SECONDS);
+                updateDelaySummary(getString(R.string.placeholder_dismiss_delay_key),
+                              delaySeconds,
+                              R.plurals.placeholder_dismiss_delay_summary,
+                              R.string.placeholder_dismiss_delay_summary0,
+                              dismissNotif);
+                HomeActivity.onPlaceholderNotifSettingUpdated(dismissNotif, delaySeconds);
+                NLService.onPlaceholderNotifSettingUpdated(dismissNotif, delaySeconds);
+
+            } else if (key.equals(getString(R.string.dismiss_relayed_notif_key))
+                    || key.equals(getString(R.string.relayed_dismiss_delay_key))) {
+                boolean dismissNotif = mPreferences.getBoolean(
+                        getString(R.string.dismiss_relayed_notif_key), false);
+                int delaySeconds = mPreferences.getInt(
+                        getString(R.string.relayed_dismiss_delay_key),
+                        Constants.DEFAULT_DELAY_SECONDS);
+                updateDelaySummary(getString(R.string.relayed_dismiss_delay_key),
+                              delaySeconds,
+                              R.plurals.relayed_dismiss_delay_summary,
+                              R.string.relayed_dismiss_delay_summary0,
+                              dismissNotif);
+                NLService.onRelayedNotifSettingUpdated(dismissNotif, delaySeconds);
+
+            } else if (key.equals(getString(R.string.limit_notif_key))
+                    || key.equals(getString(R.string.notif_limit_duration_key))) {
+                boolean limitNotif = mPreferences.getBoolean(
+                        getString(R.string.limit_notif_key), false);
+                int durationSeconds = mPreferences.getInt(
+                        getString(R.string.notif_limit_duration_key),
+                        Constants.DEFAULT_DELAY_SECONDS);
+                updateDelaySummary(getString(R.string.notif_limit_duration_key),
+                              durationSeconds,
+                              R.plurals.notif_limit_duration_summary,
+                              R.string.notif_limit_duration_summary0,
+                              limitNotif);
+                NLService.onLimitNotificationSettingUpdated(limitNotif, durationSeconds);
+            } else if (key.equals(getString(R.string.override_interactive_setup_key))) {
+                updateInteractiveSetupSummary(key);
+                mSetupCallback.onOverrideInteractiveSetup(!mPreferences.getBoolean(key, false));
+            }
+        }
+
+        @Override
+        public void onResume() {
+            super.onResume();
+            mPreferences.registerOnSharedPreferenceChangeListener(this);
+        }
+
+        @Override
+        public void onPause() {
+            super.onPause();
+            mPreferences.unregisterOnSharedPreferenceChangeListener(this);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        super.onBackPressed();
+        overridePendingTransition(R.transition.right_in, R.transition.right_out);
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case android.R.id.home:
+                onBackPressed();
+                return true;
+            default:
+                return super.onOptionsItemSelected(item);
+        }
+    }
+
+}
+
+Alright, I'm trying to figure out if the provided Java code has a performance issue related to a leaking inner class, specifically a non-static inner class that holds a reference to the outer class, which can cause a memory leak.   First, I'll look at the structure of the code. The main class is `SettingsActivity`, which extends `AppCompatActivity`. Inside it, there's a static nested class `SettingsFragment` that extends `PreferenceFragment` and implements `SharedPreferences.OnSharedPreferenceChangeListener`.   I remember that in Java, non-static inner classes (also called inner classes) hold an implicit reference to their enclosing class. This can be problematic in Android because if the inner class has a longer lifecycle than the activity, it can prevent the activity from being garbage collected, leading to a memory leak. However, static nested classes do not hold a reference to the outer class, so they don't cause this issue.  Looking at the code, `SettingsFragment` is declared as `public static class SettingsFragment`, which means it's a static nested class. Since it's static, it doesn't hold a reference to `SettingsActivity`. Therefore, it shouldn't cause a memory leak in this context.  I also check if there are any instances where the fragment might be holding onto the activity context in a way that could cause a leak. The fragment uses `getActivity()` to get the context, which is the standard approach. There's a static variable `sHomeActivityContext` that's set in `newIntent()`, but this is a context passed from another component, not a reference held by the fragment itself.  Additionally, the `SettingsFragment` registers and unregisters the `SharedPreferences.OnSharedPreferenceChangeListener` in `onResume()` and `onPause()`, respectively, which is good practice to prevent leaks.  So, considering all this, the `SettingsFragment` being a static nested class doesn't hold a reference to `SettingsActivity`, and there are no other non-static inner classes that could cause a memory leak. Therefore, the performance issue of a leaking inner class does not exist in this code.   Does not exist

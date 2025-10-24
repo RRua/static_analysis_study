@@ -1,0 +1,414 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+Copyright (c) 2011, Marcos Diez --  marcos AT unitron.com.br
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+ * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.   
+ * Neither the name of  Marcos Diez nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/**
+ * 
+ * Title: A simple Webserver Tutorial NO warranty, NO guarantee, MAY DO damage
+ * to FILES, SOFTWARE, HARDWARE!! Description: This is a simple tutorial on
+ * making a webserver posted on http://turtlemeat.com . Go there to read the
+ * tutorial! This program and sourcecode is free for all, and you can copy and
+ * modify it as you like, but you should give credit and maybe a link to
+ * turtlemeat.com, you know R-E-S-P-E-C-T. You gotta respect the work that has
+ * been put down.
+ * 
+ * Copyright: Copyright (c) 2002 Company: TurtleMeat
+ * 
+ * @author: Jon Berg <jon.berg[on_server]turtlemeat.com
+ * @version 1.0
+ */
+
+package guru.stefma.shareviahttp;
+
+import java.io.BufferedReader;
+import java.io.DataOutputStream;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+
+import android.net.Uri;
+import android.util.Log;
+
+public class HttpServerConnection implements Runnable {
+
+	public HttpServerConnection(ArrayList<Uri> fileUris, Socket connectionsocket) {
+		this.fileUriZ = fileUris;
+		this.connectionsocket = connectionsocket;
+
+	}
+
+	private UriInterpretation theUriInterpretation;
+	private Socket connectionsocket;
+	private ArrayList<Uri> fileUriZ;
+	private String ipAddress = "";
+
+	public void run() {
+		ipAddress = getClientIpAddress();
+
+		InputStream theInputStream;
+		try {
+			theInputStream = connectionsocket.getInputStream();
+		} catch (IOException e1) {
+			s("Error getting the InputString from connection socket.");
+			e1.printStackTrace();
+			return;
+		}
+
+		OutputStream theOuputStream;
+		try {
+			theOuputStream = connectionsocket.getOutputStream();
+		} catch (IOException e1) {
+			s("Error getting the OuputStream from connection socket.");
+			e1.printStackTrace();
+			return;
+		}
+
+		BufferedReader input = new BufferedReader(new InputStreamReader(
+				theInputStream));
+
+		DataOutputStream output = new DataOutputStream(theOuputStream);
+		http_handler(input, output);
+		try {
+			output.close();
+		} catch (IOException e) {
+			// TODO Auto-generated catch block
+			e.printStackTrace();
+		}
+		s("Closing connection.");
+	}
+
+	private String getClientIpAddress() {
+		InetAddress client = connectionsocket.getInetAddress();
+		return client.getHostAddress() + "/" + client.getHostName();
+	}
+
+	// our implementation of the hypertext transfer protocol
+	// its very basic and stripped down
+	private void http_handler(BufferedReader input, DataOutputStream output) {
+		String header;
+		try {
+			header = input.readLine();
+		} catch (IOException e1) {
+			e1.printStackTrace();
+			return;
+		}
+		String upperCaseHeader = header.toUpperCase();
+		Boolean sendOnlyHeader = false;
+
+		if (upperCaseHeader.startsWith("HEAD")) {
+			sendOnlyHeader = true;
+		} else {
+			if (!upperCaseHeader.startsWith("GET")) {
+				dealWithUnsuporthedMethod(output);
+				return;
+			}
+		}
+
+		String path = getRequestedFilePath(header);
+
+		if (path == null || path == "") {
+			s("path is null!!!");
+			return;
+		}
+		if (fileUriZ == null) {
+			s("fileUri is null");
+			return;
+		}
+
+		String fileUriStr = fileUriZ.size() == 1 ? fileUriZ.get(0).toString()
+				: fileUriZ.toString();
+
+		s("Client requested: [" + path + "][" + fileUriStr + "]");
+
+		if (path.equals("/favicon.ico")) { // we have no favicon
+			shareFavIcon(output);
+			return;
+		}
+
+		if (fileUriStr.startsWith("http://")
+				|| fileUriStr.startsWith("https://")
+				|| fileUriStr.startsWith("ftp://")
+				|| fileUriStr.startsWith("maito:")
+				|| fileUriStr.startsWith("callto:")
+				|| fileUriStr.startsWith("skype:")) {
+			// we will work as a simple URL redirector
+			redirectToFinalPath(output, fileUriStr);
+			return;
+		}
+
+		try {
+			theUriInterpretation = new UriInterpretation(fileUriZ.get(0));
+		} catch (java.lang.SecurityException e) {
+			e.printStackTrace();
+			s("Share Via HTTP has no permition to read such file.");
+			return;
+		}
+		if (path.equals("/")) {
+			shareRootUrl(output);
+			return;
+		}
+		shareOneFile(output, sendOnlyHeader , fileUriStr);
+	}
+
+	private void shareOneFile(DataOutputStream output, Boolean sendOnlyHeader, String fileUriStr ) {
+
+		InputStream requestedfile = null;
+
+		if (!theUriInterpretation.isDirectory) {
+			try {
+				requestedfile = theUriInterpretation.getInputStream();
+			} catch (FileNotFoundException e) {
+				try {
+					s("Couldn't locate file. Sending input as text/plain");
+					// instead of sending a 404, we will send the contact as text/plain 
+					output.writeBytes(construct_http_header(200, "text/plain"));
+					output.writeBytes(fileUriStr);
+					
+					
+					// if you could not open the file send a 404
+					//s("Sending HTTP ERROR 404:" + e.getMessage());
+					//output.writeBytes(construct_http_header(404, null));
+					return;
+				} catch (IOException e2) {
+					s("errorX:" + e2.getMessage());
+					return;
+				}
+			} // print error to gui
+		}
+		// happy day scenario
+
+		String outputString = construct_http_header(200,
+				theUriInterpretation.mime);
+
+		try {
+			output.writeBytes(outputString);
+
+			// if it was a HEAD request, we don't print any BODY
+			if (!sendOnlyHeader) {
+
+				if (theUriInterpretation.isDirectory || fileUriZ.size() > 1) {
+					FileZipper zz = new FileZipper(output, fileUriZ);
+					zz.run();
+				} else {
+					byte[] buffer = new byte[4096];
+					for (int n; (n = requestedfile.read(buffer)) != -1;) {
+						output.write(buffer, 0, n);
+					}
+				}
+
+			}
+			requestedfile.close();
+		} catch (IOException e) {
+		}
+	}
+
+	private void redirectToFinalPath(DataOutputStream output, String thePath) {
+
+		String redirectOutput = construct_http_header(302, null, thePath);
+		try {
+			// if you could not open the file send a 404
+			output.writeBytes(redirectOutput);
+			// close the stream
+		} catch (IOException e2) {
+		}
+	}
+
+	private void shareRootUrl(DataOutputStream output) {
+		if (theUriInterpretation.isDirectory) {
+			redirectToFinalPath(output, theUriInterpretation.name + ".ZIP");
+			return;
+		}
+
+		if (fileUriZ.size() == 1) {
+			redirectToFinalPath(output, theUriInterpretation.name);
+		} else {
+			SimpleDateFormat format = new SimpleDateFormat(
+					"yyyy-MM-dd_HH_mm_ss");
+			redirectToFinalPath(output,
+					"ShareViaHttpBundle-" + format.format(new Date()) + ".ZIP");
+		}
+	}
+
+	private void shareFavIcon(DataOutputStream output) {
+		try {
+			// if you could not open the file send a 404
+			output.writeBytes(construct_http_header(404, null));
+			// close the stream
+		} catch (IOException e2) {
+		}
+	}
+
+	private String getRequestedFilePath(String inputHeader) {
+		String path;
+		String tmp2 = new String(inputHeader);
+
+		// tmp contains "GET /index.html HTTP/1.0 ......."
+		// find first space
+		// find next space
+		// copy whats between minus slash, then you get "index.html"
+		// it's a bit of dirty code, but bear with me...
+		int start = 0;
+		int end = 0;
+		for (int a = 0; a < tmp2.length(); a++) {
+			if (tmp2.charAt(a) == ' ' && start != 0) {
+				end = a;
+				break;
+			}
+			if (tmp2.charAt(a) == ' ' && start == 0) {
+				start = a;
+			}
+		}
+		path = tmp2.substring(start + 1, end); // fill in the path
+		return path;
+	}
+
+	private void dealWithUnsuporthedMethod(DataOutputStream output) {
+		try {
+			output.writeBytes(construct_http_header(501, null));
+			return;
+		} catch (Exception e3) { // if some error happened catch it
+			s("_error:" + e3.getMessage());
+		} // and display error
+	}
+
+	private void s(String s2) { // an alias to avoid typing so much!
+		Log.d(Util.myLogName, "[" + ipAddress + "] " + s2);
+	}
+
+	private static String httpReturnCodeToString(int return_code) {
+		switch (return_code) {
+		case 200:
+			return "200 OK";
+		case 302:
+			return "302 Moved Temporarily";
+		case 400:
+			return "400 Bad Request";
+		case 403:
+			return "403 Forbidden";
+		case 404:
+			return "404 Not Found";
+		case 500:
+			return "500 Internal Server Error";
+		case 501:
+		default:
+			return "501 Not Implemented";
+		}
+	}
+
+	private String construct_http_header(int return_code, String mime) {
+		return construct_http_header(return_code, mime, null);
+	}
+
+	// it is not always possible to get the file size :(
+	private String getFileSizeHeader() {
+		if (theUriInterpretation == null) {
+			return "";
+		}
+		if (fileUriZ.size() == 1 && theUriInterpretation.size > 0) {
+			return "Content-Length: "
+					+ Long.toString(theUriInterpretation.size) + "\r\n";
+		}
+		return "";
+	}
+
+	// this method makes the HTTP header for the response
+	// the headers job is to tell the browser the result of the request
+	// among if it was successful or not.
+	private String construct_http_header(int return_code, String mime,
+			String location) {
+
+		StringBuilder output = new StringBuilder();
+		output.append("HTTP/1.0 ");
+		output.append(httpReturnCodeToString(return_code) + "\r\n");
+		output.append(getFileSizeHeader());
+		SimpleDateFormat format = new SimpleDateFormat(
+				"EEE, dd MMM yyyy HH:mm:ss zzz");
+		output.append("Date: " + format.format(new Date()) + "\r\n");
+
+		output.append("Connection: close\r\n"); // we can't handle persistent
+												// connections
+		output.append("Server: " + Util.myLogName + " " + Util.getAppVersion()
+				+ "\r\n");
+		if (location != null) {
+			// we don't want cache for the root URL
+			output.append("Location: " + location + "\r\n"); // server name
+
+			output.append("Expires: Tue, 03 Jul 2001 06:00:00 GMT\r\n");
+			// output.append("Last-Modified: " . gmdate("D, d M Y H:i:s") .
+			// " GMT");
+			output.append("Cache-Control: no-store, no-cache, must-revalidate, max-age=0\r\n");
+			output.append("Cache-Control: post-check=0, pre-check=0\r\n");
+			output.append("Pragma: no-cache\r\n");
+		}
+		if (mime != null) {
+			if (fileUriZ.size() > 1) {
+				mime = "multipart/x-zip";
+			}
+			output.append("Content-Type: " + mime + "\r\n");
+		}
+		output.append("\r\n");
+		return output.toString();
+	}
+
+}
+
+    Identify any of these issues:
+    RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+LogConditional: The BuildConfig class provides a constant, DEBUG, which indicates whether the code is being built in release mode or in debug mode. In release mode, you typically want to strip out all the logging calls. Since the compiler will automatically remove all code which is inside a if (false) check, surrounding your logging calls with a check for BuildConfig.DEBUG is a good idea. If you really intend for the logging to be present in release mode, you can suppress this warning with a @SuppressLint annotation for the intentional logging calls.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+StringInstantiation, UseStringBufferForStringAppends, LogConditional

@@ -1,0 +1,502 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    
+package com.annie.dictionary.frags;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Set;
+
+import com.annie.dictionary.MainActivity;
+import com.annie.dictionary.R;
+import com.annie.dictionary.utils.Utils;
+import com.annie.dictionary.utils.Utils.Def;
+import com.annie.dictionary.utils.Utils.NAVIG;
+import com.annie.dictionary.utils.Utils.RECV_UI;
+import com.annie.dictionary.utils.WordsFileUtils;
+import com.mmt.widget.M2tToast;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.support.annotation.Nullable;
+import android.support.v7.app.ActionBarActivity;
+import android.text.TextUtils;
+import android.view.ActionMode;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.ListView;
+import android.widget.TextView;
+
+public class RecentFragment extends BaseListFragment {
+
+    public RecentFragment() {
+        // default constructor
+    }
+
+    @Override
+    public void onAttach(Activity activity) {
+        super.onAttach(activity);
+        setHasOptionsMenu(true);
+    }
+
+    @Override
+    public View onCreateView(LayoutInflater inflater, @Nullable ViewGroup container,
+            @Nullable Bundle savedInstanceState) {
+        return getPersistentView(inflater, container, savedInstanceState, R.layout.fragment_recent);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void doInitialSetUpOfUI() {
+        Bundle b = getArguments();
+        if (b != null)
+            mIsFavorite = b.getBoolean("qdict_is_favorite", false);
+        activity = (ActionBarActivity)getActivity();
+        mTvRecentTitle = (TextView)rootView.findViewById(R.id.tv_title);
+        mTvCount = (TextView)rootView.findViewById(R.id.tv_count);
+        mEmpty = (TextView)rootView.findViewById(R.id.tv_empty);
+        mShares = activity.getSharedPreferences(Def.APP_NAME, Context.MODE_PRIVATE);
+        mCheckedColor = getResources().getColor(R.color.mmt_grey_500);
+    }
+
+    @Override
+    public void onActivityCreated(Bundle savedInstanceState) {
+        super.onActivityCreated(savedInstanceState);
+    }
+
+    public void setFavorite(boolean favorite) {
+        mIsFavorite = favorite;
+        setState();
+    }
+
+    private void setState() {
+        if (rootView != null) {
+            mTvRecentTitle.setText(mIsFavorite ? R.string.favorite_lable : R.string.recent_lable);
+            mEmpty.setText(mIsFavorite ? R.string.favorites_no_word : R.string.recent_no_word);
+            mEmpty.setCompoundDrawablesWithIntrinsicBounds(0,
+                    mIsFavorite ? R.drawable.ic_favorite_empty : R.drawable.ic_recent_empty, 0, 0);
+            mHistoryFileUtils = new WordsFileUtils(mShares,
+                    mIsFavorite ? Def.TYPE_FAVORITEWORDS : Def.TYPE_RECENTWORDS);
+            setTypeView();
+        }
+    }
+
+    @Override
+    public void onResume() {
+        setState();
+        super.onResume();
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+        super.onCreateOptionsMenu(menu, inflater);
+        menu.clear();
+        inflater.inflate(R.menu.recent_menu, menu);
+        if (mWordsArrayList == null || mWordsArrayList.isEmpty()) {
+            menu.removeItem(R.id.action_delete);
+        }
+    };
+
+    public boolean onOptionsItemSelected(MenuItem item) {
+        int id = item.getItemId();
+        if (id == R.id.action_delete && !mWordsArrayList.isEmpty()) {
+            questionDeleteAllDlg(mIsFavorite);
+        } else if (id == R.id.action_rotate) {
+            mIsFavorite = !mIsFavorite;
+            setState();
+            Intent intent = new Intent(MainActivity.ACTION_UPDATE_UI);
+            intent.putExtra(MainActivity.ACTION_UPDATE_KEY, RECV_UI.CHANGE_FRAG);
+            intent.putExtra("receiver_frag_position", mIsFavorite ? NAVIG.FAVORITE : NAVIG.RECENT);
+            activity.sendBroadcast(intent);
+        }
+        return true;
+
+    };
+
+    private void questionDeleteAllDlg(final boolean favorite) {
+        AlertDialog.Builder alertDialogBuilder = null;
+        if (Utils.hasHcAbove()) {
+            alertDialogBuilder = new AlertDialog.Builder(activity, R.style.QDialog);
+        } else {
+            alertDialogBuilder = new AlertDialog.Builder(activity);
+        }
+
+        alertDialogBuilder
+                .setMessage(favorite ? R.string.delete_all_favorite_summary : R.string.delete_all_recent_summary);
+        alertDialogBuilder.setNegativeButton(R.string.cancel, new DialogInterface.OnClickListener() {
+
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                dialog.dismiss();
+            }
+        });
+        alertDialogBuilder.setPositiveButton(R.string.ok, new DialogInterface.OnClickListener() {
+
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                mHistoryFileUtils.removeAll();
+                mHistoryFileUtils.save();
+                mWordsArrayList.clear();
+                mAdapter.notifyDataSetChanged();
+                mEmpty.setVisibility(View.VISIBLE);
+                activity.invalidateOptionsMenu();
+                dialog.dismiss();
+            }
+        });
+        alertDialogBuilder.show();
+    }
+
+    ActionMode mActionMode;
+
+    private void questionDeleteDlg(final ActionMode mode, final boolean favorite) {
+        AlertDialog.Builder alertDialogBuilder = new AlertDialog.Builder(activity);
+        alertDialogBuilder.setMessage(favorite ? R.string.delete_favorite_summary : R.string.delete_recent_summary);
+        alertDialogBuilder.setNegativeButton(R.string.cancel, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                dialog.dismiss();
+            }
+        });
+        alertDialogBuilder.setPositiveButton(R.string.ok, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                StringBuilder sb = new StringBuilder();
+                Set<Integer> set = mAdapter.getCurrentCheckedPosition();
+                List<String> keywords = new ArrayList<String>();
+                for (Integer pos : set) {
+                    String keyword = mAdapter.getItem(pos.intValue());
+                    if (!TextUtils.isEmpty(keyword)) {
+                        sb.append(keyword + "\n ");
+                        keywords.add(keyword);
+                    }
+                }
+                for (String key : keywords) {
+                    mHistoryFileUtils.remove(key);
+                }
+                if (set.size() > 0) {
+                    mWordsArrayList = mHistoryFileUtils.getArrayList();
+                    checkUIInfor();
+                    sb.append("\n has deleted.");
+                }
+                M2tToast.makeText(activity, sb.toString(), M2tToast.LENGTH_LONG).show();
+                // clear selection android finish actionmode
+                mAdapter.clearSelection();
+                dialog.dismiss();
+                mode.finish();
+            }
+        });
+        alertDialogBuilder.show();
+    }
+
+    public void setTypeView() {
+        mWordsArrayList = mHistoryFileUtils.getArrayList();
+        mAdapter = new WordsListAdapter(mWordsArrayList);
+        setListAdapter(mAdapter);
+        getListView().setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> listview, View item, int position, long id) {
+                getListView().setItemChecked(position, true);
+                if (mActionMode != null) {
+                    return false;
+                }
+                mAdapter.setNewSelection(position, true);
+                mActionMode = ((MainActivity)activity).getToolbar().startActionMode(mActionModeCallback);
+                int count = mAdapter.getCheckCount();
+                mActionMode.setTitle(getResources().getQuantityString(R.plurals.items_count, count, count));
+                return true;
+            }
+
+        });
+        checkUIInfor();
+    }
+
+    private void checkUIInfor() {
+        int count = mWordsArrayList.size();
+        if (count > 0) {
+            mEmpty.setVisibility(View.GONE);
+        } else {
+            mEmpty.setVisibility(View.VISIBLE);
+        }
+        mTvCount.setText(getResources().getQuantityString(R.plurals.words_count, count, count));
+        if (Utils.hasHcAbove())
+            activity.invalidateOptionsMenu();
+    }
+
+    private ActionMode.Callback mActionModeCallback = new ActionMode.Callback() {
+
+        @Override
+        public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+            // Inflate a menu resource providing context menu items
+            MenuInflater inflater = mode.getMenuInflater();
+            inflater.inflate(R.menu.cabselection_menu, menu);
+            return true;
+        }
+
+        // Called each time the action mode is shown. Always called after
+        // onCreateActionMode, but
+        // may be called multiple times if the mode is invalidated.
+        @Override
+        public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+            return false; // Return
+                          // false
+                          // if
+                          // nothing
+                          // is
+                          // done
+        }
+
+        // Called when the user selects a contextual menu item
+        @Override
+        public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+            switch (item.getItemId()) {
+                case R.id.action_delete:
+                    questionDeleteDlg(mode, mIsFavorite);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // Called when the user exits the action mode
+        @Override
+        public void onDestroyActionMode(ActionMode mode) {
+            mAdapter.clearSelection();
+            mActionMode = null;
+        }
+
+    };
+
+    @Override
+    public void onListItemClick(ListView l, View v, int position, long id) {
+        if (mActionMode != null) {
+            boolean check = !mAdapter.isPositionChecked(position);
+            if (check)
+                mAdapter.setNewSelection(position, check);
+            else
+                mAdapter.removeSelection(position);
+            int count = mAdapter.getCheckCount();
+            mActionMode.setTitle(getResources().getQuantityString(R.plurals.items_count, count, count));
+            return;
+        }
+        String word = mAdapter.getItem(position).toString();
+        Intent intent = new Intent(MainActivity.ACTION_UPDATE_UI);
+        intent.putExtra(MainActivity.ACTION_UPDATE_KEY, RECV_UI.SEARCH_WORD);
+        intent.putExtra("receiver_keyword", word);
+        activity.sendBroadcast(intent);
+    }
+
+    public void onPause() {
+        mShares.edit().putBoolean("qdict_is_favorite", mIsFavorite).apply();
+        mHistoryFileUtils.save();
+        mHistoryFileUtils = null;
+        mWordsArrayList = null;
+        super.onPause();
+    }
+
+    class WordsListAdapter extends ArrayAdapter<String> {
+        List<String> mListWords;
+
+        LayoutInflater inflater;
+
+        WordsListAdapter(List<String> list) {
+            super(activity, R.layout.simple_list_item_1, list);
+            mListWords = list;
+            inflater = activity.getLayoutInflater();
+        }
+
+        public List<String> getList() {
+            return mListWords;
+        }
+
+        public void setNewSelection(int position, boolean value) {
+            mSelection.put(position, value);
+            notifyDataSetChanged();
+        }
+
+        public String getItem(int postion) {
+            return mListWords.get(postion);
+        }
+
+        public boolean isPositionChecked(int position) {
+            Boolean result = mSelection.get(position);
+            return (result == null) ? false : result.booleanValue();
+        }
+
+        public Set<Integer> getCurrentCheckedPosition() {
+            return mSelection.keySet();
+        }
+
+        public int getCheckCount() {
+            return mSelection.size();
+        }
+
+        public void removeSelection(int position) {
+            mSelection.remove(position);
+            notifyDataSetChanged();
+        }
+
+        public void clearSelection() {
+            mSelection = new HashMap<Integer, Boolean>();
+            notifyDataSetChanged();
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            TextView text = (TextView)convertView;
+
+            if (text == null) {
+                text = (TextView)inflater.inflate(R.layout.simple_list_item_1, null);
+            }
+            if (mWordsArrayList == null || mWordsArrayList.size() == 0)
+                return null;
+
+            text.setText(mListWords.get(position));
+            if (mSelection.get(position) != null) {
+                text.setBackgroundColor(mCheckedColor);
+            } else {
+                text.setBackgroundColor(Color.TRANSPARENT);
+            }
+            return (text);
+        }
+    }
+
+    private HashMap<Integer, Boolean> mSelection = new HashMap<Integer, Boolean>();
+
+    int mCheckedColor;
+
+    private SharedPreferences mShares;
+
+    private WordsFileUtils mHistoryFileUtils;
+
+    private ActionBarActivity activity;
+
+    public static final int WORDS_RESULT_CODE = 1;
+
+    public static final String WORDS_TYPE = "wordsType";
+
+    private WordsListAdapter mAdapter;
+
+    private TextView mEmpty, mTvRecentTitle, mTvCount;
+
+    private boolean mIsFavorite = false;
+
+    private List<String> mWordsArrayList = null;
+
+}
+
+
+    Identify any of these issues:
+    MemoizationChance: Methods that work as simple functions are good targets to exploit memoization for performance enhancement
+DynamicWaitTime: This inspection identifies cases where the wait time between attempts to access a resource is constant. In those cases, the constant is changed to a dynamic value that grows with the number of attempts. It also considers the values used to put threads to sleep. <br>
+InfoWarningFCM:  This inspection identifies cases where the method android.app.AlarmManager.setRepeating is used and adds a <i>TODO</i> to the source code to remind developers that it would be preferable to implement push notifications, rather than using a possible polling system. <br>
+PassiveProviderLocation:  This inspection switches to a <i>LocationManager.PASSIVE_PROVIDER</i> when invoking the method <i>requestLocationUpdates</i> from the class <i>android.location.LocationManager
+SSLSessionCaching:     This inspection applies the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache by attempting to increase the cache size of an SSL Session.    It identifies cases where the cache size is not already set to a specific value and removes any default 
+URLCaching: This inspection identifies cases where no changes occur since the last update from an URL connection. It adds a <i>TODO</i> to the source code to remind developers that there is an opportunity to apply the energy pattern https://tqrg.github.io/energy-patterns/#/patterns/Cache
+CheckLayoutSize:   This inspection ensures that a layout is not drawn when its measurements are zero.   This is specific to the usage of the class android.view.SurfaceHolder.
+CheckMetadata:  This inspection identifies cases where a simple cache mechanism can be added in the method onReceive of subclasses of android.content.BroadcastReceiver. In those cases, the source code is refactored so that changes in the    values retrieved from the intent parameter are checked before processing the information received.<br>
+CheckNetwork:   This inspection identifies cases where a network connection exists before processing a request. This is only activated when subclasses of android.app.IntentService are used. <br>
+DirtyRendering: This inspection switches the rendering mode to <i>GLSurfaceView.RENDERMODE_WHEN_DIRTY
+NestedWeight: Layout weights require a widget to be measured twice. When a LinearLayout with non-zero weights is nested inside another LinearLayout with non-zero weights, then the number of measurements increase exponentially.
+ConfigChanges: In Android applications, it is considered a code smell if attribute android:configChanges is defined in Manifest file. This phenomenon leads to memory leaks
+DroppedData: on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+CollectionOfBitmaps: The collection of bitmaps is a resource intensive process and should be avoided
+CollectionOfViews: The collection of views is a resource intensive process in Android applications and should be avoided
+StaticBitmap: Bitmaps are heavy objects and should be dealt with proper case otherwise it can lead to memory leaks.
+StaticContext: In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+StaticView: Holding static reference of any view type object is a resource (memory) intensive process
+StaticFieldLeak: A static field will leak contexts. Non-static inner classes have an implicit reference to their outer class. If that outer class is for example a Fragment or Activity, then this reference means that the long-running handler/loader/task will hold a reference to the activity which prevents it from getting garbage collected. Similarly, direct field references to activities and fragments from these longer running instances can cause leaks. ViewModel classes should never point to Views or non-application Contexts.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: : java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: onsecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank,
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects; this is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances; this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character; it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: he use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == …
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+UnusedResources: Unused resources make applications larger and slow down builds. The unused resource check can ignore tests. If you want to include resources that are only referenced from tests, consider packaging them in a test source set instead. You can include test sources in the unused resource check by setting the system property lint.unused-resources.include-tests =true, and to exclude them (usually for performance reasons), use lint.unused-resources.exclude-tests =true. ,
+    
+    Respond with only with name of the issues found, or "No issues detected" if none are present.
+    
+StaticContext 
+StaticFieldLeak 
+StaticView 
+AvoidInstantiatingObjectsInLoops 
+InefficientEmptyStringCheck 
+InsufficientStringBufferDeclaration 
+RedundantFieldInitializer 
+StringInstantiation 
+StringToString 
+UselessParent 
+UselessLeaf 
+ObsoleteSdkInt 
+UnusedResources 
+AvoidArrayLoops 
+AvoidCalendarDateCreation 
+AvoidFileStream 
+BigIntegerInstantiation 
+ConsecutiveAppendsShouldReuse 
+ConsecutiveLiteralAppends 
+OptimizableToArrayCall 
+UseArrayListInsteadOfVector 
+UseArraysAsList 
+UseIndexOfChar 
+UseIOStreamsWithApacheCommonsFileItem 
+UseStringBufferForStringAppends 
+UseStringBufferLength 
+AddEmptyString 
+AnimatorKeep 
+DuplicateDivider 
+UseValueOf 
+UnpackedNativeCode 
+CollectionOfBitmaps 
+CollectionOfViews 
+StaticBitmap 
+DroppedData 
+ConfigChanges 
+NestedWeight 
+DirtyRendering 
+CheckLayoutSize 
+CheckMetadata 
+CheckNetwork 
+MemoizationChance 
+URLCaching 
+SSLSessionCaching 
+InfoWarningFCM 
+PassiveProviderLocation 
+DynamicWaitTime

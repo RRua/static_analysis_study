@@ -1,0 +1,162 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package ch.bailu.aat.util.graphic;
+
+import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Picture;
+import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+
+import com.caverock.androidsvg.SVG;
+
+import org.mapsforge.core.graphics.CorruptedInputStreamException;
+import org.mapsforge.core.graphics.TileBitmap;
+import org.mapsforge.core.util.IOUtils;
+import org.mapsforge.map.android.graphics.AndroidGraphicFactory;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+import ch.bailu.aat.services.cache.ObjectHandle;
+
+public class SyncTileBitmap implements Closeable {
+    private TileBitmap bitmap = null;
+    private Drawable drawable = null;
+
+    private long size = ObjectHandle.MIN_SIZE;
+
+
+    public synchronized TileBitmap getTileBitmap() {
+        return bitmap;
+    }
+
+
+    public synchronized Bitmap getAndroidBitmap() {
+        if (bitmap != null) return AndroidGraphicFactory.getBitmap(bitmap);
+        return null;
+    }
+
+
+    public synchronized Drawable getDrawable(Resources r) {
+        if (drawable == null) {
+            Bitmap bitmap = getAndroidBitmap();
+            if (bitmap != null) {
+                drawable = new BitmapDrawable(r, bitmap);
+            }
+        }
+        return drawable;
+    }
+
+
+
+    public synchronized Canvas getAndroidCanvas() {
+        Bitmap bitmap = getAndroidBitmap();
+        if (bitmap != null) return new Canvas(bitmap);
+        return null;
+    }
+
+
+
+    public static TileBitmap load(File file, int size, boolean transparent) {
+        TileBitmap bitmap;
+        InputStream inputStream = null;
+        try {
+            inputStream = new FileInputStream(file);
+            bitmap = AndroidGraphicFactory.INSTANCE.createTileBitmap(inputStream, size, transparent);
+            bitmap.setTimestamp(file.lastModified());
+
+        } catch (CorruptedInputStreamException | IOException e) {
+            bitmap = null;
+        } finally {
+            IOUtils.closeQuietly(inputStream);
+        }
+        return bitmap;
+    }
+
+    public synchronized void set(File file, int size, boolean transparent) {
+        set(load(file, size, transparent));
+    }
+
+
+    public synchronized void set(TileBitmap b) {
+        if (bitmap == b) return;
+
+        free();
+        bitmap = b;
+
+        Bitmap bitmap = getAndroidBitmap();
+
+        if (bitmap != null) {
+            size = bitmap.getRowBytes() * bitmap.getHeight();
+        } else {
+            size = ObjectHandle.MIN_SIZE;
+        }
+
+    }
+
+    public synchronized void set(int size, boolean transparent) {
+        set(AndroidGraphicFactory.INSTANCE.createTileBitmap(size, transparent));
+    }
+
+    public synchronized void set(SVG svg, int size) {
+        set(size, true);
+
+        Picture p = svg.renderToPicture();
+        Canvas c = getAndroidCanvas();
+
+        if (c != null) {
+            c.drawPicture(p, new RectF(0, 0, size, size));
+        }
+    }
+
+
+    public static Drawable toDrawable(SVG svg, int size, Resources r, int color) {
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+
+        Picture p = svg.renderToPicture();
+        Canvas c = new Canvas(bitmap);
+
+        c.drawColor(color);
+        c.drawPicture(p, new RectF(0,0,size,size));
+
+        Drawable d = new BitmapDrawable(r, bitmap);
+
+        d.setBounds(0,0,size,size);
+
+        return d;
+    }
+
+
+    public synchronized long getSize() {
+        return size;
+    }
+
+
+
+    public synchronized void free() {
+        if (bitmap != null) {
+            bitmap.decrementRefCount();
+        }
+        bitmap = null;
+        drawable = null;
+        size = ObjectHandle.MIN_SIZE;
+    }
+
+
+    @Override
+    public void close()  {
+        free();
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1.  **Blocking I/O in synchronized method:** The `set(File file, ...)` method calls the static `load` method which performs file I/O (reading the file contents) while holding the instance's intrinsic lock (`synchronized`). This blocks other threads from accessing any synchronized methods on this `SyncTileBitmap` instance for the duration of the disk read operation.
+2.  **Expensive operations in synchronized methods:** The `set(SVG svg, ...)` method performs potentially expensive SVG rendering and drawing operations while holding the instance's intrinsic lock. This can block other threads from accessing synchronized methods for a significant time, depending on the complexity of the SVG.
+3.  **Repeated Bitmap/Drawable creation in static method:** The static `toDrawable` method creates a new `android.graphics.Bitmap` and `BitmapDrawable` on *every* call. If this method is used frequently (e.g., in a list or view adapter's binding logic), it will lead to excessive memory allocations, potentially trigger frequent garbage collection pauses, and repeatedly perform drawing computation, significantly impacting UI performance.

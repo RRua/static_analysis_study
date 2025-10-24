@@ -1,0 +1,200 @@
+
+    Given the following performance issue:
+    DataTransmissionWithoutCompression
+    The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+FileInputStream fis = new FileInputStream(file);
+copyStream(fis, conn.getOutputStream());
+
+
+
+Expected fix:
+
+
+HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+conn.setRequestProperty("Content-Encoding", "gzip");
+GZIPOutputStream gzipOS = new GZIPOutputStream(conn.getOutputStream());
+copyStream(new FileInputStream(file), gzipOS);
+
+
+Example 2:
+String json = new JSONObject(data).toString();
+httpPost.setEntity(new StringEntity(json));
+
+
+
+Expected fix:
+
+
+
+httpPost.setHeader("Content-Encoding", "gzip");
+GZIPOutputStream gzipOS = new GZIPOutputStream(httpPost.getOutputStream());
+gzipOS.write(json.getBytes());
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2014 AChep@xda <artemchep@gmail.com>
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
+ * MA  02110-1301, USA.
+ */
+package com.achep.acdisplay;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import com.achep.base.content.SharedList;
+import com.achep.base.utils.FileUtils;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Random;
+
+import static org.junit.Assert.assertTrue;
+
+@Config(manifest = "./src/main/AndroidManifest.xml")
+@RunWith(RobolectricTestRunner.class)
+public class AcDisplayRobolectricTest {
+
+    @Test
+    public void testSomething() {
+        // Placeholder
+    }
+
+    @Test
+    public void testFileUtils() {
+        Context context = Robolectric.application;
+        File file = new File(context.getFilesDir(), "test_file_utils.txt");
+
+        Random random = new Random();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 5000; i++) {
+            sb.append(random.nextInt(10));
+        }
+        String text = sb.toString();
+
+        // Test writing to file.
+        assertTrue(FileUtils.writeToFile(file, text));
+
+        // Test reading from file.
+        assertTrue(text.equals(FileUtils.readTextFile(file)));
+
+        // Test removing file.
+        assertTrue(FileUtils.deleteRecursive(file));
+        assertTrue(!file.exists());
+    }
+
+    @Test
+    public void testSharedList() {
+        // Create strings data
+        final int initialSize = 200;
+        ArrayList<String> list = new ArrayList<>(initialSize);
+        for (int i = 0; i < initialSize; i++) list.add(Double.toString(Math.random() + i));
+
+        // Initializate the list
+        Context context = Robolectric.application;
+        SharedListString origin = new SharedListString(context);
+        for (String str : list) origin.put(context, str);
+        for (int i = 0, j = 0; i * 4 < initialSize; i++) {
+            j = (int) (Math.random() * list.size());
+            origin.remove(context, list.get(j));
+            list.remove(j);
+        }
+
+        // Testing placeholders
+        list.add("Cute kitten :3");
+        origin.put(context, list.get(list.size() - 1));
+
+        // Testing overwriting
+        list.add(list.get(0) + "");
+        origin.put(context, list.get(list.size() - 1));
+
+        // Check equality
+        SharedListString restored = new SharedListString(context);
+        for (String str : list) assertTrue(restored.contains(str));
+    }
+
+    /**
+     * Saver for {@link String string}.
+     */
+    private static class StringSaver extends SharedList.Saver<String> {
+
+        private static final String KEY_STR = "str_";
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        public SharedPreferences.Editor put(String string, SharedPreferences.Editor editor, int position) {
+            editor.putString(KEY_STR + position, string);
+            return editor;
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        public String get(SharedPreferences prefs, int position) {
+            return prefs.getString(KEY_STR + position, null);
+        }
+
+    }
+
+    /**
+     * The most simple implementation of {@link com.achep.base.content.SharedList shared list}.
+     */
+    private static class SharedListString extends SharedList<String, StringSaver> {
+
+        public static final String PREF_NAME = "test_shared_list";
+
+        protected SharedListString(Context context) {
+            super(context);
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        protected String getPreferencesFileName() {
+            return PREF_NAME;
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        protected StringSaver onCreateSaver() {
+            return new StringSaver();
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
+        protected boolean isOverwriteAllowed(String str) {
+            return true;
+        }
+    }
+
+}
+Alright, I'm trying to figure out whether the given code has the performance issue called DataTransmissionWithoutCompression. From what I understand, this issue occurs when a method sends a file over the network without compressing it, which can cause unnecessary communication overhead. The problem is detected if the method uses an HTTP request involving a File object without employing a compression library like ZLIB or Apache HTTP Client.  Looking at the provided code, it's a test class for some Android functionality. The class is named AcDisplayRobolectricTest and uses Robolectric for testing. There are a few test methods here: testSomething(), testFileUtils(), and testSharedList().   First, I'll examine each test method to see if any of them involve transmitting files over a network.   Starting with testSomething(), it's just a placeholder with no actual code, so nothing to worry about there.  Next, testFileUtils() creates a file in the app's internal storage directory. It writes a string to the file, reads it back, and then deletes it. All of this is local file I/O and doesn't involve any network transmission. So, no issue here.  Then, testSharedList() deals with a custom SharedList class that uses SharedPreferences to store and retrieve data. It adds, removes, and checks elements in the list. Again, this is all local storage and doesn't involve sending data over the network.  I also check the imports to see if any networking classes are used. The imports include FileUtils, SharedPreferences, and some testing frameworks, but no HTTP clients or networking libraries like HttpURLConnection or HttpClient.   Since none of the test methods are making HTTP requests or dealing with network transmissions, there's no possibility of the DataTransmissionWithoutCompression issue here. The code is focused on local file and preference operations, which don't relate to network data transfer.  Therefore, after reviewing the code, I don't see any instances where files are being transmitted over the network without compression. All the operations are local, so the performance issue in question doesn't exist in this code.   Does not exist

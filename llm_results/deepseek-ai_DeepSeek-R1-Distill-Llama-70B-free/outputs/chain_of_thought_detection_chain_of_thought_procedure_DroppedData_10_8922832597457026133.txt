@@ -1,0 +1,182 @@
+
+    Given the following performance issue:
+    on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+    and these annotated code samples containing issue and a corresponding fix:
+    Example 1:
+// Inefficient: Doesn't save instance state, potentially losing user input
+EditText emailField = findViewById(R.id.email);
+
+
+
+
+Expected fix:
+
+
+// Efficient: Saves and restores instance state
+@Override
+protected void onSaveInstanceState(Bundle outState) {
+    outState.putString("email", emailField.getText().toString());
+    super.onSaveInstanceState(outState);
+}
+
+@Override
+protected void onRestoreInstanceState(Bundle savedInstanceState) {
+    emailField.setText(savedInstanceState.getString("email"));
+}
+
+
+Example 2:
+// Inefficient: Doesn't handle configuration changes, potentially losing data
+public class MyFragment extends Fragment {
+    private String inputData;
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Retains instance across configuration changes
+public class MyFragment extends Fragment {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setRetainInstance(true);
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.sanad.gpt4o.gpttodonotes;
+
+import android.Manifest;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.Toast;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import com.sanad.gpt4o.gpttodonotes.MarkdownHelperKt;
+
+public class MainActivity extends AppCompatActivity {
+
+    private static final int REQUEST_CODE_CAMERA = 1;
+    private static final int REQUEST_CODE_PERMISSIONS = 2;
+
+    private EditText editText;
+    private ImageView imageView;
+    private Bitmap picture;
+
+
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        editText = findViewById(R.id.editText);
+        imageView = findViewById(R.id.imageView);
+
+        Button takePictureButton = findViewById(R.id.takePictureButton);
+        Button saveNoteButton = findViewById(R.id.saveNoteButton);
+
+        takePictureButton.setOnClickListener(v -> {
+            if (checkPermissions()) {
+                openCamera();
+            } else {
+                requestPermissions();
+            }
+        });
+        Button viewNotesButton = findViewById(R.id.viewNotesButton);
+        viewNotesButton.setOnClickListener(v -> {
+            Intent intent = new Intent(MainActivity.this, NoteListActivity.class);
+            startActivity(intent);
+        });
+
+        saveNoteButton.setOnClickListener(v -> saveNote());
+    }
+
+    private boolean checkPermissions() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestPermissions() {
+        ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.CAMERA}, REQUEST_CODE_PERMISSIONS);
+    }
+
+    private void openCamera() {
+        Intent cameraIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        startActivityForResult(cameraIntent, REQUEST_CODE_CAMERA);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CODE_CAMERA && resultCode == RESULT_OK) {
+            Bundle extras = data.getExtras();
+            picture = (Bitmap) extras.get("data");
+            imageView.setImageBitmap(picture);
+            imageView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void saveNote() {
+        String text = editText.getText().toString();
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Please enter a note.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        // Convert markdown to plain text for saving
+        String textToSave = MarkdownHelperKt.getHtmlAsText(MarkdownHelperKt.convertMarkdownToHtml(text));
+
+        // Create a folder to save notes
+        File folder = new File(getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), "Notes");
+        if (!folder.exists()) {
+            folder.mkdirs();
+        }
+
+        // Save note as a text file
+        String fileName = "Note_" + new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date()) + ".txt";
+        File file = new File(folder, fileName);
+
+        try {
+            FileOutputStream fos = new FileOutputStream(file);
+            fos.write(textToSave.getBytes());
+
+            // Save image if taken
+            if (picture != null) {
+                String imageName = fileName.replace(".txt", ".jpg");
+                File imageFile = new File(folder, imageName);
+                FileOutputStream imageFos = new FileOutputStream(imageFile);
+                picture.compress(Bitmap.CompressFormat.JPEG, 100, imageFos);
+                imageFos.close();
+            }
+
+            fos.close();
+            Toast.makeText(this, "Note saved!", Toast.LENGTH_SHORT).show();
+        } catch (IOException e) {
+            e.printStackTrace();
+            Toast.makeText(this, "Failed to save note.", Toast.LENGTH_SHORT).show();
+        }
+    }
+}
+Alright, let's tackle this problem step by step. So, the issue we're looking at is about Android applications losing user data when the focused screen is interrupted. Specifically, if a user is filling out a form or entering data in an Activity or Fragment and something interrupts the app, like a phone call or switching apps, the data they've entered might get lost. This is a common problem in Android development, and it's important to handle it properly to ensure a good user experience.  The solution provided involves using two methods: `onSaveInstanceState` and `onRestoreInstanceState`. These methods are part of Android's lifecycle callbacks and are designed to save and restore the state of an Activity or Fragment when it's destroyed and recreated, which can happen during configuration changes or when the system needs to free up memory.  Looking at the first example, there's an `EditText` where the user enters their email. Without any state saving, if the Activity is destroyed, the email text would be lost. The fix involves overriding `onSaveInstanceState` to save the email text into a `Bundle` and then overriding `onRestoreInstanceState` to retrieve that text and set it back into the `EditText`. This ensures that even if the Activity is recreated, the user's input is preserved.  In the second example, there's a `Fragment` that doesn't handle configuration changes, which could also lead to data loss. The fix here is to use `setRetainInstance(true)` in the `onCreate` method of the Fragment. This tells Android to retain the Fragment instance across configuration changes, so any data stored in the Fragment isn't lost.  Now, let's apply this understanding to the provided code. The code is for a `MainActivity` in an Android app. It includes an `EditText` for user input, an `ImageView` to display a picture taken with the camera, and buttons to take a picture, save a note, and view notes.  First, I'll check if the `EditText`'s content is being saved and restored. In the current code, there's no implementation of `onSaveInstanceState` or `onRestoreInstanceState`. This means that if the Activity is destroyed, any text the user has entered will be lost. So, there's a potential performance issue here.  Next, I'll look at the `ImageView` and the `Bitmap` that's used to display the picture. The `Bitmap` is stored in a class variable, which is good because it retains the image data even if the Activity is recreated. However, if the device is low on memory, Android might garbage collect the `Bitmap`, leading to a loss of the image. To prevent this, the image should be saved to persistent storage or the `Bundle` in `onSaveInstanceState`.  Also, the `saveNote` method saves the note and image to external storage, which is a good practice. However, during normal operation, if the user hasn't saved the note yet and the Activity is destroyed, the unsaved data in the `EditText` and `ImageView` would still be lost.  To fix these issues, I'll need to implement `onSaveInstanceState` to save the text from the `EditText` and the `Bitmap` (or at least a reference to it), and then restore them in `onRestoreInstanceState`. Additionally, for the `Bitmap`, it might be more efficient to save it to a file and store the file path in the `Bundle` rather than trying to save the entire `Bitmap` object, which can be large.  Moreover, the `Fragment` example suggests that if this Activity uses Fragments, they should be configured to retain their instances across configuration changes to prevent data loss within Fragments.  In summary, the current code doesn't handle saving and restoring the state of the `EditText` and `ImageView` properly, which means there's a performance issue related to data loss during Activity destruction and recreation.   Exists

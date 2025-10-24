@@ -1,0 +1,138 @@
+
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing such issue:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    /*  _____ _
+ * |_   _| |_  _ _ ___ ___ _ __  __ _
+ *   | | | ' \| '_/ -_) -_) '  \/ _` |_
+ *   |_| |_||_|_| \___\___|_|_|_\__,_(_)
+ *
+ * Threema for Android
+ * Copyright (c) 2019-2024 Threema GmbH
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License, version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package ch.threema.app.asynctasks;
+
+import android.os.AsyncTask;
+
+import java.util.Iterator;
+import java.util.Set;
+
+import androidx.fragment.app.FragmentManager;
+import ch.threema.app.R;
+import ch.threema.app.ThreemaApplication;
+import ch.threema.app.dialogs.CancelableHorizontalProgressDialog;
+import ch.threema.app.services.ContactService;
+import ch.threema.app.utils.DialogUtil;
+import ch.threema.storage.models.ContactModel;
+
+public class DeleteContactAsyncTask extends AsyncTask<Void, Integer, Integer> {
+	private static final String DIALOG_TAG_DELETE_CONTACT = "dc";
+
+	private final Set<ContactModel> contacts;
+	private final ContactService contactService;
+	private final FragmentManager fragmentManager;
+	private final DeleteContactsPostRunnable runOnCompletion;
+	private boolean cancelled = false;
+
+	public static class DeleteContactsPostRunnable implements Runnable {
+		protected Integer failed;
+
+		protected void setFailed(Integer failed) {
+			this.failed = failed;
+		}
+
+		@Override
+		public void run() {}
+	}
+
+	public DeleteContactAsyncTask(FragmentManager fragmentManager,
+	                              Set<ContactModel> contacts,
+	                              ContactService contactService,
+	                              DeleteContactsPostRunnable runOnCompletion) {
+
+		this.contacts = contacts;
+		this.contactService = contactService;
+		this.fragmentManager = fragmentManager;
+		this.runOnCompletion = runOnCompletion;
+	}
+
+	@Override
+	protected void onPreExecute() {
+		CancelableHorizontalProgressDialog dialog = CancelableHorizontalProgressDialog.newInstance(R.string.deleting_contact, R.string.cancel, contacts.size());
+		dialog.setOnCancelListener((dialog1, which) -> cancelled = true);
+		dialog.show(fragmentManager, DIALOG_TAG_DELETE_CONTACT);
+
+		ThreemaApplication.onAndroidContactChangeLock.lock();
+	}
+
+	@Override
+	protected Integer doInBackground(Void... params) {
+		int failed = 0, i = 0;
+		Iterator<ContactModel> checkedItemsIterator = contacts.iterator();
+		while (checkedItemsIterator.hasNext() && !cancelled) {
+			publishProgress(i++);
+
+			ContactModel contact = checkedItemsIterator.next();
+
+			if (contact == null || !contactService.remove(contact)) {
+				failed++;
+			}
+		}
+		return failed;
+	}
+
+	@Override
+	protected void onProgressUpdate(Integer... index) {
+		DialogUtil.updateProgress(fragmentManager, DIALOG_TAG_DELETE_CONTACT, index[0] + 1);
+	}
+
+	@Override
+	protected void onPostExecute(Integer failed) {
+		DialogUtil.dismissDialog(fragmentManager, DIALOG_TAG_DELETE_CONTACT, true);
+
+		// note: ContactListener.onRemoved() will be triggered by ContactStore.removeContact()
+
+		if (runOnCompletion != null) {
+			runOnCompletion.setFailed(failed);
+			runOnCompletion.run();
+		}
+
+		ThreemaApplication.onAndroidContactChangeLock.unlock();
+	}
+
+	@Override
+	protected void onCancelled(Integer integer) {
+		super.onCancelled(integer);
+
+		// Release the lock just in case this async task was cancelled
+		ThreemaApplication.onAndroidContactChangeLock.unlock();
+	}
+}
+
+Alright, so I'm trying to figure out whether the provided code has a performance issue called "LeakingThread." From what I understand, a LeakingThread happens when an Activity starts a thread and doesn't properly stop it, causing the thread to remain in memory and waste app resources. The GC can't collect it because it's a root object.  Looking at the code, it's an Android AsyncTask called DeleteContactAsyncTask. AsyncTasks are used for background operations, right? They handle things in the background and update the UI on the main thread.  In the code, the AsyncTask is defined with doInBackground, onPreExecute, onProgressUpdate, onPostExecute, and onCancelled methods. The key here is to see if the thread is being managed correctly.  I remember that AsyncTasks in Android are managed by the system, and they should handle their own thread management. When an AsyncTask is executed, it starts a new thread, and when it's done, it should clean up properly.  In the provided code, the task starts by showing a progress dialog in onPreExecute and locks something called onAndroidContactChangeLock. Then, in doInBackground, it processes contacts and checks if it's been cancelled. If it is, it stops processing.  In onPostExecute, it dismisses the dialog, runs any post-completion tasks, and unlocks the lock. If the task is cancelled, it also unlocks the lock in onCancelled.  So, the question is: does this AsyncTask properly stop its thread when it's done or cancelled? Since AsyncTasks are designed to handle their own thread lifecycle, and the code here properly cancels and cleans up resources, it seems like the thread should be managed correctly.  I don't see any explicit threads being started without being stopped, which was the issue in the example. The example had a new Thread started in an Activity's onCreate without stopping it, leading to a leak. Here, the AsyncTask is a higher-level construct that should manage its threads properly.  Therefore, I don't think this code has the LeakingThread issue because it's using AsyncTask correctly, with proper cancellation and cleanup.   Does not exist

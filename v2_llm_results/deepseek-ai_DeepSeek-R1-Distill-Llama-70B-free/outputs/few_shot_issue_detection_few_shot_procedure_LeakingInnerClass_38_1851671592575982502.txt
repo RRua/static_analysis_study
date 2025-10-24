@@ -1,0 +1,152 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bubendorf.locusaddon.gsakdatabase.receiver;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.util.Log;
+import android.widget.Toast;
+
+import ch.bubendorf.locusaddon.gsakdatabase.util.GeocacheAsyncTask;
+import ch.bubendorf.locusaddon.gsakdatabase.util.GsakReader;
+import ch.bubendorf.locusaddon.gsakdatabase.util.Pair;
+
+import java.util.List;
+
+import locus.api.android.ActionDisplayPoints;
+import locus.api.objects.extra.Location;
+
+/**
+ * PointLoader
+ *
+ * @author Radim -kuratkoo- Vaculik <kuratkoo@gmail.com>
+ */
+public class PointLoader {
+
+    private static final String TAG = "PointLoader";
+    private static PointLoader instance;
+
+    private Context context;
+    private MapLoadAsyncTask mapLoadAsyncTask;
+
+    public static PointLoader getInstance() {
+        if (instance == null) {
+            instance = new PointLoader();
+        }
+        return instance;
+    }
+
+    private PointLoader() {
+    }
+
+    public void setContext(final Context context) {
+        this.context = context;
+    }
+
+    public void run(final Location center, final Location topLeft, final Location bottomRight) {
+//        Log.d(TAG, "run(" + center + ")");
+        if (mapLoadAsyncTask != null && mapLoadAsyncTask.getStatus() != AsyncTask.Status.FINISHED) {
+            mapLoadAsyncTask.cancel(true);
+        }
+        mapLoadAsyncTask = new MapLoadAsyncTask();
+        mapLoadAsyncTask.execute(center, topLeft, bottomRight);
+    }
+
+    private class MapLoadAsyncTask extends GeocacheAsyncTask {
+
+        @Override
+        protected void onPreExecute() {
+            super.onPreExecute();
+            openDatabases(context);
+        }
+
+        @Override
+        protected Exception doInBackground(final Location... locations) {
+            try {
+                if (isCancelled()) {
+                    return null;
+                }
+
+                final List<Pair> gcCodes = GsakReader.readGCCodes(PointLoader.this.context, this,
+                        db, db2, db3, locations[0], locations[1], locations[2]);
+                packPoints = GsakReader.readGeocaches(this, gcCodes);
+                return null;
+            } catch (final Exception e) {
+                return e;
+            }
+        }
+
+        @Override
+        protected void onPostExecute(final Exception exception) {
+            super.onPostExecute(exception);
+            closeDatabases();
+
+            if (exception != null) {
+//                Log.w(TAG, exception);
+                Toast.makeText(context, "Error: " + exception.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            try {
+                ActionDisplayPoints.INSTANCE.sendPackSilent(PointLoader.this.context, packPoints, false);
+            } catch (final Exception e) {
+                Toast.makeText(PointLoader.this.context, "Error: " + e.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+
+    }
+}
+
+Alright, let's tackle this problem step by step. I'm trying to determine whether the provided Java code has a performance issue related to "LeakingInnerClass," which is described as non-static inner or anonymous classes holding a reference to the outer class, potentially causing memory leaks, especially in Android systems.  First, I'll look at the structure of the code. The main class is `PointLoader`, which is a singleton. Inside `PointLoader`, there's an inner class `MapLoadAsyncTask` that extends `GeocacheAsyncTask`. Since `MapLoadAsyncTask` is declared as a private inner class without the `static` keyword, it is a non-static inner class. According to the issue description, non-static inner classes hold a reference to the enclosing class, which in this case is `PointLoader`.  Now, `PointLoader` is a singleton, which means it's intended to exist throughout the application's lifecycle. If `MapLoadAsyncTask` holds a reference to `PointLoader`, and `PointLoader` is long-lived, this could create a memory leak. The `MapLoadAsyncTask` might prevent the garbage collector from freeing up memory occupied by `PointLoader` even when it's no longer needed.  Looking further, `MapLoadAsyncTask` overrides `onPostExecute`, which updates the UI using `Toast.makeText` and interacts with `ActionDisplayPoints.INSTANCE.sendPackSilent`. These operations suggest that `MapLoadAsyncTask` needs to interact with the `Context` provided by `PointLoader`. However, since `MapLoadAsyncTask` is non-static, it inherently holds a reference to the `PointLoader` instance, which could be problematic.  In the example provided in the issue, the fix involved making the inner class `static` and using a `WeakReference` to the outer class to avoid creating a hard reference. Applying this pattern here would involve modifying `MapLoadAsyncTask` to be `static` and passing a `WeakReference` to `PointLoader` or the `Context` it needs.  However, in the current code, `MapLoadAsyncTask` directly accesses `PointLoader`'s `context` and other fields like `packPoints`. If `MapLoadAsyncTask` is made static, it would no longer have implicit access to these fields, and they would need to be passed explicitly, possibly through the constructor or method parameters.  Another consideration is the use of `AsyncTask`. In Android, if an `AsyncTask` is not properly managed, it can lead to memory leaks, especially if it holds references to Activities or other components that should be garbage collected. While `PointLoader` is a singleton and not an Activity, the principle still applies regarding holding unnecessary references.  In summary, the non-static inner class `MapLoadAsyncTask` holds a reference to the enclosing `PointLoader` instance, which could lead to a memory leak, especially since `PointLoader` is a long-lived singleton. To fix this, `MapLoadAsyncTask` should be made static, and any necessary references should be passed using `WeakReference` to avoid creating a hard link that prevents garbage collection.   Exists

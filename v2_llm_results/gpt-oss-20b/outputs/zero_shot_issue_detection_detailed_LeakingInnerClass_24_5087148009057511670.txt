@@ -1,0 +1,414 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+This file is part of leafdigital kanjirecog.
+
+kanjirecog is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+kanjirecog is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with kanjirecog.  If not, see <http://www.gnu.org/licenses/>.
+
+Copyright 2011 Samuel Marshall.
+*/
+package com.leafdigital.kanji;
+
+/**
+ * Single kanji stroke as represented in floating-point numbers.
+ * <p>
+ * This class has two main functions: first, to represent strokes loaded from
+ * the KanjiVG file as SVG paths, and second, to represent strokes being drawn
+ * by user input. These need to be stored as float values so that they can be
+ * scaled later when all strokes are available.
+ */
+public class InputStroke
+{
+	private float startX, startY, endX, endY;
+
+	/**
+	 * Class to make it easier to read path data.
+	 */
+	private class PathData
+	{
+		private final static int EOL = -1, NUMBER = -2;
+
+		String remaining;
+		private PathData(String path)
+		{
+			this.remaining = path;
+		}
+
+		/**
+		 * Reads the next non-whitespace character.
+		 * @return Character or EOL if end of string or NUMBER if number/comma not letter
+		 */
+		private int readLetter()
+		{
+			int pos = 0;
+			while(true)
+			{
+				if(pos == remaining.length())
+				{
+					return EOL;
+				}
+				char letter = remaining.charAt(pos);
+				if (!Character.isWhitespace(letter))
+				{
+					if(letter == ',' || letter == '-' || letter == '+' || (letter >= '0' && letter <= '9'))
+					{
+						return NUMBER;
+					}
+					remaining = remaining.substring(pos+1);
+					return letter;
+				}
+				pos++;
+			}
+		}
+
+		/**
+		 * Reads the next number, skipping whitespace and comma and +
+		 * @return Number
+		 * @throws IllegalArgumentException If unexpected EOL or invalid number
+		 */
+		private float readNumber()
+		{
+			int start = 0;
+			while(true)
+			{
+				if(start == remaining.length())
+				{
+					throw new IllegalArgumentException("Unexpected EOL before number");
+				}
+				char c = remaining.charAt(start);
+				if(c != ',' && !Character.isWhitespace(c) && c != '+')
+				{
+					break;
+				}
+				start++;
+			}
+
+			int end = start + 1;
+			while(true)
+			{
+				if(end == remaining.length())
+				{
+					break;
+				}
+				char c = remaining.charAt(end);
+				if(c != '.' && (c < '0' || c > '9'))
+				{
+					break;
+				}
+				end++;
+			}
+
+			String number = remaining.substring(start, end);
+			remaining = remaining.substring(end);
+
+			try
+			{
+				return Float.parseFloat(number);
+			}
+			catch(NumberFormatException e)
+			{
+				throw new IllegalArgumentException("Invalid number: " + number);
+			}
+		}
+
+	}
+
+	/**
+	 * Constructs from an SVG path. The full SVG path sequence is not accepted.
+	 * Instead all paths must begin with a single M or m followed by commands from
+	 * the following list: "CcSsZz"
+	 * @param svgPath SVG path string
+	 * @throws IllegalArgumentException If string can't be parsed
+	 */
+	public InputStroke(String svgPath) throws IllegalArgumentException
+	{
+		PathData data = new PathData(svgPath);
+
+		// Read initial M
+		int initial = data.readLetter();
+		if(initial != 'M' && initial != 'm')
+		{
+			throw new IllegalArgumentException("Path must start with M");
+		}
+
+		// Read start co-ordinates (note: 'm' is not really relative at start
+		// of path, so treated the same as M; see SVG spec)
+		startX = data.readNumber();
+		startY = data.readNumber();
+
+		// Handle all other commands
+		float x = startX, y = startY;
+		int lastCommand = -1;
+		loop: while(true)
+		{
+			int command = data.readLetter();
+			if(command == PathData.NUMBER)
+			{
+				if(lastCommand == -1)
+				{
+					throw new IllegalArgumentException("Expecting command, not number");
+				}
+				command = lastCommand;
+			}
+			else
+			{
+				lastCommand = command;
+			}
+			switch(command)
+			{
+			case PathData.EOL :
+				break loop; // End of line
+			case 'c' :
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				x += data.readNumber();
+				y += data.readNumber();
+				break;
+			case 'C' :
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				data.readNumber();
+				x = data.readNumber();
+				y = data.readNumber();
+				break;
+			case 's' :
+				data.readNumber();
+				data.readNumber();
+				x += data.readNumber();
+				y += data.readNumber();
+				break;
+			case 'S' :
+				data.readNumber();
+				data.readNumber();
+				x = data.readNumber();
+				y = data.readNumber();
+				break;
+			case 'z' :
+			case 'Z' :
+				x = startX;
+				y = startY;
+				break;
+			default :
+				throw new IllegalArgumentException("Unexpected path command: "
+					+	(char)command);
+			}
+		}
+
+		endX = x;
+		endY = y;
+	}
+
+	/**
+	 * Constructs from raw data.
+	 * @param startX Start position (x) 0-1
+	 * @param startY Start position (y) 0-1
+	 * @param endX End position (x) 0-1
+	 * @param endY End position (y) 0-1
+	 */
+	public InputStroke(float startX, float startY, float endX, float endY)
+	{
+		this.startX = startX;
+		this.endX = endX;
+		this.startY = startY;
+		this.endY = endY;
+	}
+
+	/**
+	 * @return Start X position
+	 */
+	public float getStartX()
+	{
+		return startX;
+	}
+
+	/**
+	 * @return End X position
+	 */
+	public float getEndX()
+	{
+		return endX;
+	}
+
+	/**
+	 * @return Start Y position
+	 */
+	public float getStartY()
+	{
+		return startY;
+	}
+
+	/**
+	 * @return End Y position
+	 */
+	public float getEndY()
+	{
+		return endY;
+	}
+
+	/**
+	 * Normalises an array of strokes by converting their co-ordinates to range
+	 * from 0 to 1 in each direction. If the stroke bounding rectangle
+	 * has width or height 0, this will be handled so that it is at 0.5 in
+	 * the relevant position.
+	 * <p>
+	 * This works by constructing new stroke objects; strokes are final.
+	 * @param strokes Stroke array to convert
+	 * @return Resulting converted array
+	 */
+	public static Stroke[] normalise(InputStroke[] strokes)
+	{
+		// Find range
+		float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE,
+			maxX = Float.MIN_VALUE, maxY = Float.MIN_VALUE;
+		for(InputStroke stroke : strokes)
+		{
+			if(stroke.startX < minX)
+			{
+				minX = stroke.startX;
+			}
+			if(stroke.startX > maxX)
+			{
+				maxX = stroke.startX;
+			}
+			if(stroke.startY < minY)
+			{
+				minY = stroke.startY;
+			}
+			if(stroke.startY > maxY)
+			{
+				maxY = stroke.startY;
+			}
+
+			if(stroke.endX < minX)
+			{
+				minX = stroke.endX;
+			}
+			if(stroke.endX > maxX)
+			{
+				maxX = stroke.endX;
+			}
+			if(stroke.endY < minY)
+			{
+				minY = stroke.endY;
+			}
+			if(stroke.endY > maxY)
+			{
+				maxY = stroke.endY;
+			}
+		}
+
+		// Adjust max/min to avoid divide by zero
+		if(abs(minX - maxX) < 0.0000000001f)
+		{
+			// Adjust by 1% of height
+			float adjust = abs(minY - maxY) / 100f;
+			if(adjust < 0.0000000001f)
+			{
+				adjust = 0.1f;
+			}
+			minX -= adjust;
+			maxX += adjust;
+		}
+		if(abs(minY - maxY) < 0.0000000001f)
+		{
+			// Adjust by 1% of width
+			float adjust = abs(minX - maxX) / 100f;
+			if(adjust < 0.0000000001f)
+			{
+				adjust = 0.1f;
+			}
+
+			minY -= adjust;
+			maxY += adjust;
+		}
+
+		// Now sort out a maximum scale factor, so that very long/thin kanji
+		// don't get stretched to square
+		float xRange = abs(minX - maxX), yRange = abs(minY - maxY);
+		if(xRange > 5f * yRange)
+		{
+			float adjust = (xRange - yRange) / 2;
+			minY -= adjust;
+			maxY += adjust;
+		}
+		else if(yRange > 5f * xRange)
+		{
+			float adjust = (yRange - xRange) / 2;
+			minX -= adjust;
+			maxX += adjust;
+		}
+
+		// Convert all points according to range
+		Stroke[] output = new Stroke[strokes.length];
+		for(int i=0; i<strokes.length; i++)
+		{
+			output[i] = new Stroke(
+				(strokes[i].startX - minX) / (maxX - minX),
+				(strokes[i].startY - minY) / (maxY - minY),
+				(strokes[i].endX - minX) / (maxX - minX),
+				(strokes[i].endY - minY) / (maxY - minY));
+		}
+
+		return output;
+	}
+
+	private static float abs(float value)
+	{
+		return value < 0 ? -value : value;
+	}
+
+	@Override
+	public String toString()
+	{
+		return "[" + startX + "," + startY + ":" + endX + "," + endY + "]";
+	}
+}
+
+
+    Identify any of these issues:
+    NoLowMemoryResolver: When the Android system is running low on memory, the system calls the method onLowMemory() of running activities, which are supposed to trim their memory usage. If this method is not implemented by the activity, the Android system kills the process in order to free memory, and can cause an abnormal termination of programs 
+LeakingInnerClass: In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+UnsuitedLRUCacheSize: in Android, a cache can be used to store frequently used objects with the Least Recently Used (LRU) API. The code smell occurs when the LRU is initialized without checking the available memory via the getMemoryClass() method. The available memory may vary considerably according to the device so it is necessary to adapt the cache size to the available memory
+HashmapUsage: the usage of HashMap is inadvisable when managing small sets in Android. Using HashMaps entails the auto-boxing process where primitive types are converted into generic objects. The issue is that generic objects are much larger than primitive types, 16 and 4 bytes, respectively. Therefore, the framework recommends using the SparseArray data structure that is more memory-eﬃcient
+Overdraw: If you set a background drawable on a root view, then you should use a custom theme where the theme background is null. Otherwise, the theme background will be painted first, only to have your custom background completely cover it. this is called “overdraw”. NOTE: This detector relies on figuring out which layouts are associated with which activities based on scanning the Java code, and it's currently doing that using an inexact pattern matching algorithm. Therefore, it can incorrectly conclude which activity the layout is associated with and then wrongly complain that a background-theme is hidden. If you want your custom background on multiple pages, then you should consider making a custom theme with your custom background and just using that theme instead of a root element background. Of course it's possible that your custom drawable is translucent and you want it to be mixed with the background. However, you will get better performance if you pre-mix the background with your drawable and use that resulting image or color as a custom theme background instead.
+UIOverdraw: a UI Overdraw is a situation where a pixel of the screen is drawn many times in the same frame. This happens when the UI design consists of unneeded overlapping layers, e.g., hidden backgrounds. To avoid such situations, the canvas.quickreject() API should be used to define the view boundaries that are drawable
+InvalidatewithoutRect: refers to a code smell that arises when rect to be redrawn is not specified while invalidating the view
+UnsupportedHardwareAcceleration: On Android, most of the drawing operations are executed in the GPU. Rare drawing operations that are executed in the CPU, e.g., drawPath method in android.graphics.Canvas, should be avoided to reduce CPU load
+HeavyAsyncTask: refers to a code smell that arises when heavy operations are carried out inside an Async Task. Heavy operation is considered to be any operation that has computational complexity of greater than 10 (McConnel S. Code Complete).
+HeavyServiceStart: refers to a code smell that arises when heavy operations are carried out inside a Service
+HeavyBroadcastReceiver: refers to a code smell that arises when heavy operations are carried out inside a onRecieve() function of Broadcast Receiver
+BitmapFormatUsage: Bitmap Format Usage is a code smell that arises when images are represented as Bitmaps which is memory intensive function.
+UnclosedCloseable: A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+CameraLeak: android.hardware.Camera - Keeping the camera active without using it
+MediaLeak: Keeping the media recorder active without using it
+LeakingThread: In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+LeakingHandler: Since this Handler is declared as an inner class, it may prevent the outer class from being garbage collected. If the Handler is using a Looper or MessageQueue for a thread other than the main thread, then there is no issue. If the Handler is using the Looper or MessageQueue of the main thread, you need to fix your Handler declaration, as follows: Declare the Handler as a static class. In the outer class, instantiate a WeakReference to the outer class and pass this object to your Handler when you instantiate the Handler. Make all references to members of the outer class using the WeakReference object.
+DataTransmissionWithoutCompression: The smell arises when a method transmits a ﬁle over a network infrastructure without compressing it, causing an overhead of communication [18]. ADOCTOR detects the smell if a method performs an Http request involving an instance of the class File without using a compression library such as ZLIB2 or the APACHE HTTP CLIENT3.
+VacuousBackgroundService: refers to an energy bug that arises when a service consumes resources in the background. Hence, a service should be stopped before the application goes to background in onStop method
+LifecycleContainment: refers to a code smell that arises when a listener is registered but not unregistered from activity
+EarlyResourceBinding: refers to code smell that arises when heavy resources such as database connections, Camera, Media Player and Location Manager are initialized before they need to be used
+ImmortalityBug: refers to an energy bug that arises when an application re-spawns when it is not opened by the user. To detect this issues, calls to start a foreground operation like activity are removed from background operations like Services
+RigidAlarmManager: The AlarmManager class allows to execute operations at speciﬁc moments. Obviously, an Alarm Manager-triggered operation wakes- up the phone, possibly threatening the energy and memory efﬁciency of the app. It is recommended to use the AlarmManager.setInexactRepeating method, which ensures that the system is able to bundle several updates together [18]. Therefore, a code smell is identiﬁed by our detector if a class using an instance of AlarmManager does not deﬁne the method setInexactRepeating.
+InefficientSQLQuery: In Android, the use of a SQL query is discouraged as it introduces overhead, while other solutions should be preferred (e.g., using webservices) [18]. If a method deﬁnes a JDBC connection and sends an SQL query to a remote server, the smell is identiﬁed.
+DebuggableRelease: In Android, the attribute android:debuggable of the AndroidManifest ﬁle is set during the development for debugging an app. Leaving the attribute true when the app is released is a major security threat since every external app can have full access to the source code. In this case, the detector simply parses the AndroidManifest ﬁle looking for the android:debuggable properties. If it is explicitly set to true, the smell is detected.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+The endpoint d01ebfcec65e.ngrok-free.app is offline.
+
+ERR_NGROK_3200

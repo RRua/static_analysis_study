@@ -1,0 +1,746 @@
+
+    Given the following performance issue:
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.valento.vtucslabmanual.main;
+
+import android.annotation.TargetApi;
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.util.Log;
+import android.view.DragEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.widget.Button;
+
+import com.valento.vtucslabmanual.helper.Helper;
+import com.valento.vtucslabmanual.helper.ToHtml;
+import com.valento.vtucslabmanual.util.SystemUiHider;
+
+import java.io.File;
+import java.lang.reflect.Method;
+
+import blink9.com.vtucslabmanual.R;
+
+
+public class DisplayActivityBk extends Activity {
+
+    private boolean isDragged = false;
+    //to set the theme to back or white
+    private boolean isDarkTheme = false;
+
+    //File to display;
+    private String fileName = null;
+    private String path = null;
+
+    WebView markdownView=null;
+
+    Button dayNight=null;
+
+    /**
+     * Whether or not the system UI should be auto-hidden after
+     * {@link #AUTO_HIDE_DELAY_MILLIS} milliseconds.
+     */
+    private static final boolean AUTO_HIDE = true;
+
+    /**
+     * If {@link #AUTO_HIDE} is set, the number of milliseconds to wait after
+     * user interaction before hiding the system UI.
+     */
+
+    private static final int AUTO_HIDE_DELAY_MILLIS = 3000;
+
+    /**
+     * If set, will toggle the system UI visibility upon interaction. Otherwise,
+     * will show the system UI visibility upon interaction.
+     */
+    private static final boolean TOGGLE_ON_CLICK = true;
+
+    /**
+     * The flags to pass to {@link com.valento.vtucslabmanual.util.SystemUiHider#getInstance}.
+     */
+    private static final int HIDER_FLAGS = SystemUiHider.FLAG_HIDE_NAVIGATION;
+
+    /**
+     * The instance of the {@link com.valento.vtucslabmanual.util.SystemUiHider} for this activity.
+     */
+    private SystemUiHider mSystemUiHider;
+    String htmlText;
+    WebSettings webSettings = null;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_display);
+
+
+        Intent intent = getIntent();
+
+        fileName = intent.getStringExtra("filename");
+        path = intent.getStringExtra("path");
+
+        dayNight = (Button) findViewById(R.id.disp_btn_day_night);
+
+
+
+        final View controlsView = findViewById(R.id.fullscreen_content_controls);
+        markdownView = (WebView) findViewById(R.id.webView);
+        webSettings = markdownView.getSettings();
+
+        ToHtml toHtmlObj = new ToHtml(this);
+        htmlText = toHtmlObj.parseMarkDown(path + File.separator + fileName);
+        String preText = "<html><head>"
+                + "<style type=\"text/css\">body{color: #fff; background-color: #000;}"
+                + "</style></head>"
+                + "<body>";
+        String postText = "</body></html>";
+
+        htmlText = preText + htmlText + postText;
+        markdownView.loadDataWithBaseURL("file:///android_asset/theme/", htmlText, "text/html", "UTF-8", null);
+
+
+        // Set up an instance of SystemUiHider to control the system UI for
+        // this activity.
+
+        mSystemUiHider = SystemUiHider.getInstance(this, markdownView, HIDER_FLAGS);
+        mSystemUiHider.setup();
+        mSystemUiHider.setOnVisibilityChangeListener(new SystemUiHider.OnVisibilityChangeListener() {
+            // Cached values.
+
+
+            int mControlsHeight;
+            int mShortAnimTime;
+
+            @Override
+            @TargetApi(Build.VERSION_CODES.HONEYCOMB_MR2)
+            public void onVisibilityChange(boolean visible) {
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB_MR2) {
+                    // If the ViewPropertyAnimator API is available
+                    // (Honeycomb MR2 and later), use it to animate the
+                    // in-layout UI controls at the bottom of the
+                    // screen.
+                    if (mControlsHeight == 0) {
+                        mControlsHeight = controlsView.getHeight();
+                    }
+                    if (mShortAnimTime == 0) {
+                        mShortAnimTime = getResources().getInteger(
+                                android.R.integer.config_shortAnimTime);
+                    }
+
+
+                    controlsView.animate()
+                            .translationY(visible ? 0 : mControlsHeight)
+                            .setDuration(mShortAnimTime);
+                } else {
+                    // If the ViewPropertyAnimator APIs aren't
+                    // available, simply show or hide the in-layout UI
+                    // controls.
+                    controlsView.setVisibility(visible ? View.VISIBLE : View.GONE);
+                }
+
+                if (visible && AUTO_HIDE) {
+                    // Schedule a hide().
+                    delayedHide(AUTO_HIDE_DELAY_MILLIS);
+                }
+            }
+        });
+
+
+
+
+
+        // Set up the user interaction to manually show or hide the system UI.
+      /* markdownView.setOnClickListener(new View.OnClickListener() {
+           @Override
+           public void onClick(View view) {
+
+               Log.d("hello","clicked");
+               if (TOGGLE_ON_CLICK) {
+                   mSystemUiHider.toggle();
+               } else {
+                   mSystemUiHider.show();
+               }
+
+           }
+       });
+*/
+
+
+
+        markdownView.setOnDragListener(new View.OnDragListener() {
+            @Override
+            public boolean onDrag(View view, DragEvent dragEvent) {
+
+                if (dragEvent.getAction() == DragEvent.ACTION_DRAG_STARTED) {
+                    Log.d("hello", "dragged");
+                }
+                return false;
+            }
+        });
+
+
+    }
+
+
+
+    private void toggleTheme(){
+        try {
+            Class clsWebSettingsClassic;
+            clsWebSettingsClassic = getClassLoader().loadClass("android.webkit.WebSettingsClassic");
+            Method md = clsWebSettingsClassic.getMethod("setProperty", String.class, String.class);
+
+            if(isDarkTheme) {
+                md.invoke(markdownView.getSettings(), "inverted", String.valueOf(!isDarkTheme));
+                md.invoke(markdownView.getSettings(), "inverted_contrast", "1");
+                dayNight.setText("Day Mode");
+                isDarkTheme =false;
+            }else{
+                md.invoke(markdownView.getSettings(), "inverted", String.valueOf(!isDarkTheme));
+                md.invoke(markdownView.getSettings(), "inverted_contrast", "1");
+                dayNight.setText("Night Mode");
+                isDarkTheme =true;
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+
+    public void btnDayNightOnClick(View view){
+        toggleTheme();
+        if (AUTO_HIDE) {
+            delayedHide(AUTO_HIDE_DELAY_MILLIS);
+        }
+
+
+    }
+
+    public void btnFontDownOnClick(View view){
+        webSettings.setDefaultFontSize(webSettings.getDefaultFontSize()-2);
+        if (AUTO_HIDE) {
+            delayedHide(AUTO_HIDE_DELAY_MILLIS);
+        }
+    }
+
+    public void btnFontUpOnClick(View view){
+        webSettings.setDefaultFontSize(webSettings.getDefaultFontSize()+2);
+        if (AUTO_HIDE) {
+            delayedHide(AUTO_HIDE_DELAY_MILLIS);
+        }
+    }
+
+    @Override
+    protected void onPostCreate(Bundle savedInstanceState) {
+        super.onPostCreate(savedInstanceState);
+
+        // Trigger the initial hide() shortly after the activity has been
+        // created, to briefly hint to the user that UI controls
+        // are available.
+        delayedHide(100);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Helper.loadPreferences(this);
+
+        isDarkTheme = !Helper.THEME.equals("Day");
+        //set the theme of the display (Dark theme or Light theme)
+        toggleTheme();
+
+      /*
+        font family
+        normal (Droid Sans), serif (Droid Serif), and monospace (Droid Sans Mono).
+       */
+
+        if(Helper.FONT == 0){
+            webSettings.setFixedFontFamily("monospace");
+        }else if(Helper.FONT == 1){
+            webSettings.setFixedFontFamily("normal");
+        }else{
+            webSettings.setFixedFontFamily("serif");
+        }
+
+        //set Font size
+        webSettings.setDefaultFontSize(Helper.FONT_SIZE);
+
+
+        if(Helper.AUTO_SLEEP_DISABLED){
+            getWindow().setFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON, WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+
+
+    }
+
+
+    Handler mHideHandler = new Handler();
+    Runnable mHideRunnable = new Runnable() {
+        @Override
+        public void run() {
+            mSystemUiHider.hide();
+        }
+    };
+
+    /**
+     * Schedules a call to hide() in [delay] milliseconds, canceling any
+     * previously scheduled calls.
+     */
+    private void delayedHide(int delayMillis) {
+        mHideHandler.removeCallbacks(mHideRunnable);
+        mHideHandler.postDelayed(mHideRunnable, delayMillis);
+    }
+}
+
+Does not exist
+    Given the following performance issue:
+    LeakingThread
+    In Android programming a thread is a garbage collector (GC) root. The GC does not collect the root bjects and, therefore, if a thread is not adequately stopped it can remain in memory for all the execution of the application, causing an abuse of the memory of the app. If an Activity starts a thread and does not stop it this is considered a design ﬂaw [18]. ADOCTOR detects this smell if a method of an Activity class starts a thread without stopping it through the stop method.
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData(); 
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+// Lifecycle-aware:
+HandlerThread handlerThread = new HandlerThread("Processor");
+handlerThread.start();
+handler = new Handler(handlerThread.getLooper());
+handler.post(() -> processData());
+
+void onDestroy() {
+    handlerThread.quitSafely();
+}
+
+
+Example 2:
+// In Activity:
+void onCreate() {
+    new Thread(() -> {
+        while (true) processData();
+    }).start();
+}
+
+
+
+Expected fix:
+
+
+
+val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+fun startProcessing() {
+    scope.launch {
+        processData()
+    }
+}
+
+override fun onCleared() {
+    scope.cancel()
+}
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.lun.chin.aicamera;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ImageReader;
+import android.util.Size;
+import android.widget.Toast;
+
+import com.lun.chin.aicamera.env.ImageUtils;
+import com.lun.chin.aicamera.env.Logger;
+
+import java.io.IOException;
+import java.util.List;
+
+public class DetectorActivity extends CameraActivity implements ImageReader.OnImageAvailableListener {
+    private static final Logger LOGGER = new Logger();
+
+    private static final boolean SAVE_PREVIEW_BITMAP = false;
+
+    // Minimum detection confidence to track a detection.
+    private static final float MINIMUM_CONFIDENCE = 0.4f;
+
+    private static final Size DESIRED_PREVIEW_SIZE = new Size(640, 480);
+
+    private Classifier mDetector;
+    private Classifier mClassifier;
+
+    private Integer mSensorOrientation;
+
+    private Bitmap mRgbFrameBitmap = null;
+    private Bitmap mOriginalBitmap = null;
+    private Bitmap mDisplayBitmap = null;
+    private Bitmap mInferenceBitmap = null;
+
+    private Bitmap mRgbPreviewBitmap = null;
+    private Bitmap mCroppedPreviewBitmap = null;
+
+    private int mDisplayWidth;
+    private int mDisplayHeight;
+    private int mInferenceWidth;
+    private int mInferenceHeight;
+
+    private byte[] mLuminanceCopy;
+
+    private Matrix mFrameToCropTransform;
+    private Matrix mCropToFrameTransform;
+    private Matrix mFrameToClassifyTransform;
+
+    private long mTimestamp = 0;
+    private long mLastProcessingTimeMs;
+    private boolean mComputingDetection = false;
+    private boolean mInitialised = false;
+
+    private OverlayView mTrackingOverlay;
+
+    // These are for the real time classifier.
+    private static final int INPUT_SIZE = 224;
+    private static final int IMAGE_MEAN = 117;
+    private static final float IMAGE_STD = 1;
+    private static final String INPUT_NAME = "input";
+    private static final String OUTPUT_NAME = "output";
+
+    private static final String CLASSIFIER_MODEL_FILE =
+            "file:///android_asset/tensorflow_inception_graph.pb";
+    private static final String CLASSIFIER_LABELS_FILE =
+            "file:///android_asset/imagenet_comp_graph_label_strings.txt";
+
+    // DeepLab Config
+    private static final String DEEPLAB_MODEL_FILE =
+            "file:///android_asset/deeplabv3_mobilenetv2_pascal_mod.pb";
+    private static final int DEEPLAB_IMAGE_SIZE = 513;
+
+    // ShuffleSeg configs
+    private static final String SHUFFLESEG_MODEL_FILE = "file:///android_asset/shuffleseg_human_cat_dog_39618.pb";
+    private static final String SHUFFLESEG_INPUT_NAME = "image_tensor";
+    private static final String[] SHUFFLESEG_OUTPUT_NAMES = { "output_mask" };
+    private static final int MAX_SIZE = 500; // Length of the longest edge.
+
+    // Default post processing settings.
+    private final int mBlurAmount = 11;
+    private final boolean mGrayscale = true;
+
+    @Override
+    public void onPreviewSizeChosen(final Size size, final int rotation) {
+        if (!mInitialised) {
+            initialiseDetectors();
+        }
+
+        mPreviewWidth = size.getWidth();
+        mPreviewHeight = size.getHeight();
+
+        mSensorOrientation = rotation - getScreenOrientation();
+
+        LOGGER.i("Camera orientation relative to screen canvas: %d", mSensorOrientation);
+        LOGGER.i("Initializing at size %dx%d", mPreviewWidth, mPreviewHeight);
+
+        mRgbPreviewBitmap = Bitmap.createBitmap(mPreviewWidth, mPreviewHeight, Bitmap.Config.ARGB_8888);
+        mCroppedPreviewBitmap = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888);
+
+        mFrameToClassifyTransform = ImageUtils.getTransformationMatrix(
+                mPreviewWidth, mPreviewHeight,
+                INPUT_SIZE, INPUT_SIZE,
+                mSensorOrientation, true);
+    }
+
+    @Override
+    public void onPictureSizeChosen(final Size size, final int rotation) {
+        if (!mInitialised) {
+            initialiseDetectors();
+        }
+
+        mSensorOrientation = rotation - getScreenOrientation();
+        Size preferredSize = ImageManager.getPreferredImageSize();
+
+        mPictureWidth = size.getWidth();
+        mPictureHeight = size.getHeight();
+
+        float scaleFactor = Math.max(preferredSize.getHeight(), preferredSize.getWidth()) /
+                (float)Math.max(mPictureWidth, mPictureHeight);
+
+        mDisplayWidth = Math.round(scaleFactor * mPictureWidth);
+        mDisplayHeight = Math.round(scaleFactor * mPictureHeight);
+
+        if (Math.abs(rotation) == 90) {
+            int temp = mDisplayHeight;
+            mDisplayHeight = mDisplayWidth;
+            mDisplayWidth = temp;
+        }
+
+        float scaleFactor2 = MAX_SIZE / (float)Math.max(mDisplayWidth, mDisplayHeight);
+        mInferenceWidth = Math.round(scaleFactor2 * mDisplayWidth);
+        mInferenceHeight = Math.round(scaleFactor2 * mDisplayHeight);
+
+        mRgbFrameBitmap = Bitmap.createBitmap(mPictureWidth, mPictureHeight, Bitmap.Config.ARGB_8888);
+        mDisplayBitmap = Bitmap.createBitmap(mDisplayWidth, mDisplayHeight, Bitmap.Config.ARGB_8888);
+        mInferenceBitmap = Bitmap.createBitmap(mInferenceWidth, mInferenceHeight, Bitmap.Config.ARGB_8888);
+
+        mCropToFrameTransform = new Matrix();
+        mFrameToCropTransform = ImageUtils.getTransformationMatrix(
+                mPictureWidth, mPictureHeight,
+                mPictureWidth, mPictureHeight,
+                mSensorOrientation, true);
+
+        mFrameToCropTransform.invert(mCropToFrameTransform);
+    }
+
+    private void initialiseDetectors() {
+        try {
+            if (mDetector == null) {
+                mDetector =
+                        SegmentationModel.Create(
+                                getAssets(),
+                                SHUFFLESEG_MODEL_FILE,
+                                "",
+                                SHUFFLESEG_INPUT_NAME,
+                                SHUFFLESEG_OUTPUT_NAMES);
+            }
+
+            mInitialised = true;
+        } catch (final IOException e) {
+            LOGGER.e("Exception initializing classifier!", e);
+            Toast toast =
+                    Toast.makeText(
+                            getApplicationContext(),
+                            "Classifier could not be initialized",
+                            Toast.LENGTH_SHORT);
+            toast.show();
+            finish();
+        }
+    }
+
+    protected void processPreview() {
+        readyForNextPreviewImage();
+    }
+
+    @Override
+    protected void processImage() {
+        LOGGER.i("Process still");
+
+        runInBackground(new Runnable() {
+            @Override
+            public void run() {
+                final String filename = mFilename;
+
+                /*
+                mRgbFrameBitmap = BitmapFactory.decodeResource(getResources(), R.drawable.nayeon);
+                mPictureHeight = mRgbFrameBitmap.getHeight();
+                mPictureWidth = mRgbFrameBitmap.getWidth();
+                */
+
+                // Different ways of retrieving the image depending on the API used.
+                if (mUseCamera2API) {
+                    mRgbFrameBitmap.setPixels(
+                            getRgbBytes(), 0, mPictureWidth, 0, 0, mPictureWidth, mPictureHeight);
+                } else {
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inMutable = true;
+                    byte[] bytes = getPictureBytes();
+                    mRgbFrameBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                }
+
+                long start = System.nanoTime();
+
+                // Rotate image to the correct orientation.
+                mOriginalBitmap = Bitmap.createBitmap(mRgbFrameBitmap,
+                        0,
+                        0,
+                        mRgbFrameBitmap.getWidth(),
+                        mRgbFrameBitmap.getHeight(),
+                        mFrameToCropTransform,
+                        true);
+
+                mRgbFrameBitmap.recycle();
+
+                // Resize to a smaller image for faster post processing. The size is large enough to
+                // still look good for the resolution of the screen.
+                mDisplayBitmap = Bitmap.createScaledBitmap(mOriginalBitmap, mDisplayWidth, mDisplayHeight, true);
+
+                // Resize to a smaller image for faster inference.
+                mInferenceBitmap = Bitmap.createScaledBitmap(mDisplayBitmap, mInferenceWidth, mInferenceHeight, true);
+
+                readyForNextImage();
+
+                final long mid1 = System.nanoTime();
+                long dur1 = (mid1 - start) / 1000000 ;
+                LOGGER.i("Preparing bitmap took " + dur1 + " ms");
+
+                final List<Classifier.Recognition> results = mDetector.recognizeImage(mInferenceBitmap);
+
+                long mid2 = System.nanoTime();
+                long dur2 = (mid2 - mid1) /1000000 ;
+                LOGGER.i("Detection took " + dur2 + " ms");
+
+                if (results.size() == 0)
+                    return;
+
+                Classifier.Recognition result = results.get(0);
+                int[] mask = result.getMask();
+
+                ImageUtils.applyMask(mDisplayBitmap, mDisplayBitmap, mask, mInferenceWidth, mInferenceHeight, mBlurAmount, mGrayscale);
+
+                long mid3 = System.nanoTime();
+                long dur3 = (mid3 - mid2) / 1000000;
+                LOGGER.i("Post processing took " + dur3 + " ms");
+
+                ImageManager.getInstance().cacheBitmap(filename, mDisplayBitmap);
+                ImageData imageData = new ImageData(mOriginalBitmap, mask, mInferenceWidth, mInferenceHeight, mBlurAmount, mGrayscale);
+                ImageManager.getInstance().storeImageData(filename, imageData);
+                onProcessingComplete(filename);
+
+                int blurAmount = Math.round(
+                        (float)mBlurAmount * mOriginalBitmap.getWidth() / mDisplayBitmap.getWidth());
+                Bitmap finalResult = Bitmap.createBitmap(mOriginalBitmap);
+                ImageUtils.applyMask(mOriginalBitmap, finalResult, mask, mInferenceWidth, mInferenceHeight, blurAmount, mGrayscale);
+                ImageManager.getInstance().saveBitmap(filename, finalResult);
+
+                long mid4 = System.nanoTime();
+                long dur4 = (mid4 - mid3) / 1000000;
+                LOGGER.i("Saving to file took " + dur4 + " ms");
+
+                finalResult.recycle();
+                mInferenceBitmap.recycle();
+                mComputingDetection = false;
+            }
+        });
+    }
+
+    private void RecogniseObject() {
+        /*
+        mRgbPreviewBitmap.setPixels(
+                getRgbBytesPreview(), 0, mPreviewWidth, 0, 0, mPreviewWidth, mPreviewHeight);
+
+        final Canvas canvas = new Canvas(mCroppedPreviewBitmap);
+        canvas.drawBitmap(mRgbPreviewBitmap, mFrameToClassifyTransform, null);
+
+        runInBackground(new Runnable() {
+            @Override
+            public void run() {
+                final List<Classifier.Recognition> results = mClassifier.recognizeImage(mCroppedPreviewBitmap);
+                if (results.size() > 0) {
+                    final Classifier.Recognition result = results.get(0);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            TextView textView = findViewById(R.id.label);
+                            if (textView != null) {
+                                if (result.getConfidence() >= MINIMUM_CONFIDENCE) {
+                                    textView.setText(result.getTitle());
+                                } else {
+                                    textView.setText("");
+                                }
+                            }
+                        }
+                    });
+                }
+                readyForNextPreviewImage();
+            }
+        });
+        */
+    }
+
+    private void onProcessingComplete(final String filename) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                notifyFragmentOfImageChange(filename);
+            }
+        });
+    }
+
+    private void showToast(final String text) {
+        this.runOnUiThread(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(getApplicationContext(), text, Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    @Override
+    protected int getLayoutId() {
+        return R.layout.fragment_camera_connection;
+    }
+
+    @Override
+    protected Size getDesiredPreviewFrameSize() {
+        return DESIRED_PREVIEW_SIZE;
+    }
+
+    @Override
+    public void onSetDebug(final boolean debug) {
+        mDetector.enableStatLogging(debug);
+    }
+}
+
+Does not exist

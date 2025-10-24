@@ -1,0 +1,225 @@
+
+    Given the following performance issue:
+    The collection of views is a resource intensive process in Android applications and should be avoided
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Manual management of recycled views
+List<View> recycledViews = new ArrayList<>(100);
+
+
+
+Expected fix:
+
+
+// Efficient: Using RecyclerView for efficient view recycling
+RecyclerView recyclerView = findViewById(R.id.recycler);
+recyclerView.setAdapter(new MyAdapter());
+
+
+Example 2:
+// Inefficient: Stores strong references to views, potentially causing memory leaks
+public static List<TextView> textViews = new ArrayList<>();
+
+
+
+Expected fix:
+
+
+// Efficient: Uses WeakReferences to allow garbage collection of views
+List<WeakReference<TextView>> textViews = new ArrayList<>();
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package ch.bailu.aat.views.osm_features;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+
+import ch.bailu.aat.R;
+import ch.bailu.aat.preferences.SolidString;
+import ch.bailu.aat.preferences.map.SolidOsmFeaturesList;
+import ch.bailu.aat.services.InsideContext;
+import ch.bailu.aat.services.ServiceContext;
+import ch.bailu.aat.services.cache.osm_features.MapFeaturesHandle;
+import ch.bailu.aat.services.cache.osm_features.MapFeaturesListEntry;
+import ch.bailu.aat.util.AppBroadcaster;
+import ch.bailu.aat.util.AppIntent;
+import ch.bailu.aat.util.filter_list.AbsFilterList;
+import ch.bailu.aat.util.filter_list.FilterList;
+import ch.bailu.aat.util.filter_list.KeyList;
+import ch.bailu.aat.views.BusyIndicator;
+import ch.bailu.aat.views.EditTextTool;
+import ch.bailu.aat.views.preferences.SolidCheckBox;
+import ch.bailu.aat.views.preferences.TitleView;
+
+public class MapFeaturesView extends LinearLayout implements SharedPreferences.OnSharedPreferenceChangeListener {
+
+    private final static String FILTER_KEY="FilterView";
+
+    private EditText filterView;
+    private MapFeaturesListView listView;
+    private MapFeaturesHandle listHandle = null;
+
+    private final BusyIndicator busy;
+
+    private final SolidOsmFeaturesList slist;
+    private final ServiceContext scontext;
+
+
+
+    private final FilterList list = new FilterList();
+
+
+    private final BroadcastReceiver onListLoaded = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, final Intent intent) {
+            if (listHandle != null && AppIntent.hasFile(intent, listHandle.getID())) {
+                updateList();
+            }
+        }
+    };
+
+
+
+    public MapFeaturesView(ServiceContext sc) {
+        super(sc.getContext());
+        scontext = sc;
+
+        busy = new BusyIndicator(getContext());
+        slist = new SolidOsmFeaturesList(getContext());
+
+        setOrientation(VERTICAL);
+        addView(createHeader());
+        addView(createFilterView());
+        addView(createFeatureList());
+    }
+
+    private void updateList() {
+        if (listHandle == null) {
+            list.clear();
+            busy.stopWaiting();
+        } else {
+            listHandle.syncList(list);
+            if (listHandle.isReadyAndLoaded())
+                busy.stopWaiting();
+            else busy.startWaiting();
+        }
+        listView.onChanged();
+    }
+
+    public View createHeader() {
+
+        LinearLayout layout = new LinearLayout(getContext());
+        layout.setOrientation(HORIZONTAL);
+        layout.addView(new TitleView(getContext(), R.string.query_features));
+        layout.addView(busy);
+
+
+        return layout;
+    }
+
+    public void setOnTextSelected(OnSelected s) {
+        listView.setOnTextSelected(s);
+    }
+
+
+    private View createFeatureList() {
+        listView = new MapFeaturesListView(scontext, list);
+        return listView;
+    }
+
+    private View createFilterView() {
+
+
+        filterView = new EditText(getContext());
+        filterView.setSingleLine(true);
+        filterView.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence charSequence, int i, int i1, int i2) {
+
+            }
+
+            @Override
+            public void onTextChanged(CharSequence charSequence, int i, int i1, int i2) {
+                list.filter(charSequence.toString());
+                updateList();
+            }
+
+            @Override
+            public void afterTextChanged(Editable editable) {
+
+            }
+        });
+
+        EditTextTool layout = new EditTextTool(filterView, LinearLayout.VERTICAL);
+        layout.add(new SolidCheckBox(slist));
+        return layout;
+    }
+
+
+
+
+
+    public void onResume(final ServiceContext sc) {
+        AppBroadcaster.register(sc.getContext(), onListLoaded, AppBroadcaster.FILE_CHANGED_INCACHE);
+
+        filterView.setText(new SolidString(getContext(), FILTER_KEY ).getValueAsStringNonDef());
+
+        getListHandle();
+
+        slist.register(this);
+    }
+
+    public void onPause(ServiceContext sc) {
+        slist.unregister(this);
+
+        sc.getContext().unregisterReceiver(onListLoaded);
+
+        freeListHandle();
+
+        new SolidString(sc.getContext(), FILTER_KEY).setValue(filterView.getText().toString());
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String s) {
+        if (slist.hasKey(s)) {
+            freeListHandle();
+            getListHandle();
+        }
+    }
+
+
+    private void getListHandle() {
+        new InsideContext(scontext) {
+
+            @Override
+            public void run() {
+                listHandle = slist.getList(scontext.getCacheService());
+            }
+        };
+
+        updateList();
+    }
+
+    private void freeListHandle() {
+        if (listHandle != null) {
+            listHandle.free();
+            listHandle = null;
+        }
+
+        updateList();
+    }
+
+    public void setFilterText(String summaryKey) {
+        filterView.setText(summaryKey);
+    }
+}
+
+Alright, I'm trying to figure out if the provided Android code has the performance issue mentioned. The issue is about inefficient collection of views, which can be resource-intensive and should be avoided. The examples given show using RecyclerView with adapters as a fix and using WeakReferences instead of strong references to prevent memory leaks.  Looking at the code, I see that there's a custom view called MapFeaturesView which extends LinearLayout. It contains an EditText for filtering, a custom ListView (MapFeaturesListView), and some other components like a BusyIndicator and a SolidCheckBox.  First, I check if the code is manually managing a list of views. In the examples, the inefficient code uses an ArrayList to hold Views, which is bad because it can cause memory leaks and is inefficient. In the provided code, I don't see any ArrayList of Views being created or managed manually. Instead, it uses a FilterList and a custom ListView.  Next, I look for strong references to Views. The examples suggest using WeakReferences to allow garbage collection. In the code, I see that filterView is a strong reference to an EditText. Similarly, listView is a strong reference to a MapFeaturesListView. These could potentially cause memory leaks if not managed properly, especially if the activity is destroyed but these views are still held.  However, the main issue mentioned is about the collection of views being resource-intensive. The code doesn't seem to be collecting views in a list or managing them manually. Instead, it's using a custom list view which might be handling its own view recycling, but without seeing the implementation of MapFeaturesListView, it's hard to tell if it's using RecyclerView or something else.  The presence of strong references to individual views (like filterView and listView) could be a problem, but the specific performance issue mentioned is about collecting views, which isn't directly addressed here. The code doesn't have an ArrayList of Views, so it doesn't fit the first example's issue. It does have strong references, which relate more to the second example, but the question is about the collection of views being resource-intensive.  So, considering all this, the code doesn't seem to have the specific performance issue of inefficiently collecting views. It might have other issues like memory leaks due to strong references, but that's a different problem.   The code provided does not exhibit the specific performance issue related to the inefficient collection of views. It avoids manually managing a list of views and does not use an ArrayList to hold View objects, which is the primary concern in the given examples. However, it does use strong references to certain views, which could lead to memory leaks, but this is a separate issue from the one described.   Answer: Does not exist.

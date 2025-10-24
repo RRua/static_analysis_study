@@ -1,0 +1,321 @@
+
+    Given the following performance issue:
+    A class that implements the java.io.Closeable interface is supposed to invoke the close method to release resources that an object is holding.
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code is not efficient because it doesn't handle potential exceptions and doesn't close the FileInputStream, which can lead to resource leaks.
+FileInputStream fis = new FileInputStream(file);
+byte[] data = new byte[fis.available()];
+fis.read(data);
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a try-with-resources statement, ensuring that the FileInputStream is properly closed after use, regardless of whether an exception is thrown or not.
+try (FileInputStream fis = new FileInputStream(file)) {
+    byte[] data = new byte[fis.available()];
+    fis.read(data);
+}
+
+
+Example 2:
+// Inefficient: This code is inefficient because it does not close the cursor after use, potentially leading to resource leaks.
+Cursor cursor = db.rawQuery(...);
+// ... use cursor
+// Missing cursor.close()
+
+
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a try-with-resources statement to automatically close the cursor after use, preventing resource leaks.
+try (Cursor cursor = db.rawQuery(...)) {
+    // ... use cursor
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.mattieapps.roommates.fragments.mates;
+
+import android.app.DatePickerDialog;
+import android.app.Dialog;
+import android.app.TimePickerDialog;
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.v4.app.DialogFragment;
+import android.support.v4.app.Fragment;
+import android.support.v4.app.FragmentManager;
+import android.support.v4.app.FragmentTransaction;
+import android.text.format.DateFormat;
+import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.DatePicker;
+import android.widget.EditText;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.TimePicker;
+
+import com.mattieapps.roommates.MainActivity;
+import com.mattieapps.roommates.systems.MattieCommonObjects;
+import com.mattieapps.roommates.R;
+import com.mattieapps.roommates.model.database.Expense;
+
+import java.util.Calendar;
+
+import io.realm.Realm;
+
+/**
+ * Created by andrewmattie on 3/11/15.
+ */
+public class NewExpenseRentFragment extends Fragment {
+
+    private EditText mNameEditText, mPriceEditText, mPartiesEditText;
+    private Spinner mStatusSpinner, mAlarmFreqSpinner;
+    private Button alarmTimeBtn;
+    private MattieCommonObjects mattieCommonObjects;
+    private FragmentManager fragmentManager;
+    private FragmentTransaction fragmentTransaction;
+    public static TextView reminderFreqText;
+
+    private String name, price, status, parties;
+    public static String alarmFreq = "None";
+    public static String buildDate, buildTime;
+    public static int alarmDay, alarmMonth, alarmYear, alarmHour, alarmMinute;
+    private int alarmType;
+
+    public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+        getActivity().setTitle("New Expense");
+        final View fragmentView = inflater.inflate(R.layout.fragment_newexpense, container, false);
+
+        mattieCommonObjects = new MattieCommonObjects(getActivity());
+        fragmentManager = getFragmentManager();
+        fragmentTransaction = fragmentManager.beginTransaction();
+
+        mNameEditText = (EditText) fragmentView.findViewById(R.id.expenseNameEditText);
+        mPriceEditText = (EditText) fragmentView.findViewById(R.id.expensePriceEditText);
+        mPartiesEditText = (EditText) fragmentView.findViewById(R.id.expenseInvolvedPartiesEditText);
+        mStatusSpinner = (Spinner) fragmentView.findViewById(R.id.expenseStatusSpinner);
+        mAlarmFreqSpinner = (Spinner) fragmentView.findViewById(R.id.expenseAlarmFreqSpinner);
+        alarmTimeBtn = (Button) fragmentView.findViewById(R.id.newExpenseSetReminderTimeBtn);
+        reminderFreqText = (TextView) fragmentView.findViewById(R.id.reminderFreqText);
+
+        Bundle bundle = this.getArguments();
+        mPriceEditText.setText(bundle.getString("rentOutput"));
+        mNameEditText.setText(bundle.getString("newName"));
+
+
+        //TODO Remove when alarm code works
+        mAlarmFreqSpinner.setVisibility(View.GONE);
+        reminderFreqText.setVisibility(View.GONE);
+        alarmTimeBtn.setVisibility(View.GONE);
+
+        ArrayAdapter<CharSequence> statusSpinnerAdapter = ArrayAdapter.createFromResource(
+                getActivity(), R.array.statusArray, android.R.layout.simple_spinner_dropdown_item);
+
+        ArrayAdapter<CharSequence> alarmSpinnerAdapter = ArrayAdapter.createFromResource(
+                getActivity(), R.array.alarmArray, android.R.layout.simple_spinner_dropdown_item);
+
+        mStatusSpinner.setAdapter(statusSpinnerAdapter);
+        mAlarmFreqSpinner.setAdapter(alarmSpinnerAdapter);
+
+        mStatusSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                switch (position) {
+                    case 0:
+                        status = "I owe";
+                        break;
+                    case 1:
+                        status = "They owe";
+                        break;
+                    case 2:
+                        status = "Settled";
+                        break;
+                    default:
+                        status = "I owe";
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+
+        mAlarmFreqSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                switch (position) {
+                    case 0:
+                        alarmFreq = "None";
+                        enableDateTimeBtn(false);
+                        return;
+                    case 1:
+                        alarmFreq = "One time";
+                        enableDateTimeBtn(true);
+                        setReminderFreqTextString(position);
+                    case 2:
+                        alarmFreq = "Daily";
+                        enableDateTimeBtn(true);
+                        setReminderFreqTextString(position);
+                        break;
+                    case 3:
+                        alarmFreq = "Weekly";
+                        enableDateTimeBtn(true);
+                        setReminderFreqTextString(position);
+                        break;
+                    case 4:
+                        alarmFreq = "Monthly";
+                        enableDateTimeBtn(true);
+                        setReminderFreqTextString(position);
+                        break;
+                    case 5:
+                        alarmFreq = "Yearly";
+                        enableDateTimeBtn(true);
+                        setReminderFreqTextString(position);
+                        break;
+                    default:
+                        position = 0;
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+
+        alarmTimeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DialogFragment newFragment = new DatePickerFragment();
+                newFragment.show(getFragmentManager(), "datePicker");
+            }
+        });
+
+        return fragmentView;
+    }
+
+    public static class TimePickerFragment extends DialogFragment
+            implements TimePickerDialog.OnTimeSetListener {
+
+        @Override
+        public Dialog onCreateDialog(Bundle savedInstanceState) {
+            // Use the current time as the default values for the picker
+            final Calendar c = Calendar.getInstance();
+            int hour = c.get(Calendar.HOUR_OF_DAY);
+            int minute = c.get(Calendar.MINUTE);
+
+            // Create a new instance of TimePickerDialog and return it
+            return new TimePickerDialog(getActivity(), this, hour, minute,
+                    DateFormat.is24HourFormat(getActivity()));
+        }
+
+        public void onTimeSet(TimePicker view, int hourOfDay, int minute) {
+            // Do something with the time chosen by the user
+            NewExpenseFragment.alarmHour = hourOfDay;
+            NewExpenseFragment.alarmMinute = minute;
+            NewExpenseFragment.buildTime = hourOfDay + ":" + minute;
+            NewExpenseFragment.reminderFreqText.setText("Reminder Frequency: " + alarmFreq + " starting on " + buildDate + " at " + buildTime);
+        }
+    }
+
+    public static class DatePickerFragment extends DialogFragment
+            implements DatePickerDialog.OnDateSetListener {
+
+        @Override
+        public Dialog onCreateDialog(Bundle savedInstanceState) {
+            // Use the current date as the default date in the picker
+            final Calendar c = Calendar.getInstance();
+            int year = c.get(Calendar.YEAR);
+            int month = c.get(Calendar.MONTH);
+            int day = c.get(Calendar.DAY_OF_MONTH);
+
+            // Create a new instance of DatePickerDialog and return it
+            return new DatePickerDialog(getActivity(), this, year, month, day);
+        }
+
+        public void onDateSet(DatePicker view, int year, int month, int day) {
+            // Do something with the date chosen by the user
+            NewExpenseFragment.alarmDay = day;
+            NewExpenseFragment.alarmMonth = month + 1;
+            NewExpenseFragment.alarmYear = year;
+            NewExpenseFragment.buildDate = month + 1 + "/" + day + "/" + year;
+            NewExpenseFragment.reminderFreqText.setText("Reminder Frequency: " + alarmFreq + " starting on " + buildDate + " at " + buildTime);
+
+            DialogFragment newFragment = new TimePickerFragment();
+            newFragment.show(getFragmentManager(), "timePicker");
+        }
+    }
+
+    public void enableDateTimeBtn(boolean showButton) {
+        if (showButton)
+            alarmTimeBtn.setVisibility(View.VISIBLE);
+        if (!showButton)
+            alarmTimeBtn.setVisibility(View.INVISIBLE);
+    }
+
+    public void setReminderFreqTextString(int alarmTypeUSEPos) {
+        reminderFreqText.setText("Reminder Frequency: " + alarmFreq + " starting on " + buildDate + " at " + buildTime);
+        alarmType = alarmTypeUSEPos;
+    }
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setHasOptionsMenu(true);
+    }
+
+    @Override
+    public void onCreateOptionsMenu(Menu menu, MenuInflater inflater) {
+        super.onCreateOptionsMenu(menu, inflater);
+        // Inflate the menu; this adds items to the action bar if it is present.
+        getActivity().getMenuInflater().inflate(R.menu.menu_save, menu);
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case R.id.action_save:
+                name = mNameEditText.getText().toString();
+                price = mPriceEditText.getText().toString();
+                //status defined in spinner
+                parties = mPartiesEditText.getText().toString();
+
+                Realm realm = Realm.getInstance(getActivity());
+                realm.executeTransaction(new Realm.Transaction() {
+                    @Override
+                    public void execute(Realm realm) {
+                        Expense expense = realm.createObject(Expense.class);
+                        int autoIncrementId = (int) (realm.where(Expense.class).maximumInt("id")) + 1;
+                        expense.setId(autoIncrementId);
+                        expense.setName(name);
+                        expense.setInvolvedParties(parties);
+                        expense.setPrice(price);
+                        expense.setStatus(status);
+                    }
+                });
+
+                Intent intent = new Intent(getActivity(), MainActivity.class);
+                intent.putExtra("goToExpenses", true);
+                startActivity(intent);
+                return true;
+
+        }
+
+        return super.onOptionsItemSelected(item);
+    }
+
+}
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to not closing resources that implement the Closeable interface. From the examples provided, it looks like the main issue is when classes that should release resources don't do so properly, leading to potential resource leaks. The fix usually involves using try-with-resources to ensure that the close method is called automatically.  Looking at the code provided, I see that it's a Fragment called NewExpenseRentFragment. It seems to be part of an Android app, possibly for managing expenses. The code imports various Android classes and also uses Realm for database operations.  First, I'll scan through the code to identify any instances where resources like FileInputStream, Cursor, or other Closeable objects are being used. In the onCreateView method, I notice that a Realm instance is obtained using Realm.getInstance(getActivity()). Realm is known to manage its own resources, and it's typical to close the Realm instance when you're done with it to prevent memory leaks.  In the onOptionsItemSelected method, there's a call to Realm.getInstance, and then a transaction is executed. However, after the transaction, I don't see any call to realm.close(). This could be a problem because if the Realm instance isn't closed, it might lead to resource leaks, especially since Realm uses underlying resources that need to be released.  I should check if the Realm instance is being closed anywhere else in the code. Looking through the code, I don't see any realm.close() calls. This means that every time the save action is performed, a new Realm instance is created, and none of them are being closed. Over time, this could accumulate and cause performance issues or even crashes due to memory constraints.  Another thing to consider is that in Android, when using Realm, it's a good practice to close the Realm instance in the onDestroy method of the Activity or Fragment to ensure that all resources are properly released. However, in this code, the Realm instance is being created inside the onOptionsItemSelected method, which is called when the user selects the save option. Since the Fragment might be destroyed before the Realm instance is closed, this could lead to resource leaks.  So, the performance issue here is that the Realm instance isn't being closed after use. This can cause resource leaks, which can negatively impact the app's performance over time. The fix would involve ensuring that the Realm instance is properly closed, perhaps by using a try-with-resources statement if possible, or by closing it in a finally block after the transaction is complete.  Wait, but Realm's documentation mentions that each thread should have its own Realm instance, and it's better to close it when done. Since this is within a Fragment, and the Realm is used within a transaction, it's crucial to close it after the transaction to free up resources.  So, in the code, after the executeTransaction, the Realm instance should be closed. Therefore, the performance issue exists because the Realm instance isn't being closed, leading to potential resource leaks.   The performance issue exists because the Realm instance is not closed after use, leading to potential resource leaks.   **Step-by-Step Explanation:**  1. **Identify Resource Usage:** The code uses Realm for database operations, which is a resource that needs to be managed properly.  2. **Check for Resource Release:** After obtaining a Realm instance and executing a transaction, there is no call to `realm.close()`, which is necessary to release resources.  3. **Consequences of Not Closing:** Failing to close the Realm instance can lead to memory leaks and performance issues, as resources are not freed up.  4. **Recommendation:** Implement a try-with-resources statement or ensure `realm.close()` is called in a finally block after the transaction to prevent resource leaks.  **Answer:** Exists

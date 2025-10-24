@@ -1,0 +1,222 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    And the following code to be analyzed:
+    
+    package com.github.ympavlov.minidoro;
+
+import android.app.AlertDialog;
+import android.content.*;
+import android.os.Build;
+import android.os.Bundle;
+import android.preference.EditTextPreference;
+import android.preference.Preference;
+import android.preference.PreferenceActivity;
+import android.text.Editable;
+import android.text.TextWatcher;
+import com.github.ympavlov.minidoro.dnd.DndServiceStrategy;
+
+@SuppressWarnings("deprecation") // Using PreferenceActivity for compatibility with APIs 4–11. Not PreferenceFragment. It's too small to Fragment would be useful
+public class PreferencesActivity extends PreferenceActivity implements SharedPreferences.OnSharedPreferenceChangeListener
+{
+	private SharedPreferences prefs;
+	private AppPreferences appPrefs;
+	private DndServiceStrategy dndServiceConnection;
+	@Override
+	protected void onCreate(Bundle savedInstanceState)
+	{
+		super.onCreate(savedInstanceState);
+
+		addPreferencesFromResource(R.xml.preferences);
+
+		prefs = getPreferenceScreen().getSharedPreferences();
+		appPrefs = new AppPreferences(getPackageName(), prefs);
+
+		TrimLeadingZerosTextWatcher w = new TrimLeadingZerosTextWatcher();
+		w.assignToPreference(Stage.WORK.durationPref);
+		w.assignToPreference(Stage.BREAK.durationPref);
+		w.assignToPreference(Stage.LONG_BREAK.durationPref);
+		w.assignToPreference(appPrefs.LONG_BREAK_PERIODICITY_KEY);
+
+		Class<?> dndServiceClass = DndServiceStrategy.getServiceClass();
+		if (dndServiceClass != null) {
+			dndServiceConnection = new DndServiceStrategy();
+			bindService(new Intent(this, dndServiceClass), dndServiceConnection, Context.BIND_AUTO_CREATE);
+		}
+	}
+
+	@Override
+	protected void onResume() {
+		super.onResume();
+		prefs.registerOnSharedPreferenceChangeListener(this);
+
+		onSharedPreferenceChanged(prefs, appPrefs.USE_MINIDORO_RINGTONE_KEY + appPrefs.OVERRIDE_SILENT_MODE_KEY);
+	}
+
+	@Override
+	protected void onPause() {
+		super.onPause();
+		prefs.unregisterOnSharedPreferenceChangeListener(this);
+	}
+
+	private void checkAndSetDurationSummary(Stage stage) {
+		int d = appPrefs.getDuration(stage);
+		findPreference(stage.durationPref).setSummary(getResources().getQuantityString(R.plurals.prefMin, d, d));
+	}
+
+	@Override
+	public void onSharedPreferenceChanged(SharedPreferences prefs, String keys)
+	{
+		if (keys.contains(appPrefs.USE_MINIDORO_RINGTONE_KEY)) {
+			boolean minidoroRingtone = prefs.getBoolean(appPrefs.USE_MINIDORO_RINGTONE_KEY, true);
+
+			findPreference(appPrefs.USE_MINIDORO_RINGTONE_KEY).setSummary(
+					getString(minidoroRingtone ?
+					          R.string.prefMinidoroRingtoneOn : R.string.prefMinidoroRingtoneOff));
+
+			findPreference(appPrefs.RINGTONE_KEY).setEnabled(!minidoroRingtone);
+		}
+
+		// [4a]
+		if (keys.contains(appPrefs.OVERRIDE_SILENT_MODE_KEY)) {
+			findPreference(appPrefs.OVERRIDE_SILENT_MODE_KEY).setSummary(
+					getString(appPrefs.overrideSilent() ?
+					          R.string.prefOverrideSilentOn : R.string.prefOverrideSilentOff));
+		}
+
+		// Update always. For simplicity
+
+		checkAndSetDurationSummary(Stage.WORK);
+		checkAndSetDurationSummary(Stage.BREAK);
+		checkAndSetDurationSummary(Stage.LONG_BREAK);
+
+		Preference longBreakPref = findPreference(appPrefs.LONG_BREAK_PERIODICITY_KEY);
+
+		if (appPrefs.isLongBreaksOn()) {
+			longBreakPref.setEnabled(true);
+			int p = appPrefs.getLongBreaksPeriodicity();
+			longBreakPref.setSummary(getResources().getQuantityString(R.plurals.prefPomodoros, p, p));
+		} else {
+			longBreakPref.setEnabled(false);
+		}
+
+		if (dndServiceConnection != null){
+			String summary = getString(R.string.prefDndModeComment);
+
+			if (dndServiceConnection.isReady()) {
+				if (dndServiceConnection.isEnabled()) {
+					summary = "";
+				} else if (appPrefs.DND_MODE_KEY.contains(keys) && appPrefs.isDndModeOn()) {
+					Intent intent = new Intent(dndServiceConnection.accessSettings());
+					try {
+						startActivity(intent);
+					} catch (ActivityNotFoundException e) {
+						new AlertDialog.Builder(this)
+								.setMessage(getString(R.string.msgUseAdbForDnDAccess))
+								.setPositiveButton("OK", new DialogInterface.OnClickListener() {
+									public void onClick(DialogInterface d, int id) { d.dismiss(); }
+								})
+								.create().show();
+					}
+				}
+			}
+
+			findPreference(appPrefs.DND_MODE_KEY).setSummary(summary + '(' + Build.VERSION.SDK_INT + ')');
+		}
+	}
+
+	private class TrimLeadingZerosTextWatcher implements TextWatcher
+	{
+		private void assignToPreference(String key)
+		{
+			((EditTextPreference) findPreference(key)).getEditText().addTextChangedListener(this);
+		}
+
+		@Override
+		public void beforeTextChanged(CharSequence charSequence, int i, int i1, int i2) {}
+
+		@Override
+		public void onTextChanged(CharSequence charSequence, int i, int i1, int i2) {}
+
+		@Override
+		public void afterTextChanged(Editable editable)
+		{
+			// Replace leading zeros
+			String s = editable.toString();
+			if (s.length() > 0 && s.charAt(0) == '0') {
+				int i = 0;
+				while (++i < s.length() && s.charAt(i) == '0');
+				editable.replace(0, i, "");
+			}
+			// Limit value to 2 digits
+			s = editable.toString();
+			if (s.length() > 2) {
+				editable.replace(2, s.length(), "");
+			}
+		}
+	}
+
+	@Override
+	protected void onDestroy()
+	{
+		super.onDestroy();
+
+		if (dndServiceConnection != null) {
+			unbindService(dndServiceConnection);
+		}
+	}
+}
+    
+    Analyze the code above and evaluate if the LeakingInnerClass issue exists. Answer only with "Exists" or "Does not exist".
+    
+Okay, so I'm trying to figure out if the LeakingInnerClass issue exists in the provided Java code. From what I understand, this issue happens when non-static inner classes hold a reference to their outer class, which can cause memory leaks, especially in Android. Static inner classes don't have this problem because they don't keep a reference to the outer class.  Looking at the code, I see that there's a class called PreferencesActivity which extends PreferenceActivity. Inside this class, there's an inner class named TrimLeadingZerosTextWatcher that implements TextWatcher. This inner class is not declared as static, so it's a non-static inner class.  Non-static inner classes in Java have an implicit reference to the instance of their enclosing class. In this case, TrimLeadingZerosTextWatcher is inside PreferencesActivity, so each instance of TrimLeadingZerosTextWatcher will hold a reference to a PreferencesActivity instance. This could be problematic because if the TextWatcher remains active longer than the Activity, it might prevent the Activity from being garbage collected, leading to a memory leak.  In the code, the TrimLeadingZerosTextWatcher is assigned to multiple EditTextPreferences using the assignToPreference method. Each time assignToPreference is called, it adds the TextWatcher to an EditText. If these EditTexts are part of the Activity's view hierarchy, they might outlive the Activity, especially if the Activity is destroyed but the TextWatcher is still referenced somewhere else.  Moreover, the TextWatcher's afterTextChanged method modifies the Editable, which is part of the view. If the Activity is destroyed, but the TextWatcher is still attached to the view, it could still hold a reference to the Activity, preventing it from being garbage collected.  I should also consider how the TextWatcher is removed. In the current code, there's no place where the TextWatcher is removed from the EditTextPreferences. So even when the Activity is destroyed, the TextWatcher might still be attached, holding onto the Activity reference.  To fix this, one approach is to make the TrimLeadingZerosTextWatcher a static inner class. However, static inner classes can't access non-static members of the outer class directly. In this case, the TextWatcher doesn't seem to access any non-static members of PreferencesActivity, so making it static might be feasible.  Alternatively, the TextWatcher could be made into a separate class, perhaps taking a WeakReference to the Activity if it needs to interact with it. But in this case, since the TextWatcher doesn't seem to need the Activity reference, making it static should suffice.  Another consideration is whether the TextWatcher is being properly cleaned up when the Activity is destroyed. Even if it's static, if it's not removed from the views, it could still cause issues. So, in the onDestroy method of the Activity, it would be good practice to remove the TextWatcher from all the EditTextPreferences it was assigned to.  In summary, the non-static inner class TrimLeadingZerosTextWatcher holds a reference to the enclosing PreferencesActivity, which could lead to a memory leak if not properly managed. Therefore, the LeakingInnerClass issue exists in this code.   The LeakingInnerClass issue exists in the provided code because the non-static inner class `TrimLeadingZerosTextWatcher` holds a reference to the enclosing `PreferencesActivity`, potentially causing a memory leak.   **Answer:** Exists

@@ -1,0 +1,269 @@
+
+    Given the following performance issue:
+    on Android applications, the data filled by user in any Activity or fragment may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Doesn't save instance state, potentially losing user input
+EditText emailField = findViewById(R.id.email);
+
+
+
+
+Expected fix:
+
+
+// Efficient: Saves and restores instance state
+@Override
+protected void onSaveInstanceState(Bundle outState) {
+    outState.putString("email", emailField.getText().toString());
+    super.onSaveInstanceState(outState);
+}
+
+@Override
+protected void onRestoreInstanceState(Bundle savedInstanceState) {
+    emailField.setText(savedInstanceState.getString("email"));
+}
+
+
+Example 2:
+// Inefficient: Doesn't handle configuration changes, potentially losing data
+public class MyFragment extends Fragment {
+    private String inputData;
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Retains instance across configuration changes
+public class MyFragment extends Fragment {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setRetainInstance(true);
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.sdex.activityrunner;
+
+import android.arch.lifecycle.ViewModelProviders;
+import android.content.Intent;
+import android.os.Build.VERSION;
+import android.os.Build.VERSION_CODES;
+import android.os.Bundle;
+import android.support.annotation.Nullable;
+import android.support.v7.widget.SearchView;
+import android.support.v7.widget.SearchView.OnQueryTextListener;
+import android.view.Menu;
+import android.view.MenuItem;
+
+import com.android.billingclient.api.BillingClient;
+import com.android.billingclient.api.BillingClient.BillingResponse;
+import com.android.billingclient.api.BillingClient.SkuType;
+import com.android.billingclient.api.BillingClientStateListener;
+import com.android.billingclient.api.Purchase;
+import com.android.billingclient.api.Purchase.PurchasesResult;
+import com.codemybrainsout.ratingdialog.RatingDialog;
+import com.sdex.activityrunner.intent.IntentBuilderActivity;
+import com.sdex.activityrunner.preferences.SettingsActivity;
+import com.sdex.activityrunner.service.AppLoaderIntentService;
+import com.sdex.commons.BaseActivity;
+import com.sdex.commons.ads.AdsDelegate;
+import com.sdex.commons.ads.AppPreferences;
+import com.sdex.commons.util.AppUtils;
+import com.sdex.commons.util.UIUtils;
+
+import java.util.List;
+
+public class MainActivity extends BaseActivity {
+
+  private AdsDelegate adsDelegate;
+  private AppPreferences appPreferences;
+  private boolean isProVersionEnabled;
+
+  private AppsListFragment appsListFragment;
+
+  @Override
+  protected int getLayout() {
+    return R.layout.activity_main;
+  }
+
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    AppLoaderIntentService.enqueueWork(this, new Intent());
+
+    appPreferences = new AppPreferences(this);
+    adsDelegate = new AdsDelegate(appPreferences);
+    adsDelegate.initInterstitialAd(this, R.string.ad_interstitial_unit_id);
+
+    if (savedInstanceState == null) {
+      appsListFragment = new AppsListFragment();
+      getSupportFragmentManager().beginTransaction()
+        .replace(R.id.container, appsListFragment, AppsListFragment.TAG)
+        .commit();
+    } else {
+      appsListFragment = (AppsListFragment) getSupportFragmentManager()
+        .findFragmentByTag(AppsListFragment.TAG);
+    }
+    fetchPurchases();
+    showRatingDialog();
+
+    checkOreoBug();
+  }
+
+  // TODO Oreo bug
+  // https://issuetracker.google.com/issues/73289329
+  private void checkOreoBug() {
+    if (VERSION.SDK_INT == VERSION_CODES.O) {
+      boolean warningWasShown = appPreferences.getPreferences().getBoolean(
+        OreoPackageManagerBugActivity.KEY, false);
+      if (!warningWasShown) {
+        MainViewModel viewModel = ViewModelProviders.of(this).get(MainViewModel.class);
+        viewModel.getPackages().observe(this, packageInfo -> {
+          if (packageInfo != null) {
+            if (packageInfo.isEmpty()) {
+              overridePendingTransition(0, 0);
+              startActivity(new Intent(this, OreoPackageManagerBugActivity.class));
+            }
+          }
+        });
+      }
+    }
+  }
+
+  private void fetchPurchases() {
+    BillingClient billingClient = BillingClient.newBuilder(this)
+      .setListener((responseCode, purchases) -> {
+        if (responseCode == BillingResponse.OK) {
+          handlePurchases(purchases);
+        } else if (responseCode == BillingResponse.USER_CANCELED) {
+          // Handle an error caused by a user cancelling the purchase flow.
+        } else {
+          // Handle any other error codes.
+        }
+      })
+      .build();
+    billingClient.startConnection(new BillingClientStateListener() {
+      @Override
+      public void onBillingSetupFinished(@BillingResponse int billingResponseCode) {
+        if (billingResponseCode == BillingResponse.OK) {
+          PurchasesResult purchasesResult = billingClient.queryPurchases(SkuType.INAPP);
+          List<Purchase> purchases = purchasesResult.getPurchasesList();
+          handlePurchases(purchases);
+        }
+      }
+
+      @Override
+      public void onBillingServiceDisconnected() {
+        // Try to restart the connection on the next request to
+        // Google Play by calling the startConnection() method.
+      }
+    });
+  }
+
+  private void handlePurchases(@Nullable List<Purchase> purchases) {
+    if (purchases != null) {
+      for (Purchase purchase : purchases) {
+        if (PurchaseActivity.isPremiumVersion(purchase.getSku())) {
+          isProVersionEnabled = true;
+          invalidateOptionsMenu();
+          break;
+        }
+      }
+    }
+    appPreferences.setProVersion(isProVersionEnabled);
+  }
+
+  private void showRatingDialog() {
+    final RatingDialog ratingDialog = new RatingDialog.Builder(this)
+      .threshold(3)
+      .session(15)
+      .onRatingBarFormSumbit(feedback ->
+        AppUtils.sendEmail(this, AppUtils.ACTIVITY_RUNNER_FEEDBACK_EMAIL,
+          AppUtils.ACTIVITY_RUNNER_FEEDBACK_SUBJECT, feedback))
+      .build();
+    ratingDialog.show();
+  }
+
+  @Override
+  public boolean onCreateOptionsMenu(Menu menu) {
+    getMenuInflater().inflate(R.menu.main, menu);
+    MenuItem searchItem = menu.findItem(R.id.action_search);
+    SearchView searchView = (SearchView) searchItem.getActionView();
+    String hint = getString(R.string.action_search_hint);
+    searchView.setQueryHint(hint);
+    searchView.setOnQueryTextListener(new OnQueryTextListener() {
+      @Override
+      public boolean onQueryTextSubmit(String query) {
+        return false;
+      }
+
+      @Override
+      public boolean onQueryTextChange(String newText) {
+        if (appsListFragment != null) {
+          appsListFragment.filter(newText);
+        }
+        return false;
+      }
+    });
+    searchItem.setOnActionExpandListener(new MenuItem.OnActionExpandListener() {
+      @Override
+      public boolean onMenuItemActionExpand(MenuItem item) {
+        UIUtils.setMenuItemsVisibility(menu, item, false);
+        return true;
+      }
+
+      @Override
+      public boolean onMenuItemActionCollapse(MenuItem item) {
+        UIUtils.setMenuItemsVisibility(menu, true);
+        invalidateOptionsMenu();
+        return true;
+      }
+    });
+    return super.onCreateOptionsMenu(menu);
+  }
+
+  @Override
+  public boolean onPrepareOptionsMenu(Menu menu) {
+    if (isProVersionEnabled) {
+      menu.findItem(R.id.action_upgrade).setVisible(false);
+    }
+    return super.onPrepareOptionsMenu(menu);
+  }
+
+  @Override
+  public boolean onOptionsItemSelected(MenuItem item) {
+    switch (item.getItemId()) {
+      case R.id.action_launch_intent: {
+        IntentBuilderActivity.start(this, null);
+        return true;
+      }
+      case R.id.action_upgrade: {
+        PurchaseActivity.start(this);
+        return true;
+      }
+      case R.id.action_about: {
+        AboutActivity.start(this);
+        return true;
+      }
+      case R.id.action_settings: {
+        SettingsActivity.start(this, SettingsActivity.NORMAL);
+        return true;
+      }
+      default:
+        return super.onOptionsItemSelected(item);
+    }
+  }
+
+  @Override
+  public void onBackPressed() {
+    super.onBackPressed();
+    adsDelegate.showInterstitial();
+  }
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to saving and restoring instance states. From the examples provided, the issue is that when a user fills in data in an Activity or Fragment and the screen is interrupted (like rotating the device or another app taking focus), the data might be lost. The solution is to override onSaveInstanceState and onRestoreInstanceState to save and restore the data.  Looking at the code provided, it's a MainActivity that extends BaseActivity. The main things happening here are initializing some delegates, fetching purchases, showing a rating dialog, and handling the UI components like the search view and menu items.  First, I notice that the Activity uses fragments, specifically AppsListFragment. In the onCreate method, it checks if savedInstanceState is null to decide whether to create a new fragment or retrieve the existing one. That's good because it prevents creating duplicate fragments, but it doesn't directly address saving the state of user input.  The Activity doesn't seem to have any EditText fields itself, but it does have a SearchView in the menu. The SearchView's text could be considered user input that should be saved. However, in the current code, there's no implementation of onSaveInstanceState or onRestoreInstanceState to capture and restore the search query.  Also, the AppsListFragment might have its own state, like a list of apps or a filtered list based on the search. If the fragment doesn't handle its state properly, that data could be lost on configuration changes. But since the fragment is retained (as indicated by the check for savedInstanceState), maybe it's handling its own state internally.  Another point is that the Activity uses ViewModelProviders to get a MainViewModel. ViewModels are supposed to handle data survival across configuration changes, so if the relevant data is stored in the ViewModel, it might not need to be saved in the Activity's instance state. However, the SearchView's state isn't part of the ViewModel in this code, so that's a potential issue.  I don't see any overridden methods for saving or restoring the instance state in the MainActivity. Without these, any user input in the SearchView or other UI elements not managed by a ViewModel would be lost if the Activity is destroyed and recreated.  So, putting it all together, the code doesn't handle saving and restoring the instance state for user inputs like the search query. Therefore, the performance issue exists because data can be lost during screen interruptions or configuration changes.   The performance issue exists in the provided code because it does not implement the necessary methods to save and restore the instance state. Specifically, the SearchView's user input is not preserved across configuration changes, leading to potential data loss.   **Answer:** Exists

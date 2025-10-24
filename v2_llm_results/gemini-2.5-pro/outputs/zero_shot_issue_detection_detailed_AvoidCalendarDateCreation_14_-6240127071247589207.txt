@@ -1,0 +1,189 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*******************************************************************************
+ * Copyright (c) 2014 Ricki Hirner (bitfire web engineering).
+ * All rights reserved. This program and the accompanying materials
+ * are made available under the terms of the GNU Public License v3.0
+ * which accompanies this distribution, and is available at
+ * http://www.gnu.org/licenses/gpl.html
+ ******************************************************************************/
+package at.bitfire.davdroid.resource.test;
+
+import java.util.Calendar;
+
+import lombok.Cleanup;
+import android.accounts.Account;
+import android.annotation.TargetApi;
+import android.content.ContentProviderClient;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.RemoteException;
+import android.provider.CalendarContract;
+import android.provider.CalendarContract.Attendees;
+import android.provider.CalendarContract.Calendars;
+import android.provider.CalendarContract.Events;
+import android.provider.CalendarContract.Reminders;
+import android.test.InstrumentationTestCase;
+import android.util.Log;
+import at.bitfire.davdroid.resource.LocalCalendar;
+import at.bitfire.davdroid.resource.LocalStorageException;
+
+public class LocalCalendarTest extends InstrumentationTestCase {
+	
+	private static final String
+		TAG = "davroid.LocalCalendarTest",
+		calendarName = "DAVdroid_Test";
+	
+	ContentProviderClient providerClient;
+	Account testAccount = new Account(calendarName, CalendarContract.ACCOUNT_TYPE_LOCAL);
+	LocalCalendar testCalendar;
+	
+	
+	// helpers
+	
+	private Uri syncAdapterURI(Uri uri) {
+		return uri.buildUpon()
+				.appendQueryParameter(Calendars.ACCOUNT_NAME, calendarName)
+				.appendQueryParameter(Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+				.appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true").
+				build();
+	}
+	
+	private long insertNewEvent() throws LocalStorageException, RemoteException {
+		ContentValues values = new ContentValues();
+		values.put(Events.CALENDAR_ID, testCalendar.getId());
+		values.put(Events.TITLE, "Test Event");
+		values.put(Events.ALL_DAY, 0);
+		values.put(Events.DTSTART, Calendar.getInstance().getTimeInMillis());
+		values.put(Events.DTEND, Calendar.getInstance().getTimeInMillis());
+		values.put(Events.EVENT_TIMEZONE, "UTC");
+		values.put(Events.DIRTY, 1);
+		return ContentUris.parseId(providerClient.insert(syncAdapterURI(Events.CONTENT_URI), values));
+	}
+	
+	private void deleteEvent(long id) throws RemoteException {
+		providerClient.delete(syncAdapterURI(ContentUris.withAppendedId(Events.CONTENT_URI, id)), null, null);
+	}
+	
+	
+	// initialization
+	
+	@TargetApi(Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1)
+	protected void setUp() throws Exception {
+		ContentResolver resolver = getInstrumentation().getContext().getContentResolver();
+		providerClient = resolver.acquireContentProviderClient(CalendarContract.AUTHORITY);
+		
+		long id;
+		
+		@Cleanup Cursor cursor = providerClient.query(Calendars.CONTENT_URI,
+				new String[] { Calendars._ID },
+				Calendars.ACCOUNT_TYPE + "=? AND " + Calendars.NAME + "=?",
+				new String[] { CalendarContract.ACCOUNT_TYPE_LOCAL, calendarName },
+				null);
+		if (cursor.moveToNext()) {
+			// found local test calendar
+			id = cursor.getLong(0);
+			Log.d(TAG, "Found test calendar with ID " + id);
+			
+		} else {
+			// no local test calendar found, create 
+			ContentValues values = new ContentValues();
+			values.put(Calendars.ACCOUNT_NAME, testAccount.name);
+			values.put(Calendars.ACCOUNT_TYPE, testAccount.type);
+			values.put(Calendars.NAME, calendarName);
+			values.put(Calendars.CALENDAR_DISPLAY_NAME, calendarName);
+			values.put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER);
+			values.put(Calendars.ALLOWED_REMINDERS, Reminders.METHOD_ALERT);
+			values.put(Calendars.SYNC_EVENTS, 0);
+			values.put(Calendars.VISIBLE, 1);
+			
+			if (android.os.Build.VERSION.SDK_INT >= 15) {
+				values.put(Calendars.ALLOWED_AVAILABILITY, Events.AVAILABILITY_BUSY + "," + Events.AVAILABILITY_FREE + "," + Events.AVAILABILITY_TENTATIVE);
+				values.put(Calendars.ALLOWED_ATTENDEE_TYPES, Attendees.TYPE_NONE + "," + Attendees.TYPE_OPTIONAL + "," + Attendees.TYPE_REQUIRED + "," + Attendees.TYPE_RESOURCE);
+			}
+			
+			Uri calendarURI = providerClient.insert(syncAdapterURI(Calendars.CONTENT_URI), values);
+			
+			id = ContentUris.parseId(calendarURI);
+			Log.d(TAG, "Created test calendar with ID " + id);
+		}
+		
+		testCalendar = new LocalCalendar(testAccount, providerClient, id, null);
+	}
+
+	protected void tearDown() throws Exception {
+		Uri uri = ContentUris.withAppendedId(syncAdapterURI(Calendars.CONTENT_URI), testCalendar.getId());
+		providerClient.delete(uri, null, null);
+	}
+
+	
+	// tests
+	
+	public void testCTags() throws LocalStorageException {
+		assertNull(testCalendar.getCTag());
+		
+		final String cTag = "just-modified"; 
+		testCalendar.setCTag(cTag);
+		
+		assertEquals(cTag, testCalendar.getCTag());
+	}
+	
+	public void testFindNew() throws LocalStorageException, RemoteException {
+		// at the beginning, there are no dirty events 
+		assertTrue(testCalendar.findNew().length == 0);
+		assertTrue(testCalendar.findUpdated().length == 0);
+		
+		// insert a "new" event
+		long id = insertNewEvent();
+		try {
+			// there must be one "new" event now
+			assertTrue(testCalendar.findNew().length == 1);
+			assertTrue(testCalendar.findUpdated().length == 0);
+					
+			// nothing has changed, the record must still be "new"
+			// see issue #233
+			assertTrue(testCalendar.findNew().length == 1);
+			assertTrue(testCalendar.findUpdated().length == 0);
+		} finally {
+			deleteEvent(id);
+		}
+	}
+
+}
+
+
+    Identify any of these issues:
+    AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+AvoidCalendarDateCreation, UseStringBufferForStringAppends

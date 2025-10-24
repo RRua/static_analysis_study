@@ -1,0 +1,246 @@
+
+    Given the following performance issue:
+    WakeLock
+    Failing to release a wakelock properly can keep the Android device in a high power mode (which reduces battery life). There are several causes of this, such as releasing the wake lock in onDestroy() instead of in onPause(), failing to call release() in all possible code paths after an acquire(), and so on.NOTE: If you are using the lock just to keep the screen on, you should strongly consider using FLAG_KEEP_SCREEN_ON instead. This window flag will be correctly managed by the platform as the user moves between applications and doesn't require a special permission. 
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+}
+
+
+
+Expected fix:
+
+
+
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+
+    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+    WakeLock wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "App:MyWakeLock");
+    wakeLock.acquire();
+    // Proper handling
+    wakeLock.acquire(10 * 60 * 1000L); // 10min timeout
+
+
+
+protected void onPause() {
+    wakeLock.release();
+}
+
+
+protected void onDestroy() {
+    wakeLock.release();
+}
+
+
+
+
+
+
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ca.fuwafuwa.kaku;
+
+import android.app.Notification;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.PixelFormat;
+import android.graphics.Point;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Handler;
+import android.os.IBinder;
+import android.support.v4.app.NotificationCompat;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Display;
+import android.view.OrientationEventListener;
+import android.view.WindowManager;
+
+/**
+ * Created by 0x1bad1d3a on 4/9/2016.
+ */
+public class MainService extends Service {
+
+    public static final String TAG = MainService.class.getName();
+
+    private WindowManager mWindowManager;
+    private MediaProjectionManager mMediaProjectionManager;
+    private MediaProjection mMediaProjection;
+    private ImageReader mImageReader;
+    private Display mDisplay;
+    private VirtualDisplay mVirtualDisplay;
+    private MainServiceHandler mHandler;
+    private int mRotation;
+
+    private int mDisplayWidth;
+    private int mDisplayHeight;
+    private static final int VIRTUAL_DISPLAY_FLAGS = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC;
+
+    private OrientationChangeCallback mOrientationChangeCallback;
+
+    public static final String EXTRA_RESULT_CODE = "EXTRA_RESULT_CODE";
+    public static final String EXTRA_RESULT_INTENT = "EXTRA_RESULT_INTENT";
+
+    CaptureWindow mWindow;
+
+    public static class CloseMainService extends BroadcastReceiver {
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            Log.d(TAG, "GOT CLOSE");
+            context.stopService(new Intent(context, MainService.class));
+        }
+    }
+
+    private class OrientationChangeCallback extends OrientationEventListener {
+
+        public OrientationChangeCallback(Context context) {
+            super(context);
+        }
+
+        @Override
+        public void onOrientationChanged(int orientation) {
+            synchronized (this){
+                final int rotation = mDisplay.getRotation();
+                if (rotation != mRotation){
+
+                    mRotation = rotation;
+                    Log.d(TAG, "Orientation changed");
+
+                    if (mVirtualDisplay != null){
+                        mVirtualDisplay.release();
+                    }
+                    if (mImageReader != null){
+                        mImageReader.setOnImageAvailableListener(null, null);
+                    }
+                    createVirtualDisplay();
+
+                    mWindow.reInit();
+                }
+            }
+        }
+    }
+
+    private class MediaProjectionStopCallback extends MediaProjection.Callback{
+        @Override
+        public void onStop(){
+            Log.e(TAG, "Stopping projection");
+            mHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (mVirtualDisplay != null){
+                        mVirtualDisplay.release();
+                    }
+                    if (mOrientationChangeCallback != null){
+                        mOrientationChangeCallback.disable();
+                    }
+                    mMediaProjection.unregisterCallback(MediaProjectionStopCallback.this);
+                }
+            });
+        }
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        // Not used
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId){
+        Intent mIntent = (Intent) intent.getExtras().get(EXTRA_RESULT_INTENT);
+        int resultCode = intent.getExtras().getInt(EXTRA_RESULT_CODE);
+
+        mHandler = new MainServiceHandler(this);
+        mWindowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        mMediaProjectionManager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        mMediaProjection = mMediaProjectionManager.getMediaProjection(resultCode, mIntent);
+        mMediaProjection.registerCallback(new MediaProjectionStopCallback(), mHandler);
+
+        mOrientationChangeCallback = new OrientationChangeCallback(this);
+        if (mOrientationChangeCallback.canDetectOrientation()){
+            mOrientationChangeCallback.enable();
+        }
+
+        createVirtualDisplay();
+
+        if (mWindow == null){
+            mWindow = new CaptureWindow(this);
+        }
+        else {
+            mWindow.reInit();
+        }
+
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        Log.d(TAG, "CREATING MAINSERVICE: " + System.identityHashCode(this));
+        Notification n = new NotificationCompat.Builder(this)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Kaku is running")
+                .setContentText("Tap here to close Kaku")
+                .setContentIntent(PendingIntent.getBroadcast(this, 0, new Intent(this, CloseMainService.class), 0))
+                .build();
+
+        startForeground(1, n);
+    }
+
+    @Override
+    public void onDestroy() {
+        Log.d(TAG, "DESTORYING MAINSERVICE: " + System.identityHashCode(this));
+        mWindow.stop();
+        super.onDestroy();
+    }
+
+    public Handler getHandler(){
+        return mHandler;
+    }
+
+    public Image getScreenshot(){
+        Image image = mImageReader.acquireLatestImage();
+        if (image == null){
+            return getScreenshot();
+        }
+        return image;
+    }
+
+    public Point getDisplaySize(){
+        return new Point(mDisplayWidth, mDisplayHeight);
+    }
+
+    private void createVirtualDisplay(){
+
+        // display metrics
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        int mDensity = metrics.densityDpi;
+        mDisplay = mWindowManager.getDefaultDisplay();
+
+        // get width and height
+        Point size = new Point();
+        mDisplay.getRealSize(size);
+        mDisplayWidth = size.x;
+        mDisplayHeight = size.y;
+
+        // start capture reader
+        mImageReader = ImageReader.newInstance(mDisplayWidth, mDisplayHeight, PixelFormat.RGBA_8888, 2);
+        mVirtualDisplay = mMediaProjection.createVirtualDisplay(getClass().getName(), mDisplayWidth, mDisplayHeight, mDensity, VIRTUAL_DISPLAY_FLAGS, mImageReader.getSurface(), null, mHandler);
+    }
+}
+
+Okay, so I'm trying to figure out if the provided Android code has a WakeLock performance issue. From the initial problem description, I know that failing to release a WakeLock properly can drain the battery because it keeps the device in a high power mode. The main issues are releasing the lock in onDestroy() instead of onPause(), not releasing it in all code paths, and not using FLAG_KEEP_SCREEN_ON when appropriate.  Looking at the code, I see that it's a Service called MainService. I'm going to go through it step by step.  First, in the onCreate() method, there's a Notification being built and the service is started as a foreground service with startForeground(). That's fine, but I don't see any WakeLock being acquired here. So maybe the issue isn't in onCreate().  Next, in onStartCommand(), the service sets up various components like the MediaProjection, ImageReader, and VirtualDisplay. Again, no WakeLock acquisition here. The createVirtualDisplay() method initializes the display metrics and sets up the virtual display, but still no WakeLock.  I check the onDestroy() method. It calls mWindow.stop() and then super.onDestroy(). There's no WakeLock being released here either. Wait, but if the WakeLock was acquired somewhere else, not releasing it in onDestroy() could be a problem. But I don't see where it's acquired in the first place.  Looking through the entire code, I don't see any PowerManager being used to acquire a WakeLock. The service doesn't seem to hold any WakeLocks. So maybe the issue isn't present here.  But wait, the initial example mentioned that using FLAG_KEEP_SCREEN_ON is better for keeping the screen on. Does this service need to keep the screen on? It's a foreground service, so it's already running in the background, but I don't see any flags related to the screen.  The service uses a VirtualDisplay and MediaProjection, which might require the screen to be on, but since it's a foreground service, maybe it's handling that through other means. Without a WakeLock, it's possible that the screen could turn off, but that's a different issue.  Since there's no WakeLock being acquired in the code, there's no risk of not releasing it properly. Therefore, the performance issue related to WakeLock doesn't exist in this code.   The performance issue related to WakeLock does not exist in the provided code because there is no WakeLock being acquired or managed. The code does not use PowerManager to obtain a WakeLock, so there's no risk of improperly releasing it and causing battery drain.  Does not exist

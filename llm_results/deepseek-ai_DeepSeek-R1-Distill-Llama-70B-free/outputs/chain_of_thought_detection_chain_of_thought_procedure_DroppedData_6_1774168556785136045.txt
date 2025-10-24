@@ -1,0 +1,263 @@
+
+    Given the following performance issue:
+    on Android applications, state on Activities or Fragments may be lost if the focused screen is interrupted. Data should be saved and restored using overridable methods on SaveInstanceState and on RestoreInstanceState
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: Doesn't save instance state, potentially losing user input
+EditText emailField = findViewById(R.id.email);
+
+
+
+
+Expected fix:
+
+
+// Efficient: Saves and restores instance state
+@Override
+protected void onSaveInstanceState(Bundle outState) {
+    outState.putString("email", emailField.getText().toString());
+    super.onSaveInstanceState(outState);
+}
+
+@Override
+protected void onRestoreInstanceState(Bundle savedInstanceState) {
+    emailField.setText(savedInstanceState.getString("email"));
+}
+
+
+Example 2:
+// Inefficient: Doesn't handle configuration changes, potentially losing data
+public class MyFragment extends Fragment {
+    private String inputData;
+}
+
+
+
+Expected fix:
+
+
+// Efficient: Retains instance across configuration changes
+public class MyFragment extends Fragment {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setRetainInstance(true);
+    }
+}
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    package com.sdex.activityrunner.intent;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.support.v7.widget.RecyclerView;
+import android.view.Menu;
+import android.widget.TextView;
+import com.sdex.activityrunner.R;
+import com.sdex.activityrunner.db.ActivityModel;
+import com.sdex.activityrunner.intent.dialog.MultiSelectionDialog;
+import com.sdex.activityrunner.intent.dialog.SingleSelectionDialog;
+import com.sdex.activityrunner.intent.dialog.ValueInputDialog;
+import com.sdex.activityrunner.intent.dialog.source.ActionSource;
+import com.sdex.activityrunner.intent.dialog.source.CategoriesSource;
+import com.sdex.activityrunner.intent.dialog.source.FlagsSource;
+import com.sdex.activityrunner.intent.dialog.source.MimeTypeSource;
+import com.sdex.activityrunner.intent.dialog.source.SelectionDialogSource;
+import com.sdex.activityrunner.util.IntentUtils;
+import com.sdex.commons.BaseActivity;
+import java.util.ArrayList;
+
+public class LaunchParamsActivity extends BaseActivity
+  implements ValueInputDialog.OnValueInputDialogCallback,
+  SingleSelectionDialog.OnItemSelectedCallback,
+  MultiSelectionDialog.OnItemsSelectedCallback {
+
+  private static final String ARG_ACTIVITY_MODEL = "arg_activity_model";
+
+  private final LaunchParams launchParams = new LaunchParams();
+
+  private TextView packageNameView;
+  private TextView classNameView;
+  private TextView dataView;
+  private TextView actionView;
+  private TextView mimeTypeView;
+  private LaunchParamsListAdapter categoriesAdapter;
+  private LaunchParamsListAdapter flagsAdapter;
+
+  public static void start(Context context, ActivityModel activityModel) {
+    Intent starter = new Intent(context, LaunchParamsActivity.class);
+    starter.putExtra(ARG_ACTIVITY_MODEL, activityModel);
+    context.startActivity(starter);
+  }
+
+  @Override
+  protected int getLayout() {
+    return R.layout.activity_launch_params;
+  }
+
+  @Override
+  protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    enableBackButton();
+    final ActivityModel activityModel = (ActivityModel)
+      getIntent().getSerializableExtra(ARG_ACTIVITY_MODEL);
+    if (activityModel != null) {
+      setTitle(activityModel.getName());
+      launchParams.setPackageName(activityModel.getPackageName());
+      launchParams.setClassName(activityModel.getClassName());
+    }
+
+    packageNameView = findViewById(R.id.package_name);
+    classNameView = findViewById(R.id.class_name);
+    dataView = findViewById(R.id.data);
+    actionView = findViewById(R.id.action);
+    mimeTypeView = findViewById(R.id.mime_type);
+
+    RecyclerView listCategoriesView = findViewById(R.id.list_categories);
+    configureRecyclerView(listCategoriesView);
+    RecyclerView listFlagsView = findViewById(R.id.list_flags);
+    configureRecyclerView(listFlagsView);
+    categoriesAdapter = new LaunchParamsListAdapter();
+    categoriesAdapter.setHasStableIds(true);
+    listCategoriesView.setAdapter(categoriesAdapter);
+    flagsAdapter = new LaunchParamsListAdapter();
+    flagsAdapter.setHasStableIds(true);
+    listFlagsView.setAdapter(flagsAdapter);
+
+    bindInputValueDialog(R.id.container_package_name,
+      R.string.launch_param_package_name, launchParams.getPackageName());
+    bindInputValueDialog(R.id.container_class_name,
+      R.string.launch_param_class_name, launchParams.getClassName());
+    bindInputValueDialog(R.id.container_data,
+      R.string.launch_param_data, launchParams.getData());
+    bindSingleSelectionDialog(R.id.container_action, R.string.launch_param_action,
+      new ActionSource());
+    bindSingleSelectionDialog(R.id.container_mime_type, R.string.launch_param_mime_type,
+      new MimeTypeSource());
+    bindMultiSelectionDialog(R.id.categories_click_interceptor, R.string.launch_param_categories,
+      new CategoriesSource());
+    bindMultiSelectionDialog(R.id.flags_click_interceptor, R.string.launch_param_flags,
+      new FlagsSource());
+
+    findViewById(R.id.launch).setOnClickListener(v -> {
+      LaunchParamsIntentConverter converter = new LaunchParamsIntentConverter(launchParams);
+      final Intent intent = converter.convert();
+      IntentUtils.launchActivity(LaunchParamsActivity.this, intent);
+    });
+
+    showLaunchParams();
+  }
+
+  @Override
+  public boolean onCreateOptionsMenu(Menu menu) {
+    return true;
+  }
+
+  @Override
+  public void onValueSet(int type, String value) {
+    switch (type) {
+      case R.string.launch_param_package_name:
+        launchParams.setPackageName(value);
+        break;
+      case R.string.launch_param_class_name:
+        launchParams.setClassName(value);
+        break;
+      case R.string.launch_param_data:
+        launchParams.setData(value);
+        break;
+    }
+    showLaunchParams();
+  }
+
+  @Override
+  public void onItemSelected(int type, int position) {
+    switch (type) {
+      case R.string.launch_param_action:
+        launchParams.setAction(position);
+        break;
+      case R.string.launch_param_mime_type:
+        launchParams.setMimeType(position);
+        break;
+    }
+    showLaunchParams();
+  }
+
+  @Override
+  public void onItemsSelected(int type, ArrayList<Integer> positions) {
+    switch (type) {
+      case R.string.launch_param_categories:
+        launchParams.setCategories(positions);
+        break;
+      case R.string.launch_param_flags:
+        launchParams.setFlags(positions);
+        break;
+    }
+    showLaunchParams();
+  }
+
+  private void configureRecyclerView(RecyclerView recyclerView) {
+    recyclerView.setNestedScrollingEnabled(false);
+    recyclerView.setHasFixedSize(true);
+  }
+
+  private void bindInputValueDialog(int viewId, int type, String initialValue) {
+    findViewById(viewId).setOnClickListener(v -> {
+      ValueInputDialog dialog = ValueInputDialog.newInstance(type, initialValue);
+      dialog.show(getSupportFragmentManager(), ValueInputDialog.TAG);
+    });
+  }
+
+  private void bindSingleSelectionDialog(int viewId, int type, SelectionDialogSource source) {
+    findViewById(viewId).setOnClickListener(v -> {
+      int initialPosition = getSingleSelectionInitialPosition(type);
+      SingleSelectionDialog dialog =
+        SingleSelectionDialog.newInstance(type, source, initialPosition);
+      dialog.show(getSupportFragmentManager(), SingleSelectionDialog.TAG);
+    });
+  }
+
+  private void bindMultiSelectionDialog(int viewId, int type, SelectionDialogSource source) {
+    findViewById(viewId).setOnClickListener(v -> {
+      ArrayList<Integer> initialPositions = getMultiSelectionInitialPositions(type);
+      MultiSelectionDialog dialog =
+        MultiSelectionDialog.newInstance(type, source, initialPositions);
+      dialog.show(getSupportFragmentManager(), MultiSelectionDialog.TAG);
+    });
+  }
+
+  private int getSingleSelectionInitialPosition(int type) {
+    switch (type) {
+      case R.string.launch_param_action:
+        return launchParams.getAction();
+      case R.string.launch_param_mime_type:
+        return launchParams.getMimeType();
+      default:
+        throw new IllegalStateException("Unknown type " + type);
+    }
+  }
+
+  private ArrayList<Integer> getMultiSelectionInitialPositions(int type) {
+    switch (type) {
+      case R.string.launch_param_categories:
+        return launchParams.getCategories();
+      case R.string.launch_param_flags:
+        return launchParams.getFlags();
+      default:
+        throw new IllegalStateException("Unknown type " + type);
+    }
+  }
+
+  private void showLaunchParams() {
+    packageNameView.setText(launchParams.getPackageName());
+    classNameView.setText(launchParams.getClassName());
+    dataView.setText(launchParams.getData());
+    actionView.setText(launchParams.getActionValue());
+    mimeTypeView.setText(launchParams.getMimeTypeValue());
+    categoriesAdapter.setItems(launchParams.getCategoriesValues());
+    flagsAdapter.setItems(launchParams.getFlagsValues());
+  }
+}
+
+Okay, so I'm trying to figure out if the given Android code has a performance issue related to losing state when the app is interrupted, like during a screen rotation or another configuration change. From the examples provided, it looks like the main issue is when activities or fragments don't properly save and restore their state using onSaveInstanceState and onRestoreInstanceState. If they don't do this, any user input or data might get lost when the activity is destroyed and recreated.  Looking at the code, the activity in question is LaunchParamsActivity. It's a subclass of BaseActivity and implements several dialog callbacks. The activity seems to handle various parameters for launching an intent, like package name, class name, data, action, mime type, categories, and flags. It uses RecyclerViews for categories and flags, and various dialogs for user input.  In the onCreate method, the activity initializes several UI elements and sets up adapters for the RecyclerViews. It also binds click listeners to different views to show dialogs for input. The key part is how the activity handles its state when it's destroyed and recreated.  I notice that the activity doesn't override onSaveInstanceState or onRestoreInstanceState. This means that any data stored in the activity's fields, like launchParams, won't be saved automatically. When the device rotates or another configuration change happens, the activity will be destroyed, and upon recreation, it will start fresh without the previous data.  The launchParams object holds all the parameters set by the user through the dialogs. If the activity doesn't save this data, the user will lose all their input when the screen rotates. This is a clear case of the performance issue described.  I should check if there's any other mechanism in place that might save the state, like using a ViewModel or a retained fragment. But in the provided code, I don't see any such implementation. The activity relies solely on the launchParams object, which is not persisted across configuration changes.  Therefore, the activity does not handle state saving and restoration properly, leading to potential data loss. This means the performance issue exists in the given code.   The analysis indicates that the LaunchParamsActivity does not override the onSaveInstanceState and onRestoreInstanceState methods to save and restore the state of its launchParams object. As a result, any user input or data stored in launchParams will be lost during configuration changes such as screen rotations. This confirms the presence of the performance issue.  Exists

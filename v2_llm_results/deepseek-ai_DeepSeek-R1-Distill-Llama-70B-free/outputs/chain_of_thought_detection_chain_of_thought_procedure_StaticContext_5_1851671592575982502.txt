@@ -1,0 +1,261 @@
+
+    Given the following performance issue:
+    In Android applications, declaring field of type Context leads to memory leak as it is never collected by garbage collector of JVM
+    and these annotated code samples containing such issue and a corresponding fix:
+    Example 1:
+// Inefficient: This code is inefficient because it can cause a memory leak by holding a static reference to the activity context.
+public static Context sContext = MainActivity.this; // Leaks!
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a WeakReference to avoid memory leaks by allowing the garbage collector to collect the activity context when it's no longer needed.
+public static WeakReference<Context> activity;
+
+
+Example 2:
+// Inefficient: This code is inefficient because it can cause a memory leak by holding a static reference to the activity context.
+public static Context sContext = fragment.this;
+
+
+
+Expected fix:
+
+
+// Efficient: This code is efficient because it uses a WeakReference to avoid memory leaks by allowing the garbage collector to collect the activity context when it's no longer needed.
+public static WeakReference<Context> fragment;
+
+
+    Analyze the following Android code and evaluate if the performance issue exists. Answer only "Exists" or "Does not exist".
+    /*
+ * Copyright (C) 2011 asksven
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+ 
+package com.asksven.android.common.nameutils;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.PackageManager.NameNotFoundException;
+import android.graphics.drawable.Drawable;
+
+/**
+ * @author sven
+ *
+ */
+public class UidNameResolver 
+{
+	
+	protected String[] m_packages;
+	protected String[] m_packageNames;
+    private static Context m_context;
+    private static UidNameResolver m_instance;
+    
+	private UidNameResolver(Context ctx)
+	{
+		m_context = ctx;
+	}
+	
+	public static UidNameResolver getInstance(Context ctx)
+	{
+		if (m_instance == null)
+		{
+			m_instance = new UidNameResolver(ctx);
+		}
+		
+		return m_instance;
+	}
+	
+	public Drawable getIcon(String packageName)
+	{
+		Drawable icon = null;
+		// retrieve and store the icon for that package
+		String myPackage = packageName;
+		if (!myPackage.equals(""))
+		{
+			PackageManager manager = m_context.getPackageManager();
+			try
+			{
+				icon = manager.getApplicationIcon(myPackage);
+			}
+			catch (Exception e)
+			{
+				// nop: no icon found
+				icon = null;
+			}
+		}				
+		return icon;
+	}
+
+	public String getLabel(String packageName)
+	{
+		String ret = packageName;
+		PackageManager pm = m_context.getPackageManager();
+        try
+        {
+            ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+            CharSequence label = ai.loadLabel(pm);
+            if (label != null)
+            {
+                ret = label.toString();
+            }
+        }
+        catch (NameNotFoundException e)
+        {
+            ret = packageName;
+        }
+        
+        return ret;
+    }
+	
+	// Side effects: sets mName and mUniqueName
+	// Sets mNamePackage, mName and mUniqueName
+    public synchronized UidInfo getNameForUid(int uid)
+    {
+    	String uidName = "";
+    	String uidNamePackage = "";
+    	boolean uidUniqueName = false;
+    	
+    	UidInfo myInfo = new UidInfo();
+    	myInfo.setUid(uid);
+    	myInfo.setName(uidName);
+    	myInfo.setNamePackage(uidNamePackage);
+    	myInfo.setUniqueName(uidUniqueName);
+
+        
+        PackageManager pm = m_context.getPackageManager();
+        m_packages = pm.getPackagesForUid(uid);
+        
+        if (m_packages == null)
+        {
+            uidName = Integer.toString(uid);
+
+        	myInfo.setName(uidName);
+            return myInfo;
+        }
+        
+        m_packageNames = new String[m_packages.length];
+        System.arraycopy(m_packages, 0, m_packageNames, 0, m_packages.length);
+        
+        // Convert package names to user-facing labels where possible
+        for (int i = 0; i < m_packageNames.length; i++)
+        {
+            m_packageNames[i] = getLabel(m_packageNames[i]);
+        }
+
+        if (m_packageNames.length == 1)
+        {
+            uidNamePackage = m_packages[0];
+            uidName = m_packageNames[0];
+            uidUniqueName = true;
+        }
+        else
+        {
+            uidName = "UID"; // Default name
+            // Look for an official name for this UID.
+            for (String name : m_packages)
+            {
+                try
+                {
+                    PackageInfo pi = pm.getPackageInfo(name, 0);
+                    if (pi.sharedUserLabel != 0)
+                    {
+                        CharSequence nm = pm.getText(name,
+                                pi.sharedUserLabel, pi.applicationInfo);
+                        if (nm != null)
+                        {
+                            uidName = nm.toString();
+                            break;
+                        }
+                    }
+                }
+                catch (PackageManager.NameNotFoundException e)
+                {
+                }
+            }
+        }
+    	myInfo.setName(uidName);
+    	myInfo.setNamePackage(uidNamePackage);
+    	myInfo.setUniqueName(uidUniqueName);
+
+    	return myInfo;
+    }
+    
+    /**
+     * Returns the name for UIDs < 2000
+     * @param uid
+     * @return
+     */
+    String getName(int uid)
+    {
+    	String ret = "";
+    	switch (uid)
+    	{
+    		case 0:
+    			ret = "root";
+    			break;
+    		case 1000:
+    			ret = "system";
+    			break;
+    		case 1001:
+    			ret = "radio";
+    			break;
+    		case 1002:
+    			ret = "bluetooth";
+    			break;
+    		case 1003:
+    			ret = "graphics";
+    			break;
+    		case 1004:
+    			ret = "input";
+    			break;
+    		case 1005:
+    			ret = "audio";
+    			break;
+    		case 1006:
+    			ret = "camera";
+    			break;
+    		case 1007:
+    			ret = "log";
+    			break;
+    		case 1008:
+    			ret = "compass";
+    			break;
+    		case 1009:
+    			ret = "mount";
+    			break;
+    		case 1010:
+    			ret = "wifi";
+    			break;
+    		case 1011:
+    			ret = "adb";
+    			break;
+    		case 1013:
+    			ret = "media";
+    			break;
+    		case 1014:
+    			ret = "dhcp";
+    			break;
+    			
+    	}
+    	return ret;
+    }
+
+}
+
+Alright, let's tackle this problem step by step. So, the issue at hand is about memory leaks in Android applications, specifically when declaring fields of type `Context`. The user provided some examples where using a static `Context` can lead to memory leaks because the garbage collector can't collect it, and they fixed it by using a `WeakReference` instead.  Now, I need to analyze the given code to see if the same performance issue exists. Let's look at the code provided.  First, I notice that the class `UidNameResolver` has a private static field `m_context` of type `Context`. This is a red flag because static fields can lead to memory leaks if they hold references to objects that should be garbage collected. In this case, `m_context` is initialized in the constructor and is used throughout the class.  The class also has a private static `m_instance` which is a singleton instance of `UidNameResolver`. The `getInstance` method creates a new instance if `m_instance` is null, passing the provided `Context` to the constructor. This singleton pattern means that once `m_instance` is created, it will hold onto `m_context` for the lifetime of the application, which is problematic because the `Context` (likely an `Activity` or `Fragment`) might need to be garbage collected.  Looking further, the `m_context` is used in methods like `getIcon` and `getLabel` to get a `PackageManager`. This is okay in itself, but the static reference is the issue. Since `m_context` is static, it's tied to the class rather than an instance, making it harder to manage the lifecycle properly.  In the examples provided by the user, the fix was to replace the static `Context` with a `WeakReference<Context>`. This allows the garbage collector to collect the `Context` when it's no longer needed, preventing memory leaks.  So, applying that to the given code, the `m_context` should be changed to a `WeakReference<Context>`. Additionally, the singleton instance `m_instance` should also be handled carefully to avoid memory leaks. Perhaps making `m_instance` non-static or ensuring that it doesn't hold a strong reference to `m_context` would be necessary.  In conclusion, the performance issue of holding a static reference to a `Context` does exist in the provided code, and it should be fixed by using a `WeakReference` to prevent memory leaks.   Exists

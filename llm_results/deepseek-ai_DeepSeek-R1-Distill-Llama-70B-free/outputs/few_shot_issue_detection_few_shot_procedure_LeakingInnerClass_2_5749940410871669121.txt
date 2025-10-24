@@ -1,0 +1,149 @@
+
+    Given the following performance issue:
+    LeakingInnerClass
+    In Java, non-static inner and anonymous classes are holding a reference to the outer class, whereas static inner classes are not. This could provoke a memory leak in Android systems
+    and these Android code samples containing issue and the corresponding fix:
+    Example 1:
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private class DownloadTask extends AsyncTask<String, Void, String> {
+        @Override
+        protected String doInBackground(String... urls) {
+            return downloadData(urls[0]);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            updateUI(result); // Holds Activity reference
+        }
+    }
+}
+
+
+
+Expected fix:
+
+
+
+public class MainActivity extends Activity {
+
+    public void updateUI(String result) {
+        // ...
+    }
+
+    private static class DownloadTask extends AsyncTask<String, Void, String> {
+       
+        private WeakReference<MainActivity> mActivityRef;
+        
+        DownloadTask(MainActivity activity) {
+            mActivityRef = new WeakReference<>(activity);
+        }
+        
+        @Override
+        protected void onPostExecute(String result) {
+            MainActivity activity = mActivityRef.get();
+            if (activity != null) activity.updateUI(result);
+        }
+    }
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package com.sanad.gemini_2_dot_5_pro_preview.galleryapp;
+
+import android.content.Context;
+import android.net.Uri;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.RecyclerView;
+
+import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.request.RequestOptions;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class PhotoAdapter extends RecyclerView.Adapter<PhotoAdapter.PhotoViewHolder> {
+
+    private List<Uri> photoUris;
+    private Context context;
+
+    // Optional: Add listener for item clicks
+    public interface OnItemClickListener {
+        void onItemClick(Uri photoUri);
+    }
+    private OnItemClickListener listener;
+
+    public PhotoAdapter(Context context, OnItemClickListener listener) {
+        this.context = context;
+        this.photoUris = new ArrayList<>();
+        this.listener = listener; // Assign listener
+    }
+
+    public void setPhotos(List<Uri> photoUris) {
+        this.photoUris.clear();
+        if (photoUris != null) {
+            this.photoUris.addAll(photoUris);
+        }
+        notifyDataSetChanged(); // Consider using DiffUtil for better performance
+    }
+
+    @NonNull
+    @Override
+    public PhotoViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        View view = LayoutInflater.from(parent.getContext())
+                .inflate(R.layout.list_item_photo_grid, parent, false); // Use your item layout
+        return new PhotoViewHolder(view);
+    }
+
+    @Override
+    public void onBindViewHolder(@NonNull PhotoViewHolder holder, int position) {
+        Uri photoUri = photoUris.get(position);
+        holder.bind(photoUri, listener); // Pass listener to ViewHolder
+    }
+
+    @Override
+    public int getItemCount() {
+        return photoUris.size();
+    }
+
+    // --- ViewHolder ---
+    static class PhotoViewHolder extends RecyclerView.ViewHolder {
+        ImageView imageViewPhoto;
+
+        public PhotoViewHolder(@NonNull View itemView) {
+            super(itemView);
+            imageViewPhoto = itemView.findViewById(R.id.imageViewPhoto);
+        }
+
+        public void bind(final Uri photoUri, final OnItemClickListener listener) {
+            // Use Glide to load the image efficiently
+            RequestOptions options = new RequestOptions()
+                    .placeholder(R.drawable.placeholder_image) // Use your placeholder
+                    .error(R.drawable.error_image)           // Use your error placeholder
+                    .diskCacheStrategy(DiskCacheStrategy.ALL) // Cache original & resized
+                    .centerCrop(); // Scale type
+
+            Glide.with(itemView.getContext())
+                    .load(photoUri)
+                    .apply(options)
+                    .into(imageViewPhoto);
+
+            // Set click listener on the item view
+            itemView.setOnClickListener(v -> {
+                if (listener != null) {
+                    listener.onItemClick(photoUri);
+                }
+            });
+        }
+    }
+}
+Okay, so I'm trying to figure out if the provided Java code has a performance issue related to a leaking inner class, specifically in the context of Android development. From what I remember, in Java, non-static inner classes hold a reference to their enclosing class. This can be problematic in Android because it can lead to memory leaks. For example, if an inner class like an AsyncTask is not static, it might keep a reference to the Activity even after the Activity has been destroyed, causing a memory leak.  Looking at the code provided, the PhotoAdapter class extends RecyclerView.Adapter and has an inner static class called PhotoViewHolder. The PhotoViewHolder is declared as static, which means it doesn't hold a reference to the outer PhotoAdapter class. That's good because it prevents potential memory leaks.   The PhotoAdapter also has a context field which is passed in through the constructor. The context is used in methods like Glide.with(itemView.getContext()), but since the PhotoViewHolder is static, it doesn't directly hold a reference to the PhotoAdapter's context. However, I should check if the context is being used in a way that could cause a leak.  In the PhotoAdapter's constructor, the context is stored as a member variable. This could be a problem if the context is an Activity context and the PhotoAdapter outlives the Activity. But in this case, the PhotoAdapter is likely scoped to the Activity's lifecycle, so it might not be an issue.   The OnItemClickListener is an interface, and the listener is stored in the PhotoAdapter. When binding each item, the listener is passed to the PhotoViewHolder's bind method. Since the PhotoViewHolder is static, it doesn't hold a reference to the PhotoAdapter, so the listener shouldn't cause a memory leak unless the listener itself holds a reference to an Activity.  In the bind method, the listener is used inside an onClickListener for the itemView. If the listener is an instance that holds a reference to the Activity, and the PhotoAdapter is not properly cleaned up, this could cause a leak. But the code provided doesn't show how the listener is implemented elsewhere, so it's hard to say for sure.  Overall, the main point is that the PhotoViewHolder is static, which prevents it from holding a reference to the PhotoAdapter. This should mitigate the risk of a memory leak related to the inner class issue. However, other parts of the code, like how the context and listener are managed, could still potentially cause leaks, but based on the given code, the static inner class doesn't seem to be the culprit.   The code provided does not have a performance issue related to a leaking inner class. The PhotoViewHolder is declared as a static inner class, which means it does not hold a reference to the enclosing PhotoAdapter class. This prevents potential memory leaks that can occur with non-static inner classes in Android.   Additionally, the context and listener are managed in a way that does not create a reference to the outer class from the static inner class. Therefore, the risk of a memory leak due to a leaking inner class is mitigated in this code.  Answer: Does not exist.

@@ -1,0 +1,215 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package agersant.polaris;
+
+import android.media.AudioManager;
+import android.media.MediaDataSource;
+import android.media.MediaPlayer;
+
+/**
+ * Created by agersant on 12/6/2016.
+ */
+
+public class PolarisMediaPlayer
+		implements
+		MediaPlayer.OnPreparedListener,
+		MediaPlayer.OnErrorListener,
+		MediaPlayer.OnCompletionListener {
+
+	private MediaPlayer player;
+	private MediaPlayer.OnCompletionListener onCompletionListener;
+	private MediaPlayer.OnErrorListener onErrorListener;
+	private State state;
+	private boolean pause;
+	private Float seekTarget;
+
+	PolarisMediaPlayer() {
+		seekTarget = null;
+		pause = false;
+		state = State.IDLE;
+		player = new MediaPlayer();
+		player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+		player.setOnPreparedListener(this);
+		player.setOnCompletionListener(this);
+		player.setOnErrorListener(this);
+	}
+
+	@Override
+	public void onCompletion(MediaPlayer mediaPlayer) {
+		state = State.PLAYBACK_COMPLETED;
+		if (onCompletionListener != null) {
+			onCompletionListener.onCompletion(mediaPlayer);
+		}
+	}
+
+	void setOnCompletionListener(MediaPlayer.OnCompletionListener listener) {
+		onCompletionListener = listener;
+	}
+
+	void setOnErrorListener(MediaPlayer.OnErrorListener listener) {
+		onErrorListener = listener;
+	}
+
+	@Override
+	public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+		state = State.ERROR;
+		if (onErrorListener != null) {
+			return onErrorListener.onError(mediaPlayer, what, extra);
+		}
+		return false;
+	}
+
+	@Override
+	public void onPrepared(MediaPlayer mediaPlayer) {
+		state = State.PREPARED;
+
+		player.start();
+		state = State.STARTED;
+
+		if (seekTarget != null) {
+			seekTo(seekTarget);
+			seekTarget = null;
+		}
+
+		if (pause) {
+			pause();
+		}
+	}
+
+	void setDataSource(MediaDataSource media) {
+		state = State.INITIALIZED;
+		player.setDataSource(media);
+	}
+
+	void prepareAsync() {
+		state = State.PREPARING;
+		player.prepareAsync();
+	}
+
+	void pause() {
+		pause = true;
+		switch (state) {
+			case STARTED:
+				state = State.PAUSED;
+				player.pause();
+				break;
+		}
+	}
+
+	void reset() {
+		state = State.IDLE;
+		pause = false;
+		seekTarget = null;
+		player.reset();
+	}
+
+	void release() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case END:
+				break;
+			default:
+				player.release();
+		}
+		state = State.END;
+	}
+
+	void resume() {
+		pause = false;
+		switch (state) {
+			case PREPARED:
+			case PAUSED:
+			case PLAYBACK_COMPLETED:
+				state = State.STARTED;
+				player.start();
+				if (seekTarget != null) {
+					seekTo(seekTarget);
+					seekTarget = null;
+				}
+				break;
+		}
+	}
+
+	boolean isPlaying() {
+		if (pause) {
+			return false;
+		}
+		switch (state) {
+			case PREPARING:
+			case STARTED:
+				return true;
+		}
+		return false;
+	}
+
+	void seekTo(float progress) {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				seekTarget = progress;
+				break;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return;
+			case PLAYBACK_COMPLETED:
+				resume();
+				// Fallthrough
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = (int) (progress * player.getDuration());
+				player.seekTo(duration);
+			}
+		}
+	}
+
+	float getProgress() {
+		switch (state) {
+			case IDLE:
+			case INITIALIZED:
+			case PREPARING:
+			case PREPARED:
+				if (seekTarget != null) {
+					return seekTarget;
+				}
+				return 0.f;
+			case STOPPED:
+			case ERROR:
+			case END:
+				return 0.f;
+			case PLAYBACK_COMPLETED:
+				return 1.f;
+			case STARTED:
+			case PAUSED:
+			{
+				int duration = player.getDuration();
+				int position = player.getCurrentPosition();
+				return (float) position / duration;
+			}
+		}
+		return 0;
+	}
+
+	private enum State {
+		IDLE,
+		INITIALIZED,
+		PREPARING,
+		PREPARED,
+		STARTED,
+		STOPPED,
+		PAUSED,
+		PLAYBACK_COMPLETED,
+		END,
+		ERROR,
+	}
+
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `PolarisMediaPlayer` class holds a reference to the `MediaPlayer` object, which can lead to memory leaks if not properly released. Although the `release()` method is implemented, it's not clear if it's being called in all scenarios.  2. **State Machine Issues**: The state machine implementation seems incomplete. For example, the `STOPPED` state is not handled in the `pause()` method, and the `ERROR` state is not handled in the `resume()` method.  3. **Potential NullPointerException**: In the `onPrepared()` method, `player.start()` is called without checking if the `player` object is null. Although it's initialized in the constructor, it's still a good practice to check for null before calling methods on it.  4. **Inconsistent State Transitions**: The state transitions seem inconsistent in some methods. For example, in the `onPrepared()` method, the state is set to `PREPARED` and then immediately set to `STARTED`. This might lead to unexpected behavior if other parts of the code rely on the state being `PREPARED`.  5. **Lack of Synchronization**: The `PolarisMediaPlayer` class is not thread-safe. If multiple threads access the `player` object or the state variables simultaneously, it can lead to unexpected behavior or crashes.  6. **Unused State**: The `STOPPED` state is not used anywhere in the code. If it's not needed, it should be removed to simplify the state machine.  7. **Incorrect Progress Calculation**: In the `getProgress()` method, the progress is calculated as a float value between 0 and 1. However, the `seekTo()` method takes a float value as an argument, which is then multiplied by the duration to get the seek position. This might lead to precision issues or incorrect seek positions.  8. **Missing Error Handling**: The `setDataSource()` method does not handle errors that might occur when setting the data source. It's a good practice to handle potential errors and exceptions to ensure the app remains stable.

@@ -1,0 +1,225 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    /*
+ * (C) Copyright 2015 by fr3ts0n <erwin.scheuch-heilig@gmx.at>
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License as
+ * published by the Free Software Foundation; either version 2 of
+ * the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston,
+ * MA 02111-1307 USA
+ */
+
+package com.fr3ts0n.androbd;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.AsyncTask;
+import android.preference.PreferenceManager;
+import android.util.Log;
+import android.widget.Toast;
+
+import org.achartengine.model.XYMultipleSeriesDataset;
+import org.achartengine.model.XYSeries;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.text.DateFormat;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.SortedMap;
+
+/**
+ * Builds the CSV dump for sharing.
+ *
+ * @author Erwin Scheuch-Heilig
+ */
+class ExportTask extends AsyncTask<XYMultipleSeriesDataset, Integer, String>
+{
+
+	private Activity activity;
+	private static final DateFormat tagFormat  = new SimpleDateFormat("yyyyMMddkkmmss");
+    private static final DateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS");
+
+	private static final String OPT_FIELD_DELIM		= "csv_field_delimiter";
+	private static final String OPT_RECORD_DELIM	= "csv_record_delimiter";
+	private static final String OPT_TEXT_QUOTED 	= "csv_text_quoted";
+	private static final String OPT_SEND_EXPORT 	= "send_after_export";
+
+	private static String CSV_FIELD_DELIMITER = ",";
+	private static String CSV_LINE_DELIMITER = "\n";
+	private static boolean CSV_TEXT_QUOTED = false;
+
+	SharedPreferences prefs;
+
+	// file name to be saved
+    private String path;
+	private String fileName;
+
+	public ExportTask(Activity activity)
+	{
+		this.activity = activity;
+        path = FileHelper.getPath(activity).concat(File.separator+"csv");
+		fileName = path.concat(File.separator+FileHelper.getFileName()
+                       .concat(".csv"));
+
+		// get preferences
+		prefs = PreferenceManager.getDefaultSharedPreferences(activity);
+		CSV_FIELD_DELIMITER = prefs.getString(OPT_FIELD_DELIM,",");
+		CSV_LINE_DELIMITER  = prefs.getString(OPT_RECORD_DELIM,"\n");
+		CSV_TEXT_QUOTED     = prefs.getBoolean(OPT_TEXT_QUOTED,false);
+	}
+
+	private static String quoteStringIfNeeded(String string)
+	{
+		return String.format( CSV_TEXT_QUOTED ? "\"%s\"" : "%s", string);
+	}
+
+	@Override
+	protected String doInBackground(XYMultipleSeriesDataset... params)
+	{
+		double currX;
+		double currY;
+		int maxCounts = 0;
+		int highestResChannel = 0;	/* channel id with highest x-resolution */
+
+		XYSeries series[] = params[0].getSeries();
+
+		// find channel with highest x-resolution
+		for (int i = 0; i < series.length; i++)
+		{
+			if (maxCounts < series[i].getItemCount())
+			{
+				maxCounts = series[i].getItemCount();
+				highestResChannel = i;
+			}
+		}
+
+        new File(path).mkdirs();
+		FileWriter writer = null;
+		try
+		{
+			writer = new FileWriter(new File(fileName));
+
+			// create header line
+			writer.append(quoteStringIfNeeded(activity.getString(R.string.time)));
+			writer.append(CSV_FIELD_DELIMITER);
+			for (XYSeries sery : series)
+			{
+				writer.append(quoteStringIfNeeded(sery.getTitle()));
+				writer.append(CSV_FIELD_DELIMITER);
+			}
+			writer.append(CSV_LINE_DELIMITER);
+
+			// generate data
+			for (int i = 0; i < maxCounts; i++)
+			{
+				currX = series[highestResChannel].getX(i);
+				writer.append(dateFormat.format(new Date((long)currX)));
+				writer.append(CSV_FIELD_DELIMITER);
+				for (XYSeries sery : series)
+				{
+					try
+					{
+						SortedMap<Double, Double> map = sery.getRange(currX, currX, true);
+						currY = map.get(map.firstKey());
+						writer.append(String.valueOf(currY));
+						writer.append(CSV_FIELD_DELIMITER);
+					} catch (Exception ex)
+					{
+						// do nothing, just catch the error
+					}
+				}
+				writer.append(CSV_LINE_DELIMITER);
+				publishProgress(10000 * i / maxCounts);
+			}
+			writer.close();
+		}
+		catch (IOException e)
+		{
+			e.printStackTrace();
+		}
+		return fileName;
+	}
+
+	@Override
+	public void onPreExecute()
+	{
+		activity.setProgressBarVisibility(true);
+	}
+
+	@Override
+	public void onProgressUpdate(Integer... values)
+	{
+		activity.setProgress(values[0]);
+	}
+
+	@Override
+	public void onPostExecute(String result)
+	{
+		activity.setProgressBarVisibility(false);
+
+		// show saved message
+		String msg = String.format("CSV %s to %s",
+								   activity.getString(R.string.saved),
+								   fileName);
+		Log.i(activity.getString(R.string.saved), msg);
+		Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show();
+
+		// if export file should be sent immediately ...
+		if(prefs.getBoolean(OPT_SEND_EXPORT, false))
+		{
+			// allow sending the generated file ...
+			Intent sendIntent = new Intent(Intent.ACTION_SEND);
+			sendIntent.setType("*/*");
+			sendIntent.putExtra(Intent.EXTRA_STREAM, Uri.fromFile(new File(fileName)));
+			activity.startActivity(
+					Intent.createChooser(sendIntent,
+										 activity.getResources().getText(R.string.send_to)));
+		}
+	}
+}
+
+
+    Identify any of these issues:
+    OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseStringBufferForStringAppends

@@ -1,0 +1,314 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package ch.bailu.aat.services.sensor.bluetooth_le;
+
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothProfile;
+import android.content.Context;
+import android.os.Build;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
+
+import java.util.List;
+
+import ch.bailu.aat.services.ServiceContext;
+import ch.bailu.aat.services.sensor.SensorInterface;
+import ch.bailu.aat.services.sensor.list.SensorItemState;
+import ch.bailu.aat.services.sensor.list.SensorList;
+import ch.bailu.aat.services.sensor.list.SensorListItem;
+import ch.bailu.aat.util.Timer;
+import ch.bailu.aat_lib.gpx.GpxInformation;
+import ch.bailu.aat_lib.logger.AppLog;
+
+@RequiresApi(api = 18)
+public final class BleSensorSDK18 extends BluetoothGattCallback implements SensorInterface {
+
+
+    private final Executer execute = new Executer();
+
+    private final ServiceInterface[] services;
+    private final BluetoothDevice device;
+
+    private final SensorList sensorList;
+    private final SensorListItem item;
+
+    private final Context context;
+    private final BluetoothGatt gatt;
+
+    private boolean closed = false;
+    private int closeState;
+
+
+    private final Timer scanningTimeout = new Timer(new Runnable() {
+        @Override
+        public void run() {
+            if (item.isScanning())  close();
+        }
+    }, BleSensorsSDK18.SCAN_DURATION);
+
+    public BleSensorSDK18(ServiceContext c, BluetoothDevice d, SensorList l, SensorListItem i) {
+        synchronized (this) {
+            sensorList = l;
+            item = i;
+            device = d;
+            context = c.getContext();
+
+            services = new ServiceInterface[]{
+                    new CyclingPower(c),
+                    new CscService(c),
+                    new HeartRateService(context),
+                    new BatteryService(),
+            };
+
+            closeState = item.getState();
+
+            gatt = connect();
+
+            if (gatt == null) {
+                close();
+
+            } else {
+                execute.next(gatt);
+                scanningTimeout.kick();
+                item.setState(SensorItemState.CONNECTING);
+                item.setState(SensorItemState.SCANNING);
+            }
+        }
+    }
+
+
+    private BluetoothGatt connect() {
+        if (item.lock(this)) {
+            if (Build.VERSION.SDK_INT >= 23) {
+                return device.connectGatt(context, true, this, BluetoothDevice.TRANSPORT_LE);
+            } else {
+                return device.connectGatt(context, true, this);
+            }
+        }
+        return null;
+    }
+
+
+    private void updateListItemName() {
+        if (item.isScanning() || item.isConnected())
+            item.setName(getName());
+    }
+
+
+    @Override
+    public synchronized void onConnectionStateChange(BluetoothGatt g, int status, int state) {
+        if (isConnected(status, state)) {
+            execute.next(gatt);
+
+        } else if (!isConnecting(status, state)) {
+            close();
+        }
+    }
+
+    private void log(int status, int state) {
+        AppLog.d(this, "status: " + Integer.toHexString(status) + " state: " + Integer.toHexString(state));
+    }
+
+
+    private static boolean isConnected(int status, int state) {
+        return (status == BluetoothGatt.GATT_SUCCESS && state == BluetoothProfile.STATE_CONNECTED);
+    }
+
+    private static boolean isConnecting(int status, int state) {
+        return (status == BluetoothGatt.GATT_SUCCESS && state == BluetoothProfile.STATE_CONNECTING);
+    }
+
+
+    private void executeNextAndSetState(BluetoothGatt gatt) {
+        if (execute.haveToRead()) {
+            execute.next(gatt);
+
+        } else {
+            setNextState();
+
+            if (item.isConnected()) {
+                execute.next(gatt);
+            }
+
+        }
+    }
+
+    private void setNextState() {
+        if (item.isScanning()) {
+            close(SensorItemState.SUPPORTED);
+
+        } else if (item.isConnecting()) {
+            item.setState(SensorItemState.CONNECTED);
+            updateListItemName();
+            sensorList.broadcast();
+
+        }
+    }
+
+
+    @Override
+    public synchronized void onServicesDiscovered(BluetoothGatt gatt, int status) {
+
+        if (discover(gatt)) {
+            executeNextAndSetState(gatt);
+
+        } else {
+            close(SensorItemState.UNSUPPORTED);
+
+        }
+    }
+
+
+    private boolean discover(BluetoothGatt gatt) {
+        boolean discovered = false;
+
+        List<BluetoothGattService> lists = gatt.getServices();
+
+        for (BluetoothGattService service: lists) {
+
+            List<BluetoothGattCharacteristic> listc = service.getCharacteristics();
+
+            for (ServiceInterface s : services) {                  // scan each sensor to find valid caracteristics
+                for (BluetoothGattCharacteristic c : listc) {      // characteristics belong to service
+                    if ( s.discovered(c, execute) )
+                        discovered =  true;                        // found at least one valid new characteristics
+                }
+            }
+        }
+        return discovered;
+    }
+
+
+    @Override
+    public synchronized void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor d, int s) {
+        executeNextAndSetState(gatt);
+    }
+
+
+    @Override
+    public synchronized void onCharacteristicChanged(BluetoothGatt gatt,
+                                                     BluetoothGattCharacteristic c) {
+
+        for (ServiceInterface s : services)
+            s.changed(c);
+
+    }
+
+
+    @Override
+    public synchronized void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic c,
+                                                  int status) {
+
+        for (ServiceInterface s: services)
+            s.read(c);
+
+        executeNextAndSetState(gatt);
+    }
+
+    @NonNull
+    @Override
+    public String toString() {
+        return device.getName()
+                + "@"
+                + device.getAddress()
+                + ":"
+                + item.getSensorStateDescription(context);
+    }
+
+
+    @Override
+    public String getName() {
+        final StringBuilder builder = new StringBuilder(20);
+
+        if (device.getName() != null)
+            builder.append(device.getName());
+
+        for (ServiceInterface s : services) {
+            if (s.isValid()) builder.append(" ").append(s.toString());
+        }
+
+        return builder.toString();
+    }
+
+
+    public synchronized GpxInformation getInformation(int iid) {
+        for (ServiceInterface s : services) {
+            if (s.isValid()) {
+                GpxInformation i = s.getInformation(iid);
+                if (i != null) return i;
+            }
+        }
+
+        return null;
+    }
+
+
+    private void close(int state) {
+        closeState = state;
+        close();
+    }
+
+
+    @Override
+    public synchronized void close() {
+        if (!closed) {
+            closed = true;
+
+            scanningTimeout.close();
+
+            updateListItemName();
+
+            for (ServiceInterface s : services) s.close();
+
+            if (gatt != null) {
+                gatt.disconnect();
+                gatt.close();
+            }
+
+            if (item.unlock(this)) {
+
+                item.setState(closeState);
+                sensorList.broadcast();
+            }
+        }
+    }
+}
+
+
+    Identify any of these issues:
+    UselessStringValueOf: No need to call String.valueOf to append to a string. Just use the valueOf() argument directly.
+AppendCharacterWithChar: Avoid concatenating characters as strings in StringBuffer/StringBuilder.append methods.
+AvoidArrayLoops: Instead of manually copying data between two arrays, use the more efficient Arrays.copyOf or System.arraycopy method instead.
+AvoidCalendarDateCreation: java.util.Calendar is a heavyweight object and expensive to create. It should only be used, if calendar calculations are needed.
+AvoidFileStream: The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+AvoidInstantiatingObjectsInLoops: New objects created within loops should be checked to see if they can created outside them and reused.
+BigIntegerInstantiation: Don’t create instances of already existing BigInteger (BigInteger.ZERO, BigInteger.ONE), for Java 1.5 onwards, BigInteger.TEN and BigDecimal (BigDecimal.ZERO, BigDecimal.ONE, BigDecimal.TEN) and for Java 9 onwards BigInteger.TWO.
+ConsecutiveAppendsShouldReuse: Consecutive calls to StringBuffer/StringBuilder .append should be chained, reusing the target object. This can improve the performance by producing a smaller bytecode, reducing overhead and improving inlining.
+ConsecutiveLiteralAppends: Consecutively calling StringBuffer/StringBuilder.append(…) with literals should be avoided.
+InefficientEmptyStringCheck: String.trim().length() == 0 (or String.trim().isEmpty() for the same reason) is an inefficient way to check if a String is really blank
+InefficientStringBuffering: Avoid concatenating non-literals in a StringBuffer constructor or append() since intermediate buffers will need to be be created and destroyed by the JVM.
+InsufficientStringBufferDeclaration: Failing to pre-size a StringBuffer or StringBuilder properly could cause it to re-size many times during runtime.
+OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+ConsecutiveLiteralAppends, InefficientStringBuffering, InsufficientStringBufferDeclaration, StringInstantiation, UseStringBufferForStringAppends

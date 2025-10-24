@@ -1,0 +1,294 @@
+
+    Analyze the following Android code for statically-detectable performance issues:
+
+    package com.fr3ts0n.androbd.plugin.gpsprovider;
+
+import android.Manifest;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.location.LocationProvider;
+import android.os.Build;
+import android.os.Bundle;
+import android.util.Log;
+
+import com.fr3ts0n.androbd.plugin.Plugin;
+import com.fr3ts0n.androbd.plugin.PluginInfo;
+
+public class GpsProvider
+		extends Plugin
+		implements
+		LocationListener,
+		Plugin.DataProvider,
+		Plugin.ConfigurationHandler,
+		Plugin.ActionHandler
+{
+	// System Location Manager
+	LocationManager locationManager;
+
+	static final PluginInfo myInfo = new PluginInfo("GpsProvider",
+	                                                GpsProvider.class,
+	                                                "AndrOBD GPS provider",
+	                                                "Copyright (C) 2018 by fr3ts0n",
+	                                                "GPLV3+",
+	                                                "https://github.com/fr3ts0n/AndrOBD-Plugin"
+	);
+
+	/**
+	 * GPS data fields to be sent
+	 */
+	public enum GpsField
+	{
+		GPS_LATITUDE("°", 0, 360),
+		GPS_LONGITUDE("°", 0, 360),
+		GPS_ALTITUDE("m", 0, 8848),
+		GPS_BEARING("°", 0, 360),
+		GPS_SPEED("km/h", 0, 250);
+
+		private String units;
+		private double min;
+		private double max;
+
+		GpsField(String _units, double _min, double _max)
+		{
+			units = _units;
+			min = _min;
+			max = _max;
+		}
+
+		public static String toCsv()
+		{
+			StringBuilder result = new StringBuilder();
+			for (GpsField field : values())
+			{
+				result.append(field.name()).append(";");
+				result.append(field.name()).append(";");
+				result.append(field.min).append(";");
+				result.append(field.max).append(";");
+				result.append(field.units).append("\n");
+			}
+			return result.toString();
+		}
+	}
+
+	/* remember if header was sent already */
+	boolean headerSent = false;
+
+	@Override
+	public void onCreate()
+	{
+		super.onCreate();
+
+		locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+		// check permissions
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+		{
+			if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
+					PackageManager.PERMISSION_GRANTED &&
+					checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) !=
+							PackageManager.PERMISSION_GRANTED)
+			{
+				Log.e(getPackageName(), "Location permissions missing");
+				return;
+			}
+		}
+		// Register the listener with the Location Manager to receive location updates
+		try
+		{
+			locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, this);
+		}
+		catch (Exception ex)
+		{
+			Log.e(getPackageName(), ex.toString());
+		}
+		try
+		{
+			locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0, 0, this);
+		}
+		catch (Exception ex)
+		{
+			Log.e(getPackageName(), ex.toString());
+		}
+	}
+
+	@Override
+	public void onDestroy()
+	{
+		locationManager.removeUpdates(this);
+		super.onDestroy();
+	}
+
+	@Override
+	public PluginInfo getPluginInfo()
+	{
+		return myInfo;
+	}
+
+	@Override
+	public void handleIdentify(Context context, Intent intent)
+	{
+		super.handleIdentify(context, intent);
+		performAction();
+	}
+
+	@Override
+	public void sendDataList(String csvData)
+	{
+		// If plugin is enabled and feature DATA is supported
+		if (!headerSent)
+		{
+			Intent intent = new Intent(Plugin.DATALIST);
+			intent.addCategory(Plugin.RESPONSE);
+
+			// attach data to intent
+			intent.putExtra(Plugin.EXTRA_DATA, csvData);
+			Log.d(toString(), ">DATALIST: " + intent);
+			getBaseContext().sendBroadcast(intent);
+			// remember that header is sent
+			headerSent = true;
+		}
+	}
+
+	@Override
+	public void sendDataUpdate(String key, String value)
+	{
+		// If feature DATA is supported
+		Intent intent = new Intent(Plugin.DATA);
+		intent.addCategory(Plugin.RESPONSE);
+
+		// attach data to intent
+		intent.putExtra(Plugin.EXTRA_DATA, String.format("%s=%s", key, value));
+		Log.d(toString(), ">DATA: " + intent);
+		getBaseContext().sendBroadcast(intent);
+	}
+
+	@Override
+	public void performConfigure()
+	{
+		headerSent = false;
+
+		Intent cfgIntent = new Intent(getApplicationContext(), SettingsActivity.class);
+		cfgIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+		startActivity(cfgIntent);
+	}
+
+	@Override
+	public void performAction()
+	{
+		// ensure header will be sent again
+		headerSent = false;
+
+		// Attempt to get fine GPS location ...
+		// check permissions
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+		{
+			if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
+					PackageManager.PERMISSION_GRANTED &&
+					checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) !=
+							PackageManager.PERMISSION_GRANTED)
+			{
+				Log.e(getPackageName(), "Location permissions missing");
+				return;
+			}
+		}
+		Location loc = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+
+		// If no fine location is available ...
+		if (loc == null)
+		{
+			// Attempt to get coarse network location
+			loc = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+		}
+		// send data update
+		onLocationChanged(loc);
+	}
+
+	@Override
+	public void onLocationChanged(Location location)
+	{
+		// ensure data list is sent
+		sendDataList(GpsField.toCsv());
+		// if a valid location is provided ...
+		if (location != null)
+		{
+			// send data updates of location parameters
+			Log.i(toString(), location.toString());
+			sendDataUpdate(GpsField.GPS_LATITUDE.name(), String.valueOf(location.getLatitude()));
+			sendDataUpdate(GpsField.GPS_LONGITUDE.name(), String.valueOf(location.getLongitude()));
+			sendDataUpdate(GpsField.GPS_ALTITUDE.name(), String.valueOf(location.getAltitude()));
+			sendDataUpdate(GpsField.GPS_BEARING.name(), String.valueOf(location.getBearing()));
+			sendDataUpdate(GpsField.GPS_SPEED.name(), String.valueOf(location.getSpeed()));
+		}
+		else
+		{
+			Log.e(toString(), "NO GPS location");
+		}
+	}
+
+	@Override
+	public void onStatusChanged(String provider, int status, Bundle extras)
+	{
+		if (status == LocationProvider.AVAILABLE)
+		{
+			// check permissions
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+			{
+				if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
+						PackageManager.PERMISSION_GRANTED &&
+						checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) !=
+								PackageManager.PERMISSION_GRANTED)
+				{
+					Log.e(getPackageName(), "Location permissions missing");
+					return;
+				}
+			}
+			onLocationChanged(locationManager.getLastKnownLocation(provider));
+		}
+	}
+
+	@Override
+	public void onProviderEnabled(String provider)
+	{
+	}
+
+	@Override
+	public void onProviderDisabled(String provider)
+	{
+	}
+
+}
+
+
+    Identify any of these issues:
+    OptimizableToArrayCall: Calls to a collection’s toArray(E[]) method should specify a target array of zero size. This allows the JVM to optimize the memory allocation and copying as much as possible.
+RedundantFieldInitializer: Java will initialize fields with known default values so any explicit initialization of those same defaults is redundant and results in a larger class file (approximately three additional bytecode instructions per field).
+StringInstantiation: Avoid instantiating String objects. Yhis is usually unnecessary since they are immutable and can be safely shared.
+StringToString: Avoid calling toString() on objects already known to be string instances since this is unnecessary.
+TooFewBranchesForSwitch: Switch statements are intended to be used to support complex branching behaviour. Using a switch for only a few cases is ill-advised, since switches are not as easy to understand as if-else statements. In these cases use the if-else statement to increase code readability.
+UseArrayListInsteadOfVector: ArrayList is a much better Collection implementation than Vector if thread-safe operation is not required.
+UseArraysAsList: The java.util.Arrays class has a asList() method that should be used when you want to create a new List from an array of objects. It is faster than executing a loop to copy all the elements of the array one by one.
+UseIndexOfChar: Use String.indexOf(char) when checking for the index of a single character since it executes faster.
+UseIOStreamsWithApacheCommonsFileItem: Problem: Use of FileItem.get() and FileItem.getString() could exhaust memory since they load the entire file into memory.
+UseStringBufferForStringAppends: The use of the ‘+=’ operator for appending strings causes the JVM to create and use an internal StringBuffer. If a non-trivial number of these concatenations are being used then the explicit use of a StringBuilder or threadsafe StringBuffer is recommended to avoid this.
+UseStringBufferLength: Use StringBuffer.length() to determine StringBuffer length rather than using StringBuffer.toString().equals("") or StringBuffer.toString().length() == 
+AddEmptyString: The conversion of literals to strings by concatenating them with empty strings is inefficient. It is much better to use one of the type-specific toString() methods instead or String.valueOf().
+UselessParent: A layout with children that has no siblings, is not a scrollview or a root layout, and does not have a background, can be removed and have its children moved directly into the parent for a flatter and more efficient layout hierarchy.
+UselessLeaf: A layout that has no children or no background can often be removed (since it is invisible) for a flatter and more efficient layout hierarchy.
+AnimatorKeep: When you use property animators, properties can be accessed via reflection. Those methods should be annotated with @Keep to ensure that during release builds, the methods are not potentially treated as unused and removed, or treated as internal only and get renamed to something shorter. This check will also flag other potential reflection problems it encounters, such as a missing property, wrong argument types, etc.
+ObsoleteSdkInt: This check flags version checks that are not necessary, because the minSdkVersion (or surrounding known API level) is already at least as high as the version checked for. Similarly, it also looks for resources in -vNN folders, such as values-v14 where the version qualifier is less than or equal to the minSdkVersion, where the contents should be merged into the best folder.
+DuplicateDivider: Older versions of the RecyclerView library did not include a divider decorator, but one was provided as a sample in the support demos. This divider class has been widely copy/pasted into various projects. In recent versions of the support library, the divider decorator is now included, so you can replace custom copies with the “built-in” version, android.support.v7.widget.DividerItemDecoration.
+UseValueOf: You should not call the constructor for wrapper classes directly, such asnew Integer(42). Instead, call the valueOf factory method, such as Integer.valueOf(42). This will typically use less memory because common integers such as 0 and 1 will share a single instance.
+UnpackedNativeCode: You can enable it by adding --enable UnpackedNativeCode This app loads native libraries using System.loadLibrary(). Consider adding android:extractNativeLibs="false" to the <application> tag in AndroidManifest.xml. Starting with Android 6.0, this will make installation faster, the app will take up less space on the device and updates will have smaller download sizes.
+InefficientWeight: When only a single widget in a LinearLayout defines a weight, it is more efficient to assign a width/height of 0dp to it since it will absorb all the remaining space anyway. With a declared width/height of 0dp it does not have to measure its own size first.
+DisableBaselineAlignment: When a LinearLayout is used to distribute the space proportionally between nested layouts, the baseline alignment property should be turned off to make the layout computation faster.
+MergeRootFrame: If a <framelayout> is the root of a layout and does not provide background or padding etc, it can often be replaced with a <merge> tag which is slightly more efficient. Note that this depends on context, so make sure you understand how the <merge> tag works before proceeding.
+DevModeObsolete: In the past, our documentation recommended creating a dev product flavor with has a minSdkVersion of 21, in order to enable multidexing to speed up builds significantly during development. That workaround is no longer necessary, and it has some serious downsides, such as breaking API access checking (since the true minSdkVersion is no longer known). In recent versions of the IDE and the Gradle plugin, the IDE automatically passes the API level of the connected device used for deployment, and if that device is at least API 21, then multidexing is automatically turned on, meaning that you get the same speed benefits as the dev product flavor but without the downsides.
+LifecycleAnnotationProcessorWithJava8: For faster incremental build, switch to the Lifecycle Java 8 API with these steps: First replace annotationProcessor "androidx.lifecycle:lifecycle-compiler:*version*" kapt "androidx.lifecycle:lifecycle-compiler:*version*" with implementation "androidx.lifecycle:lifecycle-common-java8:*version*" Then remove any OnLifecycleEvent annotations from Observer classes and make them implement the DefaultLifecycleObserver interface.
+AnnotationProcessorOnCompilePath: This dependency is identified as an annotation processor. Consider adding it to the processor path using annotationProcessor instead of including it to the compile path.
+    
+    Respond with only the name of the issues found, separated by commas, or "No issues detected" if none are present.
+    
+UseValueOf, RedundantFieldInitializer

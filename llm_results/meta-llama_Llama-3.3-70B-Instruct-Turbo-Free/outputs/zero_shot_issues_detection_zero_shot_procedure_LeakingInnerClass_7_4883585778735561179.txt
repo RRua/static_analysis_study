@@ -1,0 +1,102 @@
+
+    Analyze the following Android code and identify any potential performance issues:
+    package ch.bubendorf.locusaddon.gsakdatabase.receiver;
+
+import android.content.Context;
+import android.os.AsyncTask;
+import android.util.Log;
+import android.widget.Toast;
+
+import ch.bubendorf.locusaddon.gsakdatabase.util.GeocacheAsyncTask;
+import ch.bubendorf.locusaddon.gsakdatabase.util.GsakReader;
+import ch.bubendorf.locusaddon.gsakdatabase.util.Pair;
+
+import java.util.List;
+
+import locus.api.android.ActionDisplayPoints;
+import locus.api.objects.extra.Location;
+
+/**
+ * PointLoader
+ *
+ * @author Radim -kuratkoo- Vaculik <kuratkoo@gmail.com>
+ */
+public class PointLoader {
+
+    private static final String TAG = "PointLoader";
+    private static PointLoader instance;
+
+    private Context context;
+    private MapLoadAsyncTask mapLoadAsyncTask;
+
+    public static PointLoader getInstance() {
+        if (instance == null) {
+            instance = new PointLoader();
+        }
+        return instance;
+    }
+
+    private PointLoader() {
+    }
+
+    public void setContext(final Context context) {
+        this.context = context;
+    }
+
+    public void run(final Location center, final Location topLeft, final Location bottomRight) {
+//        Log.d(TAG, "run(" + center + ")");
+        if (mapLoadAsyncTask != null && mapLoadAsyncTask.getStatus() != AsyncTask.Status.FINISHED) {
+            mapLoadAsyncTask.cancel(true);
+        }
+        mapLoadAsyncTask = new MapLoadAsyncTask();
+        mapLoadAsyncTask.execute(center, topLeft, bottomRight);
+    }
+
+    private class MapLoadAsyncTask extends GeocacheAsyncTask {
+
+        @Override
+        protected void onPreExecute() {
+            super.onPreExecute();
+            openDatabases(context);
+        }
+
+        @Override
+        protected Exception doInBackground(final Location... locations) {
+            try {
+                if (isCancelled()) {
+                    return null;
+                }
+
+                final List<Pair> gcCodes = GsakReader.readGCCodes(PointLoader.this.context, this,
+                        db, db2, db3, locations[0], locations[1], locations[2]);
+                packPoints = GsakReader.readGeocaches(this, gcCodes);
+                return null;
+            } catch (final Exception e) {
+                return e;
+            }
+        }
+
+        @Override
+        protected void onPostExecute(final Exception exception) {
+            super.onPostExecute(exception);
+            closeDatabases();
+
+            if (exception != null) {
+//                Log.w(TAG, exception);
+                Toast.makeText(context, "Error: " + exception.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                return;
+            }
+
+            try {
+                ActionDisplayPoints.INSTANCE.sendPackSilent(PointLoader.this.context, packPoints, false);
+            } catch (final Exception e) {
+                Toast.makeText(PointLoader.this.context, "Error: " + e.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+
+    }
+}
+
+    Answer only with the issues found, or "No issues" if none are present.
+    
+1. **Memory Leak**: The `PointLoader` class is a singleton, and it holds a reference to the `Context` object. If the `Context` object is an `Activity`, this can cause a memory leak because the `Activity` will not be garbage collected until the `PointLoader` instance is garbage collected.  2. **AsyncTask Cancellation**: The `mapLoadAsyncTask.cancel(true)` call may not immediately cancel the task. It sets a flag that the task can check to see if it should cancel itself. However, the task may not check this flag frequently, so it may continue running for some time after cancellation.  3. **Exception Handling**: The `doInBackground` method catches all exceptions and returns them. However, it does not log or handle these exceptions in any way. This can make it difficult to diagnose problems with the task.  4. **Toast in Non-UI Thread**: Although `Toast.makeText` is called in `onPostExecute`, which is run on the UI thread, it's generally a good practice to check if you're on the main thread before showing a toast.  5. **Potential NullPointerException**: If `context` is null when `run` is called, a `NullPointerException` will be thrown when `mapLoadAsyncTask.execute` is called.  6. **Potential NullPointerException**: If `locations[0]`, `locations[1]`, or `locations[2]` are null when `doInBackground` is called, a `NullPointerException` will be thrown when `GsakReader.readGCCodes` is called.  7. **Database Not Closed in Case of Exception**: If an exception is thrown in `doInBackground`, the databases will not be closed. This can cause resource leaks.  8. **Lack of Synchronization**: The `mapLoadAsyncTask` field is not synchronized, which can cause problems if multiple threads try to access or modify it at the same time.

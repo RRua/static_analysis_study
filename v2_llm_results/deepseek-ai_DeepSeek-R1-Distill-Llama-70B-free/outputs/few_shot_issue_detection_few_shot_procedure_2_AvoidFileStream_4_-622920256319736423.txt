@@ -1,0 +1,196 @@
+
+    Given the following performance issue:
+    AvoidFileStream
+    The FileInputStream and FileOutputStream classes contains a finalizer method which will cause garbage collection pauses. See JDK-8080225 for details. The FileReader and FileWriter constructors instantiate FileInputStream and FileOutputStream, again causing garbage collection issues while finalizer methods are called. Use Files.newInputStream(Paths.get(fileName)) instead of new FileInputStream(fileName). Use Files.newOutputStream(Paths.get(fileName)) instead of new FileOutputStream(fileName). Use Files.newBufferedReader(Paths.get(fileName)) instead of new FileReader(fileName). Use Files.newBufferedWriter(Paths.get(fileName)) instead of new FileWriter(fileName). Please note, that the java.nio API does not throw a FileNotFoundException anymore, instead it throws a NoSuchFileException. If your code dealt explicitly with a FileNotFoundException, then this needs to be adjusted. Both exceptions are subclasses of IOException, so catching that one covers both.
+    and these Android code samples containing such issue and the corresponding fix:
+    Example 1:
+FileInputStream fis = new FileInputStream("file.txt");
+
+
+
+
+Expected fix:
+
+
+InputStream is = Files.newInputStream(Paths.get("file.txt"));
+
+
+Example 2:
+FileInputStream fis = new FileInputStream(fileName);
+FileOutputStream fos = new FileOutputStream(fileName);
+FileReader fr = new FileReader(fileName);
+FileWriter fw = new FileWriter(fileName);
+
+
+
+Expected fix:
+
+
+try(InputStream is = Files.newInputStream(Paths.get(fileName))) {
+}
+try(OutputStream os = Files.newOutputStream(Paths.get(fileName))) {
+}
+try(BufferedReader br = Files.newBufferedReader(Paths.get(fileName), StandardCharsets.UTF_8)) {
+}
+try(BufferedWriter wr = Files.newBufferedWriter(Paths.get(fileName), StandardCharsets.UTF_8)) {
+}
+
+    Analyze the following code and evaluate if the performance issue exists. Answer only with "Exists" or "Does not exist".
+    package ch.bailu.aat.services.background;
+
+import android.content.Context;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
+import ch.bailu.aat.helpers.AppBroadcaster;
+import ch.bailu.aat.helpers.AppTheme;
+
+public class DownloadHandle extends ProcessHandle {
+
+
+    private final static String USER_AGENT_KEY = "User-Agent";
+    private final static String USER_AGENT_VALUE = 
+            AppTheme.APP_SHORT_NAME + "/" + AppTheme.APP_LONG_NAME + " (aat@bailu.ch)";
+
+    private final static int IO_BUFFER_SIZE=8*1024;
+
+    private final String url;
+    private final File file;
+
+    private boolean downloadLock=false;
+
+
+    public DownloadHandle(String source, File target) {
+        file = target;
+        url = source;
+    }
+
+
+    @Override
+    public long bgOnProcess() {
+        try {
+            final long r = download(new URL(url), file);
+            return r;
+            
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+
+    
+    @Override
+    public String toString() {
+        return url;
+    }
+    
+
+    @Override
+    public boolean isLocked() {
+        return downloadLock;
+    }
+
+
+
+    private long download(URL url, File file) throws IOException {
+        int count=0;
+        long total=0;
+        InputStream input = null;
+        OutputStream output = null;
+        HttpURLConnection connection = null;
+        byte[] buffer = new byte[IO_BUFFER_SIZE];
+
+
+        try {
+            connection = openConnection(url);
+            input = openInput(connection);
+
+            downloadLock=true;
+            output = openOutput(file);
+
+            while (( count = input.read(buffer)) != -1) {
+                total+=count;
+                output.write(buffer, 0, count);
+            }
+
+
+        } finally {    
+            close(output);
+            downloadLock=false;
+
+            close(input);
+            if (connection!=null) connection.disconnect();
+        }
+
+        return total;
+    }
+
+
+
+    private static void close(Closeable c) {
+        if (c != null) {
+            try {
+                c.close();
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
+    }
+
+
+    private static HttpURLConnection openConnection(URL url) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+
+        connection.setRequestProperty(USER_AGENT_KEY, USER_AGENT_VALUE);
+
+
+        //AppLog.d(connection, connection.getRequestProperties().toString());
+        /*
+            Map<String, List<String>> map = connection.getRequestProperties();
+
+
+            for (Map.Entry<String, List<String>> entry : map.entrySet()) {
+                AppLog.d(entry, entry.getKey());
+                for (int i=0; i< entry.getValueAsString().size(); i++) {
+                    AppLog.d(entry, entry.getValueAsString().get(i));
+                }
+            }*/
+
+
+
+        return (HttpURLConnection) url.openConnection();
+
+    }
+
+    private static InputStream openInput(HttpURLConnection connection) throws IOException {
+        return connection.getInputStream();
+
+    }
+
+    private static OutputStream openOutput(File file) throws IOException {
+        new File(file.getParent()).mkdirs();
+        return new FileOutputStream(file);
+    }
+
+
+    public File getFile() {
+        return file;
+    }
+
+
+    @Override
+    public void broadcast(Context c) {
+        AppBroadcaster.broadcast(c, 
+                AppBroadcaster.FILE_CHANGED_ONDISK, file.toString(),url);
+    }
+
+}
+
+Okay, so I'm trying to figure out if the given Java code has a performance issue related to using FileInputStream and FileOutputStream, which I know can cause garbage collection pauses because of their finalizer methods. The user provided some examples and fixes, so I need to check if the code in question uses these problematic classes.  Looking at the code, I see that in the `openOutput` method, there's a line `return new FileOutputStream(file);`. That's a red flag because it directly uses FileOutputStream, which is one of the classes mentioned in the performance issue.   I should also check if there are any other instances of FileInputStream, FileOutputStream, FileReader, or FileWriter. Scanning through the code, I don't see any other uses of these classes. The rest of the code uses InputStream and OutputStream, which are fine as long as they're not instantiated with the problematic classes.  The fix suggested is to replace these with `Files.newInputStream`, `Files.newOutputStream`, etc. So in this case, changing `new FileOutputStream(file)` to `Files.newOutputStream(Paths.get(file))` would address the issue.   I also need to consider if the code handles exceptions correctly. The note mentions that the NIO API throws NoSuchFileException instead of FileNotFoundException. The current code catches IOException, which covers both, so no changes are needed there.  Therefore, the performance issue exists because the code uses FileOutputStream, which can cause GC pauses. The fix would involve replacing that line with the appropriate NIO method.   The code uses `FileOutputStream`, which can cause garbage collection pauses. The fix is to replace it with `Files.newOutputStream`.  Exists
